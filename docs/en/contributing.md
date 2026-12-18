@@ -16,6 +16,8 @@ Please follow the detailed instructions in [README.md](https://github.com/paticc
 
 ## Code Quality Requirements
 
+The compilation, testing, formatting, and lint requirements below apply to source changes. For documentation or instructional skill changes only, follow the documentation checks below.
+
 ### 1. Test Coverage
 
 All new features and modifications must include corresponding test cases. Before submitting code, please ensure:
@@ -77,24 +79,55 @@ For the best development experience, we recommend:
 
 ### Commit Message Format
 
-Please use clear commit message formats:
+Write commit messages in English using the following format. The scope is optional; add `!` before the colon for breaking changes:
 
+```text
+<type>(<scope>): <summary>
+
+<body, when needed>
+
+<footer, when needed>
 ```
-<type>(<scope>): <short description>
 
-<detailed description (optional)>
+- Keep the subject within 72 characters. Start the summary with a lowercase imperative verb, such as `add`, `fix`, or `remove`, and omit the trailing period.
+- Describe the actual change; avoid vague subjects such as `update code` or `fix bug`.
+- Use a lowercase module or area for the scope, such as `deva`, `manusya`, `asura`, `sad`, `pain`, `base`, `common`, `proto`, or `agents`. Omit the scope for changes without a useful single scope instead of using a meaningless value such as `all`.
+- Keep each commit focused on one independently reviewable purpose. Exclude unrelated formatting, refactoring, build artifacts, and logs.
 
-<related issue links (optional)>
+| Type | Purpose |
+| --- | --- |
+| `feat` | Add user-visible functionality |
+| `fix` | Correct faulty behavior |
+| `perf` | Improve performance without changing intended behavior |
+| `refactor` | Restructure code without adding functionality or fixing behavior |
+| `docs` | Change documentation, `AGENTS.md`, or instructional `SKILL.md` files |
+| `style` | Adjust formatting without changing behavior |
+| `test` | Add or change tests |
+| `build` | Change the build system, dependencies, or build scripts, such as Bazel or `z.py` |
+| `ci` | Change CI workflows |
+| `chore` | Perform maintenance not covered by another type |
+| `revert` | Revert a previous commit; identify its hash in the body |
+
+Choose the type by the purpose of the change. A bug fix with regression tests uses `fix`; a change limited to tests uses `test`.
+
+For non-obvious changes, explain the reason, resulting behavior, and relevant tradeoffs in the body. Separate the body from the subject with a blank line. Record the validation commands actually run and their results, including reasons for skipped checks. Do not describe a successful build as passing tests. For simple documentation changes, validation may be recorded in the PR description or handoff message.
+
+For breaking changes, use `<type>(<scope>)!: <summary>` and include a `BREAKING CHANGE:` footer describing the impact and migration steps, including API, protocol, or storage format compatibility changes. Use `Refs: #123` or `Closes: #123` when an issue association applies.
+
+Examples:
+
+```text
+feat(manusya): add file version lookup
+fix(deva): reject duplicate namespace entries
+build(deps): update spdk to 24.09.02
+docs(agents): document the z.py build workflow
 ```
 
-**Type Examples**:
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation update
-- `style`: Code formatting adjustment
-- `refactor`: Code refactoring
-- `test`: Test-related changes
-- `chore`: Build process or auxiliary tool changes
+### Before Committing
+
+- Inspect `git diff --cached` to confirm that staged changes belong to the current task, and run `git diff --cached --check` to check whitespace.
+- For source changes, complete the relevant validation described above. Run builds and tests through `./z.py`; see [pain-build](../../.agents/skills/pain-build/SKILL.md) for the workflow.
+- For changes limited to documentation or instructional skills, check content, relative links, and formatting. Unrelated compilation, tests, and source formatting are not required.
 
 ### Code Review
 

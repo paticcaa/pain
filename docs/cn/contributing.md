@@ -16,6 +16,8 @@
 
 ## 代码质量要求
 
+以下编译、测试、格式化和 lint 要求针对源码改动；仅修改文档或说明型 skill 时，执行下文的文档检查。
+
 ### 1. 测试覆盖率
 
 所有新功能和修改都必须包含相应的测试用例。在提交代码之前，请确保：
@@ -77,24 +79,55 @@
 
 ### 提交信息格式
 
-请使用清晰的提交信息格式：
+提交信息统一使用英文，格式如下。范围可省略，不兼容变更在冒号前加 `!`：
 
+```text
+<type>(<scope>): <summary>
+
+<body, when needed>
+
+<footer, when needed>
 ```
-<类型>(<范围>): <简短描述>
 
-<详细描述（可选）>
+- 标题不超过 72 个字符；简短描述以小写动词原形说明具体改动，例如 `add`、`fix`、`remove`；末尾不加句号。
+- 避免 `update code`、`fix bug` 等无法说明内容的标题。
+- `scope` 使用小写模块或领域名称，例如 `deva`、`manusya`、`asura`、`sad`、`pain`、`base`、`common`、`proto`、`agents`。跨模块且没有合适范围时省略，不使用 `all` 等无意义范围。
+- 一次提交围绕一个可独立审查的目的；不混入无关格式化、重构、构建产物或日志。
 
-<相关问题链接（可选）>
+| 类型 | 用途 |
+| --- | --- |
+| `feat` | 新增用户可见功能 |
+| `fix` | 修复行为错误 |
+| `perf` | 改善性能，不改变预期行为 |
+| `refactor` | 调整代码结构，不新增功能或修复错误 |
+| `docs` | 文档、`AGENTS.md` 或说明型 `SKILL.md` 的改动 |
+| `style` | 不影响行为的格式调整 |
+| `test` | 新增或修改测试 |
+| `build` | 构建系统、依赖或构建脚本的改动，例如 Bazel、`z.py` |
+| `ci` | CI 工作流的改动 |
+| `chore` | 不属于以上类型的维护工作 |
+| `revert` | 撤销已有提交，在正文注明原提交哈希 |
+
+按改动目的选择类型。例如修改测试以覆盖一个 bug 修复，整个提交使用 `fix`；只有测试发生变化时使用 `test`。
+
+非显而易见的改动应在正文解释原因、结果和必要的取舍。需要正文时，与标题之间空一行。记录实际执行的验证命令与结果；未运行的检查说明原因，不把“编译通过”写成“测试通过”。简单文档改动可将验证结果放在 PR 描述或交付说明中。
+
+不兼容变更使用 `<type>(<scope>)!: <summary>`，并在正文后的 `BREAKING CHANGE:` 段说明影响与迁移方式，包括 API、协议或存储格式的兼容性变化。关联 issue 时按实际情况使用 `Refs: #123` 或 `Closes: #123`。
+
+示例：
+
+```text
+feat(manusya): add file version lookup
+fix(deva): reject duplicate namespace entries
+build(deps): update spdk to 24.09.02
+docs(agents): document the z.py build workflow
 ```
 
-**类型示例**：
-- `feat`: 新功能
-- `fix`: 错误修复
-- `docs`: 文档更新
-- `style`: 代码格式调整
-- `refactor`: 代码重构
-- `test`: 测试相关
-- `chore`: 构建过程或辅助工具的变动
+### 提交前检查
+
+- 用 `git diff --cached` 确认暂存内容只包含本次任务的改动，用 `git diff --cached --check` 检查空白错误。
+- 源码改动按上文要求完成相关验证；编译与测试通过 `./z.py` 执行，具体流程见 [pain-build](../../.agents/skills/pain-build/SKILL.md)。
+- 仅修改文档或说明型 skill 时，检查内容、相对链接和格式，不要求运行无关的编译、测试或源码格式化。
 
 ### 代码审查
 

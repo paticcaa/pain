@@ -1,0 +1,15 @@
+# Agent 工作约定
+
+## 项目技能
+
+- 项目技能保存在 `.agents/skills/`，随仓库维护，不默认安装到用户全局技能目录。
+- 新增项目技能的名称统一使用 `pain-` 前缀。
+- 技能采用通用的 `SKILL.md` 格式，包含 `name`、`description` 元数据与执行说明；使用仓库相对路径，不依赖某个 agent 的专用工具或用户目录。
+- 编译、构建验证或排查编译错误前，读取 [pain-build](.agents/skills/pain-build/SKILL.md)，通过 `./z.py` 执行构建和测试。
+- 不自动发现 `.agents/skills/` 的 agent 可直接读取上述文件，按其中流程执行。
+
+## Git 提交
+
+- 提交前阅读 [提交规范](docs/cn/contributing.md#提交规范)；[英文版本](docs/en/contributing.md#submission-standards) 保持同步。
+- 提交信息使用英文 `type(scope): summary` 格式，具体类型、范围、正文及验证要求以贡献指南为准。
+- 检查暂存差异，只提交当前任务相关改动；如实说明已执行的验证与未执行的检查。
