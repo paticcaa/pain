@@ -16,7 +16,7 @@ description: 通过 z.py 编译 Pain 分布式存储项目，检查全量或指�
 
 读取适用的 `AGENTS.md`，检查 `git status --short`，保留已有改动。以当前仓库的 `README.md`、`.bazelversion`、`.bazelrc`、`z.py` 和 CI 配置为准确认环境与参数。
 
-当前配置使用 Bazel 8.3.1、C++23，默认模式为 `dbg`，CI 使用 GCC 13。不要把这些版本当作永久要求，仓库更新后随之调整。检查 Bazel、Python 3 和编译器是否可用；系统依赖缺失时参考 README 的安装清单。
+当前配置使用 Bazel 8.8.2、C++23，默认模式为 `dbg`，CI 使用 GCC 13。不要把这些版本当作永久要求，仓库更新后随之调整。检查 Bazel、Python 3 和编译器是否可用；系统依赖缺失时参考 README 的安装清单。
 
 保留用户已设置的 `CC`、`CXX`；未设置时可使用 PATH 中的 GCC：
 

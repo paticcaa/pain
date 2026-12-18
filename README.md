@@ -11,7 +11,7 @@ A high-performance distributed storage system designed for scalability and relia
 
 The following tools and dependencies are required for building and running Pain:
 
-- **bazel(>=8.3)** - Build system
+- **Bazel 8.8.2** - Build system (version pinned in `.bazelversion`)
 - **Python 3** - Script execution and automation
 - **Ansible** - Deployment automation
 - **Docker** - Container runtime
@@ -21,6 +21,7 @@ The following tools and dependencies are required for building and running Pain:
 ```bash
 # Install bazel
 # Please refer to https://bazel.build/install
+# Use the version pinned in .bazelversion; Bazelisk selects it automatically.
 
 # Install Ansible automation tool
 sudo apt install ansible
