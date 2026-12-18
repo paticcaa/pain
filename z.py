@@ -31,8 +31,8 @@ def get_modules():
         'pain': '//src/pain:pain',
         'sad': '//src/sad:sad',
         'test_pain_base': '//src/base:test_pain_base',
+        'test_pain_common': '//src/common:test_pain_common',
         'test_deva': '//src/deva:test_deva',
-        'test_asura': '//src/asura:test_asura',
         'test_manusya': '//src/manusya:test_manusya',
     }
     return modules
