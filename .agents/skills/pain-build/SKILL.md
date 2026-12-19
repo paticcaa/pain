@@ -27,7 +27,7 @@ export CXX="${CXX:-$(command -v g++)}"
 
 ## 执行编译
 
-未指定模块时执行全量构建，包含 Rust 工作区的 release 包和 Bazel 的 `//src/...`。会编译 C++ 测试程序，但不会运行测试。
+未指定模块时执行全量构建，Bazel 同时构建 `//src/...` 和 `//pctl:pctl`。会编译 C++ 测试程序，但不会运行测试。
 
 ```bash
 ./z.py build
@@ -39,9 +39,12 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py show
 ./z.py build deva
 ./z.py build pctl
+./z.py build pain_web
 ```
 
-`pctl` 包含 Web 控制台，需要 Rust 1.89+ 和 Cargo。单独构建管理工具无需 Bazel，单独构建 C++ 目标无需 Rust。安装使用 `./z.py install pctl`、`./z.py install core` 或 `./z.py install`，产物位于 `output/bin/`，仅在任务需要时安装。
+`pctl` 内嵌 Web 控制台，`pain_web` 可单独编译 Web 库。Bazel 通过 `rules_rust` 提供 Rust 工具链，`crate_universe` 读取 `pctl/Cargo.toml`、工作区成员和 `pctl/Cargo.lock`。首次构建需联网。修改依赖或包版本时用 Cargo 同步锁文件。`./z.py lint pctl` 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy。
+
+仅在任务需要时安装。`./z.py install pctl` 用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，不编译核心。`./z.py install core` 只安装核心，`./z.py install` 安装两者。
 
 不要猜测模块名称，也不要传入原始 Bazel label。遇到 `Unknown target` 时先核对 `./z.py show`。
 
@@ -68,7 +71,7 @@ pain_build_log=$(mktemp /tmp/pain-build.XXXXXX.log)
 ./z.py build 2>&1 | tee "$pain_build_log"
 ```
 
-全量成功需要日志显示构建完成，且实际目标覆盖要求的范围。若检查可执行文件，按本次目标核对 `bazel-bin/src/` 下的产物，不能仅凭历史产物存在判断成功。
+全量成功需要日志显示构建完成，且实际目标覆盖要求的范围。若检查可执行文件，按本次目标核对 `bazel-bin/src/` 和 `bazel-bin/pctl/pctl` 的产物，不能仅凭历史产物存在判断成功。
 
 ## 失败诊断
 

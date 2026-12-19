@@ -45,9 +45,24 @@ impl Catalog {
 }
 
 #[test]
+fn version_reports_each_package_without_a_core() {
+    let version = Catalog::new().ok(&["version"]);
+    for (key, manifest) in [
+        ("pctl", include_str!("../Cargo.toml")),
+        ("web", include_str!("../web/Cargo.toml")),
+    ] {
+        let package: toml::Table = toml::from_str(manifest).unwrap();
+        assert_eq!(
+            version[key],
+            package["package"]["version"].as_str().unwrap()
+        );
+    }
+    assert!(version["core"].is_null());
+}
+
+#[test]
 fn invalid_input_returns_structured_errors_without_creating_clusters() {
     let cat = Catalog::new();
-    assert!(cat.ok(&["version"])["core"].is_null());
     cat.fails(&["cluster", "show", "missing"], "not_found");
     cat.fails(&["cluster", "edit", "missing"], "not_found");
     cat.fails(

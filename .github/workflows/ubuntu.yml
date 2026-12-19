@@ -12,6 +12,8 @@ env:
 jobs:
   pctl:
     runs-on: ubuntu-24.04
+    env:
+      PAIN_BAZEL_CACHE_DIR: bazel-disk
     steps:
       - uses: actions/checkout@v4
       - name: Check the management package without building the core
@@ -19,7 +21,9 @@ jobs:
           ./z.py lint pctl
           ./z.py test test_pctl
           ./z.py install pctl
-          ./output/bin/pctl --json version
+          PCTL_HOME="$RUNNER_TEMP/pctl" ./output/bin/pctl --json version
+          ./z.py test test_pctl_package
+          git diff --exit-code -- pctl/Cargo.lock
           docker compose -f deploy/monitoring/compose.yml config --quiet
 
   build:

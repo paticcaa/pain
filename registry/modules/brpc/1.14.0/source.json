@@ -1,5 +1,9 @@
 {
   "url": "https://github.com/apache/brpc/archive/refs/tags/1.14.0.tar.gz",
   "strip_prefix": "brpc-1.14.0",
-  "integrity": "sha256-x9fHlx9bEotXLTrr76xIHOUgkmWkaCONCcDczVvfrBM="
+  "integrity": "sha256-x9fHlx9bEotXLTrr76xIHOUgkmWkaCONCcDczVvfrBM=",
+  "patch_strip": 1,
+  "patches": {
+    "protobuf.patch": "sha256-waSwQyb+My3ueknRgSbqitgiDp5q/YDJU9yyYqyRvHE="
+  }
 }
