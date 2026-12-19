@@ -1,4 +1,4 @@
-import { $, button, esc, icon } from './ui.js';
+import { $, button, esc, icon, roleLabels } from './ui.js';
 
 const dialog = $('#modal');
 const nameField = (label = '集群名称') => `<label>${label}<input name="name" autofocus required autocomplete="off" maxlength="48"
@@ -46,15 +46,15 @@ export function configure(cluster, info, submit) {
     </section>
     <details><summary>${icon('down')} 高级配置</summary>
       <label>本机 IPv4 地址<input name="host" required value="${esc(cluster?.host || info.default_host)}"></label>
-      <div class="pair"><label>Deva 数量<input type="number" name="devas" min="1" max="31" required value="${count('deva',3)}"></label>
-        <label>Manusya 数量<input type="number" name="manusyas" min="1" max="64" required value="${count('manusya',1)}"></label></div>
+      <div class="pair"><label>${roleLabels.asura} 数量<input type="number" name="asuras" min="1" max="31" required value="${count('asura',3)}"></label>
+        <label>${roleLabels.oni} 数量<input type="number" name="onis" min="1" max="64" required value="${count('oni',1)}"></label></div>
       <label class="check"><input type="checkbox" name="tracing" ${(cluster?.config.tracing ?? info.monitoring) ? 'checked' : ''}>将追踪数据发送至本机 Jaeger</label>
-      <p class="caption">端口分配</p><small>留空时自动分配空闲端口。默认三副本 Pool 需要至少 3 个 Deva。</small>
+      <p class="caption">端口分配</p><small>留空时自动分配空闲端口。默认三副本 Pool 需要至少 3 个 Asura。</small>
       <div id="ports" class="pair"></div>
     </details>`, '保存配置', async data => {
     const request = {
       host: data.host.trim(), tracing: Boolean(data.tracing),
-      devas: Number(data.devas), manusyas: Number(data.manusyas), ports: {},
+      asuras: Number(data.asuras), onis: Number(data.onis), ports: {},
     };
     const octets = request.host.split('.');
     if (octets.length !== 4 || octets.some(n => !/^(0|[1-9]\d{0,2})$/.test(n) || Number(n) > 255)) {
@@ -79,15 +79,18 @@ export function configure(cluster, info, submit) {
   const ports = new Map(items.map(i => [i.id, i.port]));
   function topology() {
     for (const input of fields.querySelectorAll('input')) ports.set(input.name, input.value);
-    const d = Math.min(31, Math.max(1, Number(form.elements.devas.value)));
-    const m = Math.min(64, Math.max(1, Number(form.elements.manusyas.value)));
-    $('#summary', form).textContent = `1 Asura   ·   ${d} Deva   ·   ${m} Manusya`;
-    const names = ['asura-1', ...Array.from({length:d}, (_,i) => 'deva-'+(i+1)),
-      ...Array.from({length:m}, (_,i) => 'manusya-'+(i+1))];
+    const counts = {
+      yama: 1,
+      asura: Math.min(31, Math.max(1, Number(form.elements.asuras.value))),
+      oni: Math.min(64, Math.max(1, Number(form.elements.onis.value))),
+    };
+    const roles = Object.entries(counts);
+    $('#summary', form).textContent = roles.map(([role,n]) => `${n} ${roleLabels[role]}`).join(' · ');
+    const names = roles.flatMap(([role,n]) => Array.from({length:n}, (_,i) => `${role}-${i+1}`));
     fields.innerHTML = names.map(id => `<label>${id}<input type="number" min="1024" max="65535"
       name="${id}" value="${esc(ports.get(id))}" placeholder="自动"></label>`).join('');
   }
-  form.elements.devas.oninput = form.elements.manusyas.oninput = topology;
+  form.elements.asuras.oninput = form.elements.onis.oninput = topology;
   form.addEventListener('invalid', e => { if (e.target.closest('details')) $('details', form).open = true; }, true);
   topology();
 }

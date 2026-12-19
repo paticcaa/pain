@@ -91,7 +91,7 @@
 
 - 标题不超过 72 个字符；简短描述以小写动词原形说明具体改动，例如 `add`、`fix`、`remove`；末尾不加句号。
 - 避免 `update code`、`fix bug` 等无法说明内容的标题。
-- `scope` 使用小写模块或领域名称，例如 `deva`、`manusya`、`asura`、`sad`、`pain`、`base`、`common`、`proto`、`agents`。跨模块且没有合适范围时省略，不使用 `all` 等无意义范围。
+- `scope` 使用小写模块或领域名称，例如 `asura`、`oni`、`yama`、`sad`、`pain`、`base`、`common`、`proto`、`agents`。跨模块且没有合适范围时省略，不使用 `all` 等无意义范围。
 - 一次提交围绕一个可独立审查的目的；不混入无关格式化、重构、构建产物或日志。
 
 | 类型 | 用途 |
@@ -117,8 +117,8 @@
 示例：
 
 ```text
-feat(manusya): add file version lookup
-fix(deva): reject duplicate namespace entries
+feat(oni): add file version lookup
+fix(asura): reject duplicate namespace entries
 build(deps): update spdk to 24.09.02
 docs(agents): document the z.py build workflow
 ```

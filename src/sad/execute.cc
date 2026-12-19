@@ -6,32 +6,32 @@
 #include "sad/macro.h"
 
 namespace pain::sad {
-namespace manusya {
+namespace oni {
 Status execute(argparse::ArgumentParser& parser);
-} // namespace manusya
-
-namespace deva {
-Status execute(argparse::ArgumentParser& parser);
-} // namespace deva
+} // namespace oni
 
 namespace asura {
 Status execute(argparse::ArgumentParser& parser);
 } // namespace asura
 
-Status execute(argparse::ArgumentParser& parser) {
-    if (parser.is_subcommand_used("manusya")) {
-        SPAN(span, "manusya");
-        return manusya::execute(parser.at<argparse::ArgumentParser>("manusya"));
-    }
+namespace yama {
+Status execute(argparse::ArgumentParser& parser);
+} // namespace yama
 
-    if (parser.is_subcommand_used("deva")) {
-        SPAN(span, "deva");
-        return deva::execute(parser.at<argparse::ArgumentParser>("deva"));
+Status execute(argparse::ArgumentParser& parser) {
+    if (parser.is_subcommand_used("oni")) {
+        SPAN(span, "oni");
+        return oni::execute(parser.at<argparse::ArgumentParser>("oni"));
     }
 
     if (parser.is_subcommand_used("asura")) {
         SPAN(span, "asura");
         return asura::execute(parser.at<argparse::ArgumentParser>("asura"));
+    }
+
+    if (parser.is_subcommand_used("yama")) {
+        SPAN(span, "yama");
+        return yama::execute(parser.at<argparse::ArgumentParser>("yama"));
     }
     std::cerr << parser;
     std::exit(1);

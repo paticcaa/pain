@@ -1,0 +1,106 @@
+syntax = "proto3";
+package pain.proto.yama;
+
+import "pain/proto/common.proto";
+
+option cc_generic_services = true;
+
+service YamaService {
+    rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+    rpc InitializeCluster(InitializeClusterRequest)
+        returns (InitializeClusterResponse);
+    rpc GetCluster(GetClusterRequest) returns (GetClusterResponse);
+    rpc CreatePool(CreatePoolRequest) returns (CreatePoolResponse);
+    rpc GetPool(GetPoolRequest) returns (GetPoolResponse);
+}
+
+enum Role {
+    UNKNOWN = 0;
+    MS = 1;
+    CS = 2;
+}
+
+message Node {
+    Role role = 1;
+    string endpoint = 2;
+}
+
+message RegisterNodeRequest {
+    Node node = 1;
+}
+
+message RegisterNodeResponse {
+    Header header = 1;
+    Node node = 2;
+}
+
+message ReplicaReport {
+    uint32 partition_id = 1;
+    bool leader = 2;
+}
+
+message HeartbeatRequest {
+    Node node = 1;
+    repeated ReplicaReport replicas = 2;
+    // A new RS has no prior assignments, even if partition IDs are reused.
+    string cluster_id = 3;
+}
+
+message HeartbeatResponse {
+    Header header = 1;
+    // Only assignments missing from the report are sent.
+    repeated Partition assignments = 2;
+}
+
+message NodeStatus {
+    Node node = 1;
+    bool online = 2;
+    int64 last_heartbeat_ms = 3;
+    uint32 replica_count = 4;
+    uint32 leader_count = 5;
+}
+
+message Pool {
+    string id = 1;
+    string name = 2;
+    uint32 replica_count = 3;
+    repeated Partition partitions = 4;
+    bool ready = 5;
+}
+
+message InitializeClusterRequest {}
+
+message InitializeClusterResponse {
+    Header header = 1;
+}
+
+message GetClusterRequest {}
+
+message GetClusterResponse {
+    Header header = 1;
+    string cluster_id = 2;
+    bool initialized = 3;
+    repeated NodeStatus nodes = 4;
+    repeated Pool pools = 5;
+}
+
+message CreatePoolRequest {
+    string name = 1;
+    optional uint32 replica_count = 2;
+    repeated string split_keys = 3;
+}
+
+message CreatePoolResponse {
+    Header header = 1;
+    Pool pool = 2;
+}
+
+message GetPoolRequest {
+    string name = 1;
+}
+
+message GetPoolResponse {
+    Header header = 1;
+    Pool pool = 2;
+}

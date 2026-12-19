@@ -6,22 +6,22 @@ proto_library(
 )
 
 proto_library(
-    name = "pain_deva_proto",
-    srcs = ["deva.proto", "deva_store.proto"],
-    deps = [":pain_common_proto"],
-    strip_import_prefix = "/protocols",
-)
-
-proto_library(
-    name = "pain_manusya_proto",
-    srcs = ["manusya.proto"],
-    deps = [":pain_common_proto"],
-    strip_import_prefix = "/protocols",
-)
-
-proto_library(
     name = "pain_asura_proto",
-    srcs = ["asura.proto"],
+    srcs = ["asura.proto", "asura_store.proto"],
+    deps = [":pain_common_proto"],
+    strip_import_prefix = "/protocols",
+)
+
+proto_library(
+    name = "pain_oni_proto",
+    srcs = ["oni.proto"],
+    deps = [":pain_common_proto"],
+    strip_import_prefix = "/protocols",
+)
+
+proto_library(
+    name = "pain_yama_proto",
+    srcs = ["yama.proto"],
     deps = [":pain_common_proto"],
     strip_import_prefix = "/protocols",
 )
@@ -48,20 +48,20 @@ cc_proto_library(
 )
 
 cc_proto_library(
-    name = "cc_pain_deva_proto",
-    deps = [":pain_deva_proto"],
-    visibility = ["//visibility:public"],
-)
-
-cc_proto_library(
-    name = "cc_pain_manusya_proto",
-    deps = [":pain_manusya_proto"],
-    visibility = ["//visibility:public"],
-)
-
-cc_proto_library(
     name = "cc_pain_asura_proto",
     deps = [":pain_asura_proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "cc_pain_oni_proto",
+    deps = [":pain_oni_proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "cc_pain_yama_proto",
+    deps = [":pain_yama_proto"],
     visibility = ["//visibility:public"],
 )
 

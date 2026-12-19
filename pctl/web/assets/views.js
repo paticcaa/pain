@@ -1,4 +1,4 @@
-import { badge, button, duration, esc, icon, when } from './ui.js';
+import { badge, button, duration, esc, icon, roleLabels, when } from './ui.js';
 
 const mark = `<svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
   <path fill="#62e0be" d="m3 8 15-7 15 7-15 7z"/>
@@ -127,7 +127,7 @@ function filters() {
   return `<div class="toolbar">
     <label class="search">${icon('search')}<input id="query" type="search" placeholder="搜索实例或地址" aria-label="搜索实例"></label>
     <select id="role" aria-label="按角色筛选"><option value="">全部角色</option>
-      <option value="asura">Asura</option><option value="deva">Deva</option><option value="manusya">Manusya</option></select>
+      ${Object.entries(roleLabels).map(([role,label]) => `<option value="${role}">${label}</option>`).join('')}</select>
     <select id="health" aria-label="按状态筛选"><option value="">全部状态</option>
       <option value="running">运行中</option><option value="stopped">已停止</option><option value="error">异常</option></select>
   </div>`;
@@ -207,5 +207,5 @@ export function detail(c) {
     </section>
     ${externalMembers(c.external_members)}
     ${pools(c)}
-    <div class="footnote">${icon('info',15)}Asura 重启后需要重新建池，旧 Pool 的数据无法通过新 Pool 访问。Manusya 停止或重启后会丢失内存数据。</div>`;
+    <div class="footnote">${icon('info',15)}Yama 重启后需要重新建池，旧 Pool 的数据无法通过新 Pool 访问。Oni 停止或重启后会丢失内存数据。</div>`;
 }

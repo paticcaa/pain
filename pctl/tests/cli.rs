@@ -85,9 +85,9 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
     for (arg, value) in [
         ("--host", "0.0.0.0"),
         ("--host", "192.0.2.1"),
-        ("--devas", "0"),
-        ("--manusyas", "65"),
-        ("--port", "deva-4=8010"),
+        ("--asuras", "0"),
+        ("--onis", "65"),
+        ("--port", "asura-4=8010"),
         ("--port", "bad"),
     ] {
         cat.fails(
@@ -97,7 +97,13 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
     }
     cat.fails(
         &[
-            "cluster", "create", "dev", "--port", "deva-1=0", "--port", "deva-1=0",
+            "cluster",
+            "create",
+            "dev",
+            "--port",
+            "asura-1=0",
+            "--port",
+            "asura-1=0",
         ],
         "invalid_argument",
     );
@@ -125,9 +131,9 @@ fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
         "cluster",
         "edit",
         "dev",
-        "--devas",
+        "--asuras",
         "1",
-        "--manusyas",
+        "--onis",
         "2",
         "--tracing",
         "true",
@@ -148,7 +154,7 @@ fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
                 .all(|r| r["port"] != row["port"])
         );
     }
-    let reserved = format!("asura-1={}", copy["instances"][0]["port"]);
+    let reserved = format!("yama-1={}", copy["instances"][0]["port"]);
     cat.fails(&["cluster", "edit", "dev", "--port", &reserved], "conflict");
     assert_eq!(
         cat.ok(&["cluster", "show", "dev"])["config"],
@@ -161,13 +167,13 @@ fn conflicting_ports_and_locks_preserve_the_previous_draft() {
     let cat = Catalog::new();
     let old = cat.draft();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let spec = format!("deva-1={}", listener.local_addr().unwrap().port());
+    let spec = format!("asura-1={}", listener.local_addr().unwrap().port());
     cat.fails(&["cluster", "edit", "dev", "--port", &spec], "conflict");
-    let same = format!("deva-1={}", old["instances"][0]["port"]);
+    let same = format!("asura-1={}", old["instances"][0]["port"]);
     cat.fails(&["cluster", "edit", "dev", "--port", &same], "conflict");
     let lock = File::open(cat.0.path().join("clusters/dev")).unwrap();
     lock.try_lock().unwrap();
-    cat.fails(&["cluster", "edit", "dev", "--devas", "1"], "conflict");
+    cat.fails(&["cluster", "edit", "dev", "--asuras", "1"], "conflict");
     cat.fails(&["cluster", "deploy", "dev"], "conflict");
     cat.fails(
         &["cluster", "delete", "dev", "--confirm", "dev"],
@@ -196,7 +202,7 @@ fn missing_or_incompatible_core_fails_before_any_process_starts() {
     assert_eq!(failed["active"], 0);
     assert!(failed["error"].as_str().unwrap().contains("42"));
     assert!(!cat.0.path().join("clusters/dev/bin").exists());
-    let repaired = cat.ok(&["cluster", "edit", "dev", "--devas", "1"]);
+    let repaired = cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
     assert_eq!(repaired["state"], "draft");
     assert!(repaired["error"].is_null());
 }
@@ -237,9 +243,9 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
         &["cluster", "delete", "future", "--confirm", "future"],
         "invalid_argument",
     );
-    std::os::unix::fs::symlink(cat.0.path(), cat.0.path().join("clusters/dev/deva-1")).unwrap();
+    std::os::unix::fs::symlink(cat.0.path(), cat.0.path().join("clusters/dev/asura-1")).unwrap();
     cat.fails(
-        &["instance", "logs", "deva-1", "--cluster", "dev"],
+        &["instance", "logs", "asura-1", "--cluster", "dev"],
         "invalid_argument",
     );
     cat.fails(
@@ -253,11 +259,11 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
 fn instance_logs_only_expose_permitted_files() {
     let cat = Catalog::new();
     cat.draft();
-    let logs = ["instance", "logs", "deva-1", "--cluster", "dev"];
+    let logs = ["instance", "logs", "asura-1", "--cluster", "dev"];
     assert_eq!(cat.ok(&logs)["text"], "");
-    let dir = cat.0.path().join("clusters/dev/deva-1");
+    let dir = cat.0.path().join("clusters/dev/asura-1");
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("deva.log"), "first\nsecond\nthird\n").unwrap();
+    fs::write(dir.join("asura.log"), "first\nsecond\nthird\n").unwrap();
     fs::write(dir.join("stdout.log"), "hello").unwrap();
     assert_eq!(
         cat.ok(&[logs.as_slice(), &["--tail", "2"]].concat())["text"],

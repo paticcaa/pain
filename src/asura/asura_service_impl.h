@@ -1,22 +1,28 @@
 #pragma once
 
-#include "asura/macro.h"
-#include "asura/topology.h"
+#include "pain/proto/asura.pb.h"
+#include "asura/rsm.h"
+
+#define ASURA_SERVICE_METHOD(name)                                                                                     \
+    void name(::google::protobuf::RpcController* controller,                                                           \
+              const pain::proto::asura::name##Request* request,                                                        \
+              pain::proto::asura::name##Response* response,                                                            \
+              ::google::protobuf::Closure* done) override
 
 namespace pain::asura {
 
-class AsuraServiceImpl : public proto::asura::AsuraService {
+class AsuraServiceImpl : public pain::proto::asura::AsuraService {
 public:
-    explicit AsuraServiceImpl(Topology& topology) : _topology(topology) {}
-    ASURA_RPC_ENTRY(RegisterNode);
-    ASURA_RPC_ENTRY(Heartbeat);
-    ASURA_RPC_ENTRY(InitializeCluster);
-    ASURA_RPC_ENTRY(GetCluster);
-    ASURA_RPC_ENTRY(CreatePool);
-    ASURA_RPC_ENTRY(GetPool);
+    explicit AsuraServiceImpl(PartitionManager& partitions) : _partitions(partitions) {}
+    ~AsuraServiceImpl() override = default;
+    ASURA_SERVICE_METHOD(OpenFile);
+    ASURA_SERVICE_METHOD(Mkdir);
+    ASURA_SERVICE_METHOD(ReadDir);
 
 private:
-    Topology& _topology;
+    PartitionManager& _partitions;
 };
 
 } // namespace pain::asura
+
+#undef ASURA_SERVICE_METHOD

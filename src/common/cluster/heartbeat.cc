@@ -13,22 +13,22 @@ DEFINE_int32(common_cluster_heartbeat_interval_ms, 1000, "Interval between RootS
 
 namespace pain::common {
 
-Status Heartbeat::configure(proto::asura::Role role, const std::string& endpoint, ReplicaHost* replicas) {
+Status Heartbeat::configure(proto::yama::Role role, const std::string& endpoint, ReplicaHost* replicas) {
     if (FLAGS_common_cluster_heartbeat_interval_ms <= 0) {
         return Status(EINVAL, "Heartbeat interval must be positive");
     }
     _node.set_role(role);
     _node.set_endpoint(endpoint);
     _replicas = replicas;
-    auto status = connect_asura(&_channel, FLAGS_common_cluster_rs_address, FLAGS_common_cluster_heartbeat_interval_ms);
+    auto status = connect_yama(&_channel, FLAGS_common_cluster_rs_address, FLAGS_common_cluster_heartbeat_interval_ms);
     return status.ok() ? lookup_membership() : status;
 }
 
 Status Heartbeat::lookup_membership() {
-    proto::asura::GetClusterResponse cluster;
+    proto::yama::GetClusterResponse cluster;
     brpc::Controller controller;
-    auto status = call_asura(
-        _channel, controller, &proto::asura::AsuraService::GetCluster, proto::asura::GetClusterRequest{}, &cluster);
+    auto status = call_yama(
+        _channel, controller, &proto::yama::YamaService::GetCluster, proto::yama::GetClusterRequest{}, &cluster);
     if (!status.ok()) {
         return status;
     }
@@ -49,15 +49,15 @@ Status Heartbeat::send() {
             return status;
         }
     }
-    proto::asura::HeartbeatRequest request;
+    proto::yama::HeartbeatRequest request;
     *request.mutable_node() = _node;
     request.set_cluster_id(_cluster_id);
     if (_replicas != nullptr) {
         _replicas->report(&request);
     }
-    proto::asura::HeartbeatResponse response;
+    proto::yama::HeartbeatResponse response;
     brpc::Controller controller;
-    auto status = call_asura(_channel, controller, &proto::asura::AsuraService::Heartbeat, request, &response);
+    auto status = call_yama(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
     if (!status.ok()) {
         // A fresh RS can reuse partition IDs. Stop old groups before rejoining.
         if (!controller.Failed() && status.error_code() == ESTALE) {

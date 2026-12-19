@@ -37,7 +37,7 @@ export CXX="${CXX:-$(command -v g++)}"
 
 ```bash
 ./z.py show
-./z.py build deva
+./z.py build asura
 ./z.py build pctl
 ./z.py build pain_web
 ```
@@ -54,7 +54,7 @@ export CXX="${CXX:-$(command -v g++)}"
 
 ```bash
 ./z.py build --cache-dir=bazel-disk
-./z.py build --cache-dir=bazel-disk deva
+./z.py build --cache-dir=bazel-disk asura
 ```
 
 `--cache-dir` 必须放在模块名称之前。当前脚本使用 `argparse.REMAINDER` 接收模块名称，不支持任意 Bazel 参数透传；不要把 `--jobs`、`-c opt` 或 `--install_base` 等当作构建参数追加。`z.py config` 当前也未实现，不能据此声称已切换构建模式。

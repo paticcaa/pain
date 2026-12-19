@@ -123,7 +123,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     if (!busy || deployment.action.is_none())
         && states
             .iter()
-            .any(|s| s.instance.role == Role::Asura && s.health == Health::Running)
+            .any(|s| s.instance.role == Role::Yama && s.health == Health::Running)
     {
         match core::topology(entry) {
             Ok(snapshot) => topology = Some(snapshot),
@@ -135,7 +135,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     }
     let topology = topology.as_ref();
     let mut data = json!({
-        "name": config.name, "host": config.host, "endpoint": config.asura(),
+        "name": config.name, "host": config.host, "endpoint": config.yama(),
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
         "installed": deployment.installed, "editable": !entry.bin().exists() && !busy,
@@ -219,7 +219,7 @@ fn stop_warning(
         let active = states.iter().filter(|s| s.pid.is_some()).count();
         return (active > 0).then(|| {
             format!(
-                "将停止集群 {} 的 {active} 个活动进程。Asura 的成员和 Pool 路由、Manusya 的内存数据将丢失。",
+                "将停止集群 {} 的 {active} 个活动进程。Yama 的成员和 Pool 路由、Oni 的内存数据将丢失。",
                 config.name
             )
         });
@@ -231,14 +231,14 @@ fn stop_warning(
         return None;
     }
     match i.role {
-        Role::Manusya => Some(format!(
+        Role::Oni => Some(format!(
             "停止或重启 {} 的 {} 会丢失该进程中的全部内存数据。",
             config.name, i.id
         )),
-        Role::Deva => {
+        Role::Asura => {
             let Some(topology) = topology else {
                 return Some(format!(
-                    "无法从 Asura 确认 {} 的分片多数派，停止 {} 可能影响可用性。",
+                    "无法从 Yama 确认 {} 的分片多数派，停止 {} 可能影响可用性。",
                     config.name, i.id
                 ));
             };
@@ -248,7 +248,7 @@ fn stop_warning(
             let unavailable: HashSet<_> = states
                 .iter()
                 .filter(|s| {
-                    s.instance.role == Role::Deva
+                    s.instance.role == Role::Asura
                         && (s.health != Health::Running || s.endpoint == endpoint)
                 })
                 .map(|s| s.endpoint)
@@ -274,7 +274,7 @@ fn stop_warning(
                 )
             })
         }
-        Role::Asura => Some(format!(
+        Role::Yama => Some(format!(
             "停止或重启 {} 的 {} 会丢失成员和全部 Pool 路由。重新启动后需重新创建 Pool，旧数据无法通过新 Pool 访问。",
             config.name, i.id
         )),
@@ -354,11 +354,11 @@ impl Operation<'_> {
         let requested = |i: &Instance| target.is_none_or(|t| t.id == i.id);
         if requested(rs) {
             self.transition(rs, true)?;
-            self.step("发布 Asura 服务发现地址")?;
+            self.step("发布 Yama 服务发现地址")?;
             core::publish(entry)?;
         }
         // A newly started RS has no members. Register before starting any MS or CS.
-        self.step("向 Asura 注册 MS 和 CS")?;
+        self.step("向 Yama 注册 MS 和 CS")?;
         for i in members.iter().filter(|i| requested(rs) || requested(i)) {
             core::register_member(entry, i)?;
         }
@@ -416,8 +416,8 @@ pub fn run(
     }
     if let Some(i) = target.filter(|_| matches!(action, Action::Start | Action::Restart)) {
         core::check_release(&entry.bin())?;
-        if i.role != Role::Asura {
-            require_asura(&entry)?;
+        if i.role != Role::Yama {
+            require_yama(&entry)?;
         }
     }
     if matches!(action, Action::Stop | Action::Restart) {
@@ -432,11 +432,11 @@ pub fn run(
             )));
         }
         let topology = target
-            .filter(|i| i.role == Role::Deva)
+            .filter(|i| i.role == Role::Asura)
             .filter(|_| {
                 states
                     .iter()
-                    .any(|s| s.instance.role == Role::Asura && s.health == Health::Running)
+                    .any(|s| s.instance.role == Role::Yama && s.health == Health::Running)
             })
             .and_then(|_| core::topology(&entry).ok());
         if let Some(warning) = stop_warning(&entry, &states, target, topology.as_ref()) {
@@ -475,7 +475,7 @@ pub fn run(
     view(&entry, true)
 }
 
-pub fn require_asura(entry: &Entry) -> Result<()> {
+pub fn require_yama(entry: &Entry) -> Result<()> {
     if !entry.deployment()?.installed
         || status(entry, &entry.config.instances[0]).health != Health::Running
     {

@@ -37,7 +37,7 @@ class Monitoring(InstalledManager):
                     if t["labels"]["cluster"] == "dev" and t["health"] == "up"} == expected
 
         self.wait_for("9090/api/v1/targets", all_scraped)
-        self.wait_for("16686/api/v3/services", lambda body: {"sad", "asura"} <= set(body["services"]))
+        self.wait_for("16686/api/v3/services", lambda body: {"sad", "yama"} <= set(body["services"]))
 
     def wait_for(self, path, ready):
         last = None

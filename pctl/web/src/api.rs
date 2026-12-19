@@ -94,8 +94,8 @@ pub struct Form {
     name: String,
     host: Option<Ipv4Addr>,
     tracing: Option<bool>,
-    devas: Option<u16>,
-    manusyas: Option<u16>,
+    asuras: Option<u16>,
+    onis: Option<u16>,
     ports: BTreeMap<String, u16>,
     confirm: Option<String>,
 }
@@ -108,11 +108,11 @@ impl Form {
         if let Some(enabled) = self.tracing {
             args.push(format!("--tracing={enabled}"));
         }
-        if let Some(n) = self.devas {
-            args.push(format!("--devas={n}"));
+        if let Some(n) = self.asuras {
+            args.push(format!("--asuras={n}"));
         }
-        if let Some(n) = self.manusyas {
-            args.push(format!("--manusyas={n}"));
+        if let Some(n) = self.onis {
+            args.push(format!("--onis={n}"));
         }
         for (id, port) in &self.ports {
             args.push(format!("--port={id}={port}"));
@@ -265,10 +265,10 @@ pub async fn logs(
 fn edit_forwards_explicit_false_and_omits_unspecified_settings() {
     let form: Form = serde_json::from_value(json!({
         "tracing": false,
-        "ports": {"deva-1": 8501}
+        "ports": {"asura-1": 8501}
     }))
     .unwrap();
     let mut args = Vec::new();
     form.settings(&mut args);
-    assert_eq!(args, ["--tracing=false", "--port=deva-1=8501"]);
+    assert_eq!(args, ["--tracing=false", "--port=asura-1=8501"]);
 }

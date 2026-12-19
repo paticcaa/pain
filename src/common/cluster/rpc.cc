@@ -2,7 +2,7 @@
 
 namespace pain::common {
 
-Status connect_asura(brpc::Channel* channel, const std::string& address, int timeout_ms) {
+Status connect_yama(brpc::Channel* channel, const std::string& address, int timeout_ms) {
     constexpr int max_connect_timeout_ms = 2000;
     brpc::ChannelOptions options;
     options.timeout_ms = timeout_ms;

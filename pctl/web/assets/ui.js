@@ -3,6 +3,8 @@ export const $ = (query, parent = document) => parent.querySelector(query);
 export const esc = value => String(value ?? '').replace(/[&<>"']/g,
   char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
 
+export const roleLabels = { yama: 'Yama (RS)', asura: 'Asura (MS)', oni: 'Oni (CS)' };
+
 const paths = {
   cluster: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5 M2 17l10 5 10-5',
   box: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',

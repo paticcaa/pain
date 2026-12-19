@@ -17,7 +17,7 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py show
 ```
 
-当前测试会创建本地文件，并由 deva 测试自行启动本机模拟集群，无需先部署 Pain、Docker 服务或 Jaeger。运行环境需允许写入临时目录和监听本地端口。
+当前测试会创建本地文件，并由 asura 测试自行启动本机模拟集群，无需先部署 Pain、Docker 服务或 Jaeger。运行环境需允许写入临时目录和监听本地端口。
 
 ## 执行范围
 
@@ -35,23 +35,23 @@ export CXX="${CXX:-$(command -v g++)}"
 | --- | --- | --- |
 | 基础组件 | `test_pain_base` | `//src/base:test_pain_base` |
 | 公共存储组件 | `test_pain_common` | `//src/common:test_pain_common` |
-| 集群成员、心跳和 Pool 放置 | `test_asura` | `//src/asura:test_asura` |
-| 元数据服务 | `test_deva` | `//src/deva:test_deva` |
-| 数据存储组件 | `test_manusya` | `//src/manusya:test_manusya` |
+| 集群成员、心跳和 Pool 放置 | `test_yama` | `//src/yama:test_yama` |
+| 元数据服务 | `test_asura` | `//src/asura:test_asura` |
+| 数据存储组件 | `test_oni` | `//src/oni:test_oni` |
 | 运维 CLI 和 Web | `test_pctl` | `//pctl:test_pctl`（CLI、进程管理和 Web） |
 
 运行指定模块或多个模块：
 
 ```bash
 ./z.py test test_pain_common
-./z.py test test_pain_base test_deva
+./z.py test test_pain_base test_asura
 ```
 
-选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。遇到 `Unknown target` 时核对 `./z.py show`。
+选择测试时使用 `test_*` 名称，不能用 `asura` 等可执行程序名称代替。遇到 `Unknown target` 时核对 `./z.py show`。
 
 仅验证独立管理包时，先运行 `./z.py install pctl`，再运行 `./z.py test test_pctl_package`。它在临时目录和回环地址验证无核心时的控制台、静态资源和运行中替换程序。
 
-其他真实进程测试需单独选择，先按 [pain-build](../pain-build/SKILL.md) 运行 `./z.py install`。它们使用临时目录和回环地址，按顺序运行，避免与 Deva 的固定测试端口冲突。详见[部署说明](../../../docs/cn/deployment.md)。
+其他真实进程测试需单独选择，先按 [pain-build](../pain-build/SKILL.md) 运行 `./z.py install`。它们使用临时目录和回环地址，按顺序运行，避免与 Asura 的固定测试端口冲突。详见[部署说明](../../../docs/cn/deployment.md)。
 
 - `test_pctl_integration` 运行本机多集群和 SDK 回归，先执行 `./z.py build pain_demo`。
 - `test_pctl_network` 还需要 Linux Docker 网桥与 Ubuntu 24.04 运行环境，从容器外核对默认内网地址和 SDK 接入。
@@ -91,13 +91,13 @@ printf 'Test log: %s\n' "$pain_test_log"
 
 Bazel 汇总统计的是测试目标数，不是 GoogleTest 用例数。XML 根节点的 `tests` 还可能包含禁用用例，且根节点不一定有 `skipped` 属性。统计各 `testcase`：存在 `failure`/`error` 子节点的算失败，存在 `skipped` 子节点或 `result="skipped"` 的算跳过，`status="notrun"` 的单列为未运行；只有实际运行并完成且没有失败或跳过的才算通过。
 
-当前 manusya 测试中，本地存储不支持属性操作时会跳过相关用例；另有显式禁用的 `TestMemStore.DISABLED_ConcurrentAccess`。按当次报告说明原因，不为了声称全绿而删除断言、隐藏跳过或启用禁用测试。
+当前 oni 测试中，本地存储不支持属性操作时会跳过相关用例；另有显式禁用的 `TestMemStore.DISABLED_ConcurrentAccess`。按当次报告说明原因，不为了声称全绿而删除断言、隐藏跳过或启用禁用测试。
 
 ## 排查顺序
 
 - Bazel 启动或编译阶段失败：尚未完成单元测试。`corrupt installation` 属于工具环境故障；确认报错路径是可重建的安装缓存后，只清理该损坏安装目录，让 `z.py` 重新解包，不需要为生成的安装缓存保留备份，也不必清空整个编译缓存。
-- deva 启动失败：检查本机 `127.0.0.1:8200`、`8201`、`8202` 是否被占用。它使用固定端口，不要同时启动多份 deva 测试。
-- manusya 文件操作异常：检查临时目录读写权限。当前 local store 测试使用临时目录下固定的 `test_local_store` 子目录，避免同时运行多份该测试。
+- asura 启动失败：检查本机 `127.0.0.1:8200`、`8201`、`8202` 是否被占用。它使用固定端口，不要同时启动多份 asura 测试。
+- oni 文件操作异常：检查临时目录读写权限。当前 local store 测试使用临时目录下固定的 `test_local_store` 子目录，避免同时运行多份该测试。
 - 断言失败或超时：先读本次目标的日志，定位失败用例，修复后通过 `z.py` 重跑相关模块；影响公共组件时按改动范围扩大回归验证。不要通过反复重跑掩盖不稳定测试。
 
 基础组件中存在 death tests，预期的断言崩溃信息不应直接判定为失败。依赖版本提示、测试 size 过大的提示同样需要结合最终状态判断。

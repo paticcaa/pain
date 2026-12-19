@@ -37,17 +37,17 @@ def get_modules():
         'pctl': '//pctl:pctl',
         'pain_web': '//pctl/web:pain_web',
         'test_pctl': '//pctl:test_pctl',
-        'deva': '//src/deva:deva',
         'asura': '//src/asura:asura',
-        'manusya': '//src/manusya:manusya',
+        'yama': '//src/yama:yama',
+        'oni': '//src/oni:oni',
         'pain': '//src/pain:pain_core',
         'pain_demo': '//src/examples/pain_demo:pain_demo',
         'sad': '//src/sad:sad',
         'test_pain_base': '//src/base:test_pain_base',
         'test_pain_common': '//src/common:test_pain_common',
+        'test_yama': '//src/yama:test_yama',
         'test_asura': '//src/asura:test_asura',
-        'test_deva': '//src/deva:test_deva',
-        'test_manusya': '//src/manusya:test_manusya',
+        'test_oni': '//src/oni:test_oni',
     }
     return modules
 

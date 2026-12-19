@@ -54,17 +54,17 @@ pub fn check_ip(ip: Ipv4Addr) -> Result<()> {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
+    Yama,
     Asura,
-    Deva,
-    Manusya,
+    Oni,
 }
 
 impl Role {
     pub fn binary(self) -> &'static str {
         match self {
+            Self::Yama => "yama",
             Self::Asura => "asura",
-            Self::Deva => "deva",
-            Self::Manusya => "manusya",
+            Self::Oni => "oni",
         }
     }
 }
@@ -92,7 +92,7 @@ impl Cluster {
         SocketAddrV4::new(self.host, instance.port)
     }
 
-    pub fn asura(&self) -> SocketAddrV4 {
+    pub fn yama(&self) -> SocketAddrV4 {
         self.endpoint(&self.instances[0])
     }
 
@@ -114,7 +114,7 @@ impl Cluster {
             )));
         }
         let mut ports = std::collections::HashSet::new();
-        let mut last = Role::Asura;
+        let mut last = Role::Yama;
         let mut count = [0; 3];
         for instance in &self.instances {
             count[instance.role as usize] += 1;
@@ -138,10 +138,10 @@ impl Cluster {
     }
 }
 
-pub fn validate_counts(asuras: usize, devas: usize, manusyas: usize) -> Result<()> {
-    if asuras != 1 || !(1..=31).contains(&devas) || !(1..=64).contains(&manusyas) {
+pub fn validate_counts(yamas: usize, asuras: usize, onis: usize) -> Result<()> {
+    if yamas != 1 || !(1..=31).contains(&asuras) || !(1..=64).contains(&onis) {
         return Err(Error::Invalid(
-            "Expected 1 Asura, 1–31 Devas and 1–64 Manusyas".into(),
+            "Expected 1 Yama (RS), 1–31 Asura (MS) and 1–64 Oni (CS) instances".into(),
         ));
     }
     Ok(())
@@ -151,8 +151,8 @@ pub fn validate_counts(asuras: usize, devas: usize, manusyas: usize) -> Result<(
 pub struct Settings {
     pub host: Option<Ipv4Addr>,
     pub tracing: Option<bool>,
-    pub devas: Option<usize>,
-    pub manusyas: Option<usize>,
+    pub asuras: Option<usize>,
+    pub onis: Option<usize>,
     /// A partial map. Unspecified ports are preserved on edit or allocated automatically.
     pub ports: std::collections::BTreeMap<String, u16>,
 }

@@ -1,0 +1,268 @@
+#include <gtest/gtest.h>
+#include "pain/base/scope_exit.h"
+#include "pain/proto/asura.pb.h"
+#include "asura/mock/mock_asura.h"
+#include "asura/sdk/rpc_client.h"
+#include "common/object_id_util.h"
+
+namespace {
+
+class TestAsura : public ::testing::Test {
+public:
+    pain::Status mkdir(const std::string& path, pain::proto::asura::MkdirResponse* response) {
+        pain::proto::asura::MkdirRequest request;
+        request.set_partition_id(1);
+        request.set_path(path);
+        return pain::asura::call_rpc(
+            _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::Mkdir, &request, response);
+    }
+
+    pain::Status
+    open(const std::string& path, pain::proto::asura::OpenFlag flags, pain::proto::asura::OpenFileResponse* response) {
+        pain::proto::asura::OpenFileRequest request;
+        request.set_partition_id(1);
+        request.set_path(path);
+        request.set_flags(flags);
+        return pain::asura::call_rpc(
+            _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::OpenFile, &request, response);
+    }
+
+    pain::Status readdir(const std::string& path, pain::proto::asura::ReadDirResponse* response) {
+        pain::proto::asura::ReadDirRequest request;
+        request.set_partition_id(1);
+        request.set_path(path);
+        return pain::asura::call_rpc(
+            _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::ReadDir, &request, response);
+    }
+
+    void TearDown() override {
+        if (::testing::Test::HasFailure()) {
+            _mock_asura.do_not_remove_data_path();
+        }
+    }
+
+protected:
+    pain::asura::mock::MockAsura _mock_asura;
+};
+
+TEST_F(TestAsura, Basic) {
+    _mock_asura.start();
+    SCOPE_EXIT {
+        _mock_asura.stop();
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+    auto it = std::find_if(
+        _mock_asura.node_addrs().begin(), _mock_asura.node_addrs().end(), [&leader](const std::string& addr) {
+            return leader.find(addr) != std::string::npos;
+        });
+    EXPECT_NE(it, _mock_asura.node_addrs().end()) << "leader: " << leader;
+}
+
+TEST_F(TestAsura, StartTwoNodes) {
+    _mock_asura.start(0);
+    _mock_asura.start(1);
+
+    SCOPE_EXIT {
+        _mock_asura.stop(0);
+        _mock_asura.stop(1);
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+    auto it = std::find_if(
+        _mock_asura.node_addrs().begin(), _mock_asura.node_addrs().end(), [&leader](const std::string& addr) {
+            return leader.find(addr) != std::string::npos;
+        });
+    EXPECT_NE(it, _mock_asura.node_addrs().end()) << "leader: " << leader;
+}
+
+TEST_F(TestAsura, CreateFile) {
+    _mock_asura.start();
+    SCOPE_EXIT {
+        _mock_asura.stop();
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+
+    pain::proto::asura::OpenFileResponse response;
+    status = open("/test.txt", pain::proto::asura::OpenFlag::OPEN_CREATE, &response);
+
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "response: " << response.DebugString() << std::endl;
+}
+
+TEST_F(TestAsura, CreateDirectoryAndFile) {
+    _mock_asura.start();
+    SCOPE_EXIT {
+        _mock_asura.stop();
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+
+    {
+        pain::proto::asura::MkdirResponse mkdir_response;
+        status = mkdir("/test", &mkdir_response);
+        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+        std::cout << "mkdir response: " << mkdir_response.DebugString() << std::endl;
+    }
+
+    pain::proto::FileInfo file_info;
+    {
+        pain::proto::asura::OpenFileResponse response;
+        status = open("/test/test.txt", pain::proto::asura::OpenFlag::OPEN_CREATE, &response);
+        EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+        std::cout << "response: " << response.DebugString() << std::endl;
+        file_info.Swap(response.mutable_file_info());
+    }
+
+    {
+        pain::proto::asura::OpenFileResponse response;
+        status = open("/test/test.txt", pain::proto::asura::OpenFlag::OPEN_READ, &response);
+        EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+        std::cout << "response: " << response.DebugString() << std::endl;
+        EXPECT_TRUE(response.file_info().file_id() == file_info.file_id());
+    }
+}
+
+TEST_F(TestAsura, ReadDir) {
+    _mock_asura.start();
+    SCOPE_EXIT {
+        _mock_asura.stop();
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+
+    pain::proto::asura::MkdirResponse mkdir_response;
+    status = mkdir("/test", &mkdir_response);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "mkdir response: " << mkdir_response.DebugString() << std::endl;
+
+    for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
+        pain::proto::asura::OpenFileResponse response;
+        status = open(fmt::format("/test/test_file_{}.txt", i), pain::proto::asura::OpenFlag::OPEN_CREATE, &response);
+        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+        std::cout << "response: " << response.DebugString() << std::endl;
+    }
+
+    for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
+        pain::proto::asura::MkdirResponse response;
+        status = mkdir(fmt::format("/test/test_dir_{}", i), &response);
+        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+        std::cout << "mkdir response: " << response.DebugString() << std::endl;
+    }
+
+    pain::proto::asura::ReadDirResponse readdir_response;
+    status = readdir("/test", &readdir_response);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "readdir response: " << readdir_response.DebugString() << std::endl;
+    ASSERT_EQ(readdir_response.entries_size(), 20);
+    for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
+        EXPECT_EQ(readdir_response.entries(i + 10).name(), fmt::format("test_file_{}.txt", i));
+        EXPECT_EQ(readdir_response.entries(i + 10).type(), pain::proto::FileType::FILE_TYPE_FILE);
+    }
+    for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
+        EXPECT_EQ(readdir_response.entries(i).name(), fmt::format("test_dir_{}", i));
+        EXPECT_EQ(readdir_response.entries(i).type(), pain::proto::FileType::FILE_TYPE_DIRECTORY);
+    }
+}
+
+TEST_F(TestAsura, RestartBeforeFirstWrite) {
+    ASSERT_TRUE(_mock_asura.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    ASSERT_TRUE(_mock_asura.snapshot().ok());
+    _mock_asura.stop();
+    ASSERT_TRUE(_mock_asura.start().ok());
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    pain::proto::asura::MkdirResponse response;
+    ASSERT_TRUE(mkdir("/after-restart", &response).ok());
+    EXPECT_EQ(response.header().status(), 0);
+}
+
+TEST_F(TestAsura, Snapshot) {
+    _mock_asura.start();
+    SCOPE_EXIT {
+        _mock_asura.stop();
+    };
+    std::string leader;
+    auto status = _mock_asura.wait_for_leader(&leader);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+
+    pain::proto::asura::MkdirResponse mkdir_response;
+    status = mkdir("/test", &mkdir_response);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "mkdir response: " << mkdir_response.DebugString() << std::endl;
+
+    pain::proto::asura::OpenFileResponse response;
+    status = open("/test/test.txt", pain::proto::asura::OpenFlag::OPEN_CREATE, &response);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "response: " << response.DebugString() << std::endl;
+
+    status = _mock_asura.snapshot();
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "snapshot response: " << status.error_str() << "(" << status.error_code() << ")" << std::endl;
+
+    // restart the asura
+    _mock_asura.stop();
+    status = _mock_asura.start();
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "start response: " << status.error_str() << "(" << status.error_code() << ")" << std::endl;
+
+    status = _mock_asura.wait_for_leader(&leader);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "leader: " << leader << std::endl;
+
+    pain::proto::asura::ReadDirResponse readdir_response;
+    status = readdir("/test", &readdir_response);
+    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
+    std::cout << "readdir response: " << readdir_response.DebugString() << std::endl;
+    ASSERT_EQ(readdir_response.entries_size(), 1);
+    EXPECT_EQ(readdir_response.entries(0).name(), "test.txt");
+    EXPECT_EQ(readdir_response.entries(0).type(), pain::proto::FileType::FILE_TYPE_FILE);
+}
+
+TEST_F(TestAsura, DirectCreationAndReplay) {
+    ASSERT_TRUE(_mock_asura.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    const auto path = "/db/t042/wal";
+    pain::proto::asura::OpenFileResponse created;
+    ASSERT_TRUE(open(path, pain::proto::asura::OPEN_CREATE, &created).ok());
+    EXPECT_EQ(created.file_info().file_id().partition_id(), 1);
+    pain::proto::asura::OpenFileResponse duplicate;
+    EXPECT_EQ(open(path, pain::proto::asura::OPEN_CREATE, &duplicate).error_code(), EEXIST);
+    _mock_asura.stop();
+    ASSERT_TRUE(_mock_asura.start().ok());
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    pain::proto::asura::OpenFileResponse opened;
+    ASSERT_TRUE(open(path, pain::proto::asura::OPEN_READ, &opened).ok());
+    EXPECT_EQ(opened.file_info().SerializeAsString(), created.file_info().SerializeAsString());
+    pain::proto::asura::OpenFileResponse missing;
+    EXPECT_EQ(open("/db", pain::proto::asura::OPEN_READ, &missing).error_code(), ENOENT);
+}
+
+TEST_F(TestAsura, RejectUnassignedPartition) {
+    ASSERT_TRUE(_mock_asura.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    pain::proto::asura::OpenFileRequest request;
+    request.set_path("/test");
+    request.set_partition_id(2);
+    pain::proto::asura::OpenFileResponse response;
+    auto status = pain::asura::call_rpc(
+        _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::OpenFile, &request, &response);
+    EXPECT_EQ(status.error_code(), ENOENT);
+}
+
+} // namespace
