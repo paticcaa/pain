@@ -311,7 +311,7 @@ fn execute(cli: Cli) -> Result<Value> {
         Command::Version => {
             let release = core::release(&store.core);
             Ok(json!({
-                "pctl": env!("CARGO_PKG_VERSION"), "web": pain_web::VERSION,
+                "pctl": env!("CARGO_PKG_VERSION"), "web": rinne::VERSION,
                 "core": release.as_ref().ok().and_then(Option::as_ref),
                 "core_error": release.as_ref().err().map(Error::detail),
                 "default_host": default_ip(), "home": store.home,

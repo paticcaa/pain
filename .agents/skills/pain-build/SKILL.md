@@ -39,10 +39,10 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py show
 ./z.py build asura
 ./z.py build pctl
-./z.py build pain_web
+./z.py build rinne
 ```
 
-`pctl` 内嵌 Web 控制台，`pain_web` 可单独编译 Web 库。Bazel 通过 `rules_rust` 提供 Rust 工具链，`crate_universe` 读取 `pctl/Cargo.toml`、工作区成员和 `pctl/Cargo.lock`。首次构建需联网。修改依赖或包版本时用 Cargo 同步锁文件。`./z.py lint pctl` 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy。
+`pctl` 内嵌 Web 控制台，`rinne` 可单独编译 Web 库。Bazel 通过 `rules_rust` 提供 Rust 工具链，`crate_universe` 读取 `pctl/Cargo.toml`、工作区成员和 `pctl/Cargo.lock`。首次构建需联网。修改依赖或包版本时用 Cargo 同步锁文件。`./z.py lint pctl` 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy。
 
 仅在任务需要时安装。`./z.py install pctl` 用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，不编译核心。`./z.py install core` 只安装核心，`./z.py install` 安装两者。
 

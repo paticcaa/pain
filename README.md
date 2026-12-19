@@ -1,4 +1,4 @@
-# Pain
+# <img src="pctl/web/assets/logo.svg" width="40" height="40" alt="" align="top"> Pain
 
 [![Linux](https://github.com/paticcaa/pain/actions/workflows/ubuntu.yml/badge.svg)](https://github.com/paticcaa/pain/actions/workflows/ubuntu.yml)
 [![Coverage Status](https://coveralls.io/repos/github/paticcaa/pain/badge.svg)](https://coveralls.io/github/paticcaa/pain)
@@ -108,9 +108,9 @@ Pain core, run the following commands from the repository root.
 ./z.py test test_pctl_package  # installed CLI and embedded assets on loopback
 ```
 
-`./z.py build pain_web` builds just the Web library. `rules_rust` and
-`crate_universe` read the [Cargo workspace](pctl/Cargo.toml), including
-[pain-web](pctl/web/Cargo.toml), and [Cargo.lock](pctl/Cargo.lock). Keep
+`./z.py build rinne` builds [rinne](pctl/web/Cargo.toml), the library that
+serves the Pain Web console. `rules_rust` and `crate_universe` read the
+[Cargo workspace](pctl/Cargo.toml) and [Cargo.lock](pctl/Cargo.lock). Keep
 each package version in its own manifest. Update the workspace lockfile with
 Cargo when changing dependencies or package versions. The core version lives
 in [pain-core.json](src/pain-core.json). Use `pctl --json version` to check all
@@ -124,18 +124,27 @@ service names, command-line flags and RPC service names. Keep existing clusters
 with their original binaries and use a separate `PCTL_HOME` for new deployments.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
-printed URL. The console starts empty. Choose **创建集群**, enter a name, save
-the configuration and select **部署并启动**. The default cluster runs one
+printed URL. The console uses your browser’s preferred language when available
+and falls back to English. Choose **English** or **简体中文** in the header to
+save a preference in this browser.
+
+By default, pctl finds clusters in `~/deployment/pain/clusters/` across all
+checkouts. Open **System information** in the header to see the active
+**Data directory**. To use a different directory, set `PCTL_HOME` before
+starting the console or pass `--home` to pctl.
+
+Choose **Create cluster**, enter a name, save
+the configuration and select **Deploy and start**. The default cluster runs one
 Yama root server (RS), three Asura metadata servers (MS) and one Oni chunk
 server (CS) as local processes. No SSH setup is needed.
 
 Before starting Asura and Oni, pctl registers their roles and listen addresses
 with Yama. Both types of server send heartbeats directly to Yama.
 Deployment finishes after their first heartbeats and cluster initialization.
-The cluster starts with zero pools. Choose **创建 Pool** to create a path
+The cluster starts with zero pools. Choose **Create pool** to create a path
 namespace. The default is 12 independent Raft groups with three replicas each.
 The console shows each member's heartbeat, replica count and leader count.
-**查看分片** shows ranges, peers and the elected leader of each group.
+**View partitions** shows ranges, peers and the elected leader of each group.
 
 **Access and data** — By default the console listens on a private IPv4 address
 on port 8080, falling back to loopback. There is no login. Anyone who can
@@ -220,7 +229,7 @@ development, so a successful call does not yet indicate durable storage.
 
 ### C++ Integration Example
 
-Use the Yama address shown as **接入地址** in the console or as `data.endpoint`
+Use the Yama address shown as **Endpoint** in the console or as `data.endpoint`
 in `pctl --json cluster show dev`. Replace the example address below with it.
 
 ```c++

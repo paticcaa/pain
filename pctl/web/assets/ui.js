@@ -1,3 +1,5 @@
+import { errorMessage, t } from './i18n.js';
+
 // Small shared view primitives. Treat names, CLI errors and logs as plain text.
 export const $ = (query, parent = document) => parent.querySelector(query);
 export const esc = value => String(value ?? '').replace(/[&<>"']/g,
@@ -6,6 +8,7 @@ export const esc = value => String(value ?? '').replace(/[&<>"']/g,
 export const roleLabels = { yama: 'Yama (RS)', asura: 'Asura (MS)', oni: 'Oni (CS)' };
 
 const paths = {
+  globe: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19z',
   cluster: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5 M2 17l10 5 10-5',
   box: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',
   server: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1',
@@ -46,35 +49,22 @@ export function button(action, text, glyph, kind = '', name = '', id = '') {
     data-id="${esc(id)}" title="${esc(text)}" aria-label="${esc(text)}">${glyph ? icon(glyph) : ''}${label}</button>`;
 }
 
-// TODO(i18n) Move pctl's console and CLI messages, including deployment steps and warnings, into locale resources.
-const labels = {
-  running: '运行中', stopped: '已停止', unhealthy: '异常', exited: '异常退出',
-  draft: '待部署', failed: '部署失败', deploying: '部署中', partial: '部分运行',
-  updating: '更新中', starting: '启动中', stopping: '停止中', restarting: '重启中', unknown: '未知',
-};
-
 export function badge(state) {
-  if (!Object.hasOwn(labels, state)) state = 'unknown';
-  return `<span class="badge ${state}"><i></i>${labels[state] ?? '未知'}</span>`;
-}
-
-export const when = seconds => new Date(seconds * 1000).toLocaleString('sv-SE').slice(0,16);
-export function duration(s) {
-  if (s === null) return '—';
-  if (s < 60) return `${s} 秒`;
-  if (s < 3600) return `${Math.floor(s/60)} 分 ${s%60} 秒`;
-  if (s < 86400) return `${Math.floor(s/3600)} 小时 ${Math.floor(s%3600/60)} 分`;
-  return `${Math.floor(s/86400)} 天 ${Math.floor(s%86400/3600)} 小时`;
+  if (!Object.hasOwn(t.states, state)) state = 'unknown';
+  return `<span class="badge ${state}"><i></i>${t.states[state]}</span>`;
 }
 
 export async function request(path, body) {
   const response = await fetch('/api/v1' + path, body === undefined ? {} : {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Pctl': '1'},
     body: JSON.stringify(body)
-  });
+  }).catch(() => { throw new Error(t.networkError); });
   const result = await response.json().catch(() => null);
-  if (result?.api_version !== 1) throw new Error(`管理接口响应异常 (HTTP ${response.status})`);
-  if (!result.ok) throw Object.assign(new Error(result.error.message), result.error);
+  if (result?.api_version !== 1 || typeof result.ok !== 'boolean' ||
+      (!result.ok && typeof result.error?.message !== 'string')) {
+    throw new Error(t.invalidResponse(response.status));
+  }
+  if (!result.ok) throw Object.assign(new Error(), result.error, {message: errorMessage(result.error)});
   return result.data;
 }
 
@@ -90,7 +80,7 @@ export function toast(message, failed = false) {
 
 export async function copyText(text) {
   if (navigator.clipboard) {
-    await navigator.clipboard.writeText(text);
+    await navigator.clipboard.writeText(text).catch(() => { throw new Error(t.copyFailed); });
   } else {
     // LAN HTTP is not a secure context, so Clipboard API can be unavailable.
     const field = document.createElement('textarea');
@@ -100,7 +90,7 @@ export async function copyText(text) {
     field.select();
     const success = document.execCommand('copy');
     field.remove();
-    if (!success) throw new Error('复制失败，请手动选择文本复制');
+    if (!success) throw new Error(t.copyFailed);
   }
-  toast('已复制到剪贴板');
+  toast(t.copied);
 }

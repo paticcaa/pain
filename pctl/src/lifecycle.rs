@@ -1,5 +1,5 @@
 use crate::core;
-use crate::error::{Error, Result, confirm};
+use crate::error::{Error, Impact, Result, confirm};
 use crate::model::{Deployment, Health, Instance, Role, Status, Transition, check_ip, now};
 use crate::process;
 use crate::store::{Entry, Store, available, lock};
@@ -139,7 +139,6 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
         "installed": deployment.installed, "editable": !entry.bin().exists() && !busy,
-        "stop_warning": stop_warning(entry, &states, None, topology),
         "cluster_id": topology.map(|t| &t.cluster_id),
         "initialized": topology.map(|t| t.initialized),
         "pool_count": topology.map(|t| t.pools.len()),
@@ -147,6 +146,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         "core": pinned, "directory": entry.dir,
         "error": if interrupted {Some("Previous operation interrupted".into())} else {deployment.error.clone()},
     });
+    add_warning(&mut data, stop_warning(entry, &states, None, topology));
     if details {
         data["config"] = json!(config);
         data["pools"] = json!(topology.map(|t| &t.pools));
@@ -173,7 +173,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
                 managed.insert(m.node.endpoint);
             }
             row["membership"] = json!(member);
-            row["stop_warning"] = json!(stop_warning(entry, &states, Some(i), topology));
+            add_warning(row, stop_warning(entry, &states, Some(i), topology));
         }
         data["external_members"] = json!(topology.map(|t| {
             t.nodes
@@ -206,6 +206,11 @@ fn stop(entry: &Entry, i: &Instance) -> Result<()> {
     process::stop(&entry.work(i), &entry.bin().join(i.role.binary()))
 }
 
+fn add_warning(data: &mut Value, impact: Option<Impact>) {
+    data["stop_warning"] = json!(impact.as_ref().map(ToString::to_string));
+    data["stop_impact"] = json!(impact);
+}
+
 // Clients can preview the impact. Always evaluate it again under the cluster
 // lock before a mutation, because the set of healthy peers may have changed.
 fn stop_warning(
@@ -213,15 +218,13 @@ fn stop_warning(
     states: &[Status],
     target: Option<&Instance>,
     topology: Option<&core::Topology>,
-) -> Option<String> {
+) -> Option<Impact> {
     let config = &entry.config;
     let Some(i) = target else {
         let active = states.iter().filter(|s| s.pid.is_some()).count();
-        return (active > 0).then(|| {
-            format!(
-                "将停止集群 {} 的 {active} 个活动进程。Yama 的成员和 Pool 路由、Oni 的内存数据将丢失。",
-                config.name
-            )
+        return (active > 0).then(|| Impact::StopCluster {
+            cluster: config.name.clone(),
+            active,
         });
     };
     if !states
@@ -230,17 +233,13 @@ fn stop_warning(
     {
         return None;
     }
+    let cluster = config.name.clone();
+    let instance = i.id.clone();
     match i.role {
-        Role::Oni => Some(format!(
-            "停止或重启 {} 的 {} 会丢失该进程中的全部内存数据。",
-            config.name, i.id
-        )),
+        Role::Oni => Some(Impact::StopOni { cluster, instance }),
         Role::Asura => {
             let Some(topology) = topology else {
-                return Some(format!(
-                    "无法从 Yama 确认 {} 的分片多数派，停止 {} 可能影响可用性。",
-                    config.name, i.id
-                ));
+                return Some(Impact::UnknownQuorum { cluster, instance });
             };
             let endpoint = config.endpoint(i);
             // RS knows about external replicas as well. Exclude the target and
@@ -267,17 +266,13 @@ fn stop_warning(
                             <= part.peers.len() / 2
                 })
                 .count();
-            (affected > 0).then(|| {
-                format!(
-                    "停止 {} 的 {} 后，{affected} 个分片将无法维持 Raft 多数派。",
-                    config.name, i.id
-                )
+            (affected > 0).then_some(Impact::LoseQuorum {
+                cluster,
+                instance,
+                affected,
             })
         }
-        Role::Yama => Some(format!(
-            "停止或重启 {} 的 {} 会丢失成员和全部 Pool 路由。重新启动后需重新创建 Pool，旧数据无法通过新 Pool 访问。",
-            config.name, i.id
-        )),
+        Role::Yama => Some(Impact::StopYama { cluster, instance }),
     }
 }
 
@@ -496,7 +491,9 @@ pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<V
     confirm(
         confirmation,
         name,
-        format!("永久删除 {} 下的配置、数据和日志", entry.dir.display()),
+        Impact::DeleteCluster {
+            directory: entry.dir.display().to_string(),
+        },
     )?;
     fs::remove_dir_all(&entry.dir)?;
     drop(_catalog);
