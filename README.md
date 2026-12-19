@@ -14,6 +14,7 @@ The following tools and dependencies are required for building and running Pain:
 - **Bazel 8.8.2** - Build system (version pinned in `.bazelversion`)
 - **Python 3** - Script execution and automation
 - **Linux** with `/proc` and pidfd support for local process management
+- **x86-64 with AVX2** on machines running the Pain core
 - **Rust 1.89+ with Cargo, rustfmt and Clippy** only for `./z.py lint pctl` and Cargo workspace maintenance. Bazel fetches the Rust toolchain for builds and tests.
 - **Docker Compose** only for the optional monitoring services
 
@@ -119,9 +120,8 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
-Install matching pctl and core packages (management API 3). This release changes
-service names, command-line flags and RPC service names. Keep existing clusters
-with their original binaries and use a separate `PCTL_HOME` for new deployments.
+Use matching pctl and core packages (management API 3). Create clusters with
+Rinne or `pctl cluster create` to generate the required schema 2 configuration.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console uses your browser’s preferred language when available
@@ -133,10 +133,29 @@ checkouts. Open **System information** in the header to see the active
 **Data directory**. To use a different directory, set `PCTL_HOME` before
 starting the console or pass `--home` to pctl.
 
-Choose **Create cluster**, enter a name, save
-the configuration and select **Deploy and start**. The default cluster runs one
-Yama root server (RS), three Asura metadata servers (MS) and one Oni chunk
-server (CS) as local processes. No SSH setup is needed.
+Choose **Create cluster** and follow the two steps.
+
+1. Add machines by private IPv4 address or hostname and select the installed
+   core or upload a `.tar.gz` or `.tgz` archive (up to 1 GiB). Start the console
+   only on the manager, for example `node01`. Mark it as local and add
+   `node02` and `node03` as remote machines. The manager resolves hostnames
+   and saves their IPv4 addresses.
+2. Choose the Yama root server (RS), then select machines and counts for Asura
+   metadata servers (MS) and Oni chunk servers (CS). Ports are editable.
+   The default on one machine is 1 RS, 3 MS and 1 CS. Save a layout as a
+   template to reuse the role counts in machine order with new IPs and ports.
+
+Save the configuration, review the endpoints, then choose **Deploy and start**.
+The manager reuses a running pctl on each target. If the configured port is
+closed, it copies and starts its own pctl via passwordless SSH from the
+manager. It then distributes the selected core over the pctl API. The targets
+need a compatible Linux runtime and network access between service ports.
+
+To build a browser upload from an installed core, run
+
+```bash
+tar -czf pain-core.tar.gz -C output/bin pain-core.json yama asura oni sad
+```
 
 Before starting Asura and Oni, pctl registers their roles and listen addresses
 with Yama. Both types of server send heartbeats directly to Yama.
@@ -146,11 +165,17 @@ namespace. The default is 12 independent Raft groups with three replicas each.
 The console shows each member's heartbeat, replica count and leader count.
 **View partitions** shows ranges, peers and the elected leader of each group.
 
+Choose **Scale out** on an initialized cluster to add MS or CS instances on
+existing or new machines. Only the new instances start. Existing pools retain
+their placements. The equivalent CLI uses target totals, for example
+`pctl cluster scale dev --asuras 4 --onis 2`.
+
 **Access and data** — By default the console listens on a private IPv4 address
 on port 8080, falling back to loopback. There is no login. Anyone who can
-reach it can read logs, control processes and delete clusters. Use a trusted
-network or specify `--listen 127.0.0.1:8080`. Set the cluster host separately
-in its advanced settings. Stopping an Oni instance loses its in-memory data.
+reach a pctl API can deploy executables, read logs, control processes and
+delete clusters. Use a trusted network or specify `--listen 127.0.0.1:8080`
+for local use. Set the service IP in the machine list separately. Stopping an
+Oni instance loses its in-memory data.
 
 **Yama keeps cluster state in memory.** When Yama restarts, pctl registers
 the configured members again. The cluster starts without pools. Creating a
@@ -183,9 +208,8 @@ reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-poo
 
 Clusters have separate ports and working directories under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
-the console. `./z.py deploy -a start|status|stop` manages that same console.
-Install the management package with `./z.py install pctl` or the core with
-`./z.py install core`. Each cluster keeps the core binaries from its first
+the console. Install the management package with `./z.py install pctl` or the
+core with `./z.py install core`. Each cluster keeps the core binaries from its first
 deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
 version compatibility, stop and delete confirmations, and recovery.
 
@@ -194,7 +218,7 @@ version compatibility, stop and delete confirmations, and recovery.
 Use the same private IP as the console for `PCTL_MONITOR_HOST` if the
 monitoring UIs should be reachable on the LAN. The example binds to loopback.
 Stop an existing console before changing its options. Enable trace export in
-the cluster's advanced settings or specify `--tracing true` when creating it.
+the role configuration step or specify `--tracing true` when creating a cluster.
 
 ```bash
 ./output/bin/pctl web start --listen 127.0.0.1:8080 --monitoring

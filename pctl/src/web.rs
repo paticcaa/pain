@@ -78,10 +78,7 @@ pub fn run(store: &Store, cmd: WebCommand) -> Result<Value> {
                 check_ip(*addr.ip())?;
                 if addr.port() < 1024
                     || !crate::store::available(*addr.ip(), addr.port())
-                    || store
-                        .readable()?
-                        .iter()
-                        .any(|c| c.config.instances.iter().any(|i| i.port == addr.port()))
+                    || store.reserved_ports(None)?.contains(&addr)
                 {
                     return Err(Error::Conflict(format!(
                         "Console address {addr} is reserved or unavailable"

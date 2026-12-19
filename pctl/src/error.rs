@@ -27,7 +27,7 @@ pub enum Impact {
         instance: String,
         affected: usize,
     },
-    #[error("永久删除 {directory} 下的配置、数据和日志")]
+    #[error("永久删除 {directory} 及各远程机器上属于该集群的配置、数据和日志")]
     DeleteCluster { directory: String },
 }
 

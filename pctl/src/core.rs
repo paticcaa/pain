@@ -2,7 +2,7 @@
 //! format and the supported core contract out of the generic lifecycle code.
 use crate::error::{Error, Result};
 use crate::model::{Instance, Release, Role};
-use crate::store::{Entry, read_json};
+use crate::store::{Entry, Store, read_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -13,7 +13,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MANIFEST: &str = "pain-core.json";
+pub const MANIFEST: &str = "pain-core.json";
+pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
 const MANAGEMENT_API: u32 = 3;
 const DISCOVERY: &str = "yama.servers";
 
@@ -34,7 +35,7 @@ pub fn check_release(dir: &Path) -> Result<Release> {
             release.version, release.management_api, MANAGEMENT_API
         )));
     }
-    for name in ["yama", "asura", "oni", "sad"] {
+    for name in BINARIES {
         let file = dir.join(name);
         if !file.is_file() || file.metadata()?.permissions().mode() & 0o111 == 0 {
             return Err(Error::Failed(format!(
@@ -48,18 +49,22 @@ pub fn check_release(dir: &Path) -> Result<Release> {
 
 /// Once published, the cluster owns its binaries. Installing a different
 /// release next to pctl affects only future deployments.
-pub fn install(entry: &Entry, source: &Path) -> Result<()> {
+pub fn install(entry: &Entry, store: &Store) -> Result<()> {
     if entry.bin().exists() {
         check_release(&entry.bin())?;
         return Ok(());
     }
-    let source_release = check_release(source)?;
+    let source = match &entry.config.package {
+        Some(package) => crate::package::source(store, package)?,
+        None => store.core.clone(),
+    };
+    let source_release = check_release(&source)?;
     let stage = entry.dir.join(".staging");
     fs::create_dir_all(&stage)?;
-    for name in ["yama", "asura", "oni", "sad", MANIFEST] {
+    for name in BINARIES.into_iter().chain([MANIFEST]) {
         fs::copy(source.join(name), stage.join(name))?;
     }
-    if source_release != check_release(&stage)? || check_release(source)? != source_release {
+    if source_release != check_release(&stage)? || check_release(&source)? != source_release {
         return Err(Error::Conflict(
             "Core distribution changed during install".into(),
         ));
@@ -82,10 +87,12 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
         ),
     ];
     if instance.role != Role::Yama {
-        args.push(format!(
-            "--common_cluster_rs_address=file://{}",
-            entry.dir.join(DISCOVERY).display()
-        ));
+        let address = if entry.config.remote(instance).is_some() {
+            entry.config.yama().to_string()
+        } else {
+            format!("file://{}", entry.dir.join(DISCOVERY).display())
+        };
+        args.push(format!("--common_cluster_rs_address={address}"));
     }
     args
 }

@@ -1,4 +1,4 @@
-"""Opt-in test from a second network namespace, without publishing host ports."""
+"""Exercise three pctl machines and a host SDK without publishing host ports."""
 import ipaddress
 import json
 import subprocess
@@ -14,7 +14,7 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True, timeout=120).strip()
 
 
-def readonly_files():
+def readonly_files(manager_only=False):
     # Run the installed distribution on the CI distro. Mount only the six
     # release files and compiler runtime libraries needed by the debug build.
     files = {f"/opt/pain/{name}": Path("output/bin", name).resolve(strict=True)
@@ -27,6 +27,8 @@ def readonly_files():
                 files["/opt/runtime/" + parts[0]] = Path(parts[2]).resolve(strict=True)
     mounts = []
     for target, source in files.items():
+        if manager_only and target.startswith("/opt/pain/") and target != "/opt/pain/pctl":
+            continue
         mounts.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
     return mounts
 
@@ -36,15 +38,28 @@ class PrivateNetwork(unittest.TestCase):
         network = "pctl-test-" + uuid.uuid4().hex
         docker("network", "create", network)
         self.addCleanup(docker, "network", "rm", network)
-        container = docker("run", "--rm", "-d", "--network", network, "--user", "65534:65534",
-                           "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                           "-e", "PCTL_HOME=/tmp/pain", "-e", "LD_LIBRARY_PATH=/opt/runtime",
-                           *readonly_files(), "ubuntu:24.04", "sleep", "300")
-        self.addCleanup(docker, "stop", "--timeout", "2", container)
 
-        def pctl(*args):
-            return json.loads(docker("exec", container, "/opt/pain/pctl", "--json", *args))["data"]
+        def machine(manager_only=False):
+            container = docker("run", "--rm", "-d", "--network", network, "--user", "65534:65534",
+                               "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                               "-e", "PCTL_HOME=/tmp/pain", "-e", "LD_LIBRARY_PATH=/opt/runtime",
+                               *readonly_files(manager_only), "ubuntu:24.04", "sleep", "300")
+            self.addCleanup(docker, "stop", "--timeout", "2", container)
 
+            def pctl(*args):
+                return json.loads(docker("exec", container, "/opt/pain/pctl", "--json", *args))["data"]
+
+            return pctl
+
+        def remote_machine():
+            worker = machine(manager_only=True)
+            self.assertIsNone(worker("version")["core"])
+            addr = urllib.parse.urlsplit(worker("web", "start")["url"])
+            self.addCleanup(worker, "web", "stop")
+            return {"host": addr.hostname, "pctl_port": addr.port}
+
+        pctl = machine()
+        remote, extra = remote_machine(), remote_machine()
         info = pctl("web", "start")
         self.addCleanup(pctl, "web", "stop")
         url = info["url"]
@@ -64,8 +79,11 @@ class PrivateNetwork(unittest.TestCase):
                 return payload["data"]
 
         self.assertEqual(request("")["clusters"], [])
-        draft = request("", {"name": "dev"})
-        self.assertEqual(draft["host"], host)
+        machines = [{"host": host}, remote]
+        draft = request("", {"name": "dev", "machines": machines, "placements": {
+            "asura-3": remote["host"], "oni-1": remote["host"]}})
+        self.assertEqual(draft["config"]["machines"][0]["host"], host)
+        self.assertEqual(len({host, remote["host"], extra["host"]}), 3)
         deployed = request("/dev/deploy", {})
         self.addCleanup(pctl, "cluster", "stop", "dev", "--confirm", "dev")
         self.assertEqual(deployed["running"], 5)
@@ -73,8 +91,21 @@ class PrivateNetwork(unittest.TestCase):
         self.assertEqual(deployed["endpoint"].split(":")[0], host)
         self.assertTrue(deployed["initialized"])
         self.assertEqual(deployed["pools"], [])
+        self.assertEqual(deployed["instances"][-1]["endpoint"].split(":")[0], remote["host"])
         pool = pctl("pool", "create", "default", "--cluster", "dev")
         self.assertTrue(pool["ready"])
+        self.assertTrue(any(p.startswith(remote["host"] + ":") for p in pool["partitions"][0]["peers"]))
+        expanded = request("/dev/scale", {"asuras": 4, "onis": 2, "machines": machines + [extra],
+                                          "placements": {"asura-4": extra["host"], "oni-2": extra["host"]}})
+        self.assertEqual(expanded["running"], 7)
+        self.assertEqual(expanded["cluster_id"], deployed["cluster_id"])
+        self.assertEqual(expanded["pools"][0]["id"], pool["id"])
+        current = {i["id"]: i for i in expanded["instances"]}
+        for name in ["asura-4", "oni-2"]:
+            self.assertTrue(current[name]["endpoint"].startswith(extra["host"] + ":"))
+            self.assertTrue(current[name]["membership"]["online"])
+        for old in deployed["instances"]:
+            self.assertEqual(current[old["id"]]["pid"], old["pid"])
         with tempfile.TemporaryDirectory() as tmp:
             client = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
                                      "--pain_demo_filesystem", deployed["endpoint"],

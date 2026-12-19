@@ -27,7 +27,7 @@ class Monitoring(InstalledManager):
         self.addCleanup(self.compose, "down", "--volumes")
         self.compose("up", "-d")
         self.wait_for("16686/api/v3/services", lambda body: "services" in body)
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1", "--tracing", "true")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--tracing", "true")
         cluster = self.deploy("dev")
         expected = {i["id"]: i["endpoint"] for i in cluster["instances"]}
 
@@ -38,6 +38,11 @@ class Monitoring(InstalledManager):
 
         self.wait_for("9090/api/v1/targets", all_scraped)
         self.wait_for("16686/api/v3/services", lambda body: {"sad", "yama"} <= set(body["services"]))
+
+        expanded = self.call("cluster", "scale", "dev", "--asuras", "4", "--onis", "2")
+        self.assertEqual(expanded["running"], 7)
+        expected = {i["id"]: i["endpoint"] for i in expanded["instances"]}
+        self.wait_for("9090/api/v1/targets", all_scraped)
 
     def wait_for(self, path, ready):
         last = None

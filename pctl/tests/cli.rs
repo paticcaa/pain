@@ -40,7 +40,7 @@ impl Catalog {
     }
 
     fn draft(&self) -> Value {
-        self.ok(&["cluster", "create", "dev", "--host", "127.0.0.1"])
+        self.ok(&["cluster", "create", "dev", "--machine", "127.0.0.1"])
     }
 }
 
@@ -83,12 +83,19 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
         cat.fails(&["cluster", "create", name], "invalid_argument");
     }
     for (arg, value) in [
-        ("--host", "0.0.0.0"),
-        ("--host", "192.0.2.1"),
+        ("--machine", "0.0.0.0"),
+        ("--machine", "192.0.2.1"),
         ("--asuras", "0"),
         ("--onis", "65"),
         ("--port", "asura-4=8010"),
         ("--port", "bad"),
+        ("--machine", "127.0.0.1:80"),
+        ("--machine", "203.0.113.5:8080"),
+        ("--machine", "node-:8080"),
+        ("--machine", "a;b:8080"),
+        ("--place", "asura-1=not-an-ip"),
+        ("--place", "asura-1=203.0.113.5"),
+        ("--package", "../path"),
     ] {
         cat.fails(
             &["cluster", "create", "dev", arg, value],
@@ -117,6 +124,87 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
 }
 
 #[test]
+fn machines_reserve_endpoints_and_copies_preserve_role_placement() {
+    let cat = Catalog::new();
+    let draft = cat.ok(&[
+        "cluster",
+        "create",
+        "east",
+        "--machine",
+        "10.0.0.1:8080",
+        "--machine",
+        "10.0.0.2:8080",
+        "--place",
+        "yama-1=10.0.0.2",
+        "--place",
+        "asura-2=10.0.0.2",
+        "--port",
+        "asura-1=8001",
+        "--port",
+        "asura-2=8001",
+    ]);
+    assert_eq!(draft["endpoint"], "10.0.0.2:8201");
+    assert_eq!(draft["instances"][1]["endpoint"], "10.0.0.1:8001");
+    assert_eq!(draft["instances"][2]["endpoint"], "10.0.0.2:8001");
+    assert_eq!(draft["instances"][3]["endpoint"], "10.0.0.1:8002");
+    assert_eq!(draft["instances"][4]["machine"], 0);
+    for invalid in [
+        ["--machine", "10.0.0.2:8080", "--machine", "10.0.0.2:8081"],
+        ["--machine", "127.0.0.1", "--machine", "10.0.0.2:8080"],
+        ["--machine", "127.0.0.1", "--machine", "127.0.0.1"],
+        ["--place", "oni-1=10.0.0.1", "--place", "oni-1=10.0.0.2"],
+    ] {
+        let mut args = vec!["cluster", "edit", "east"];
+        args.extend(invalid);
+        cat.fails(&args, "invalid_argument");
+    }
+    for spec in ["asura-2=8080", "asura-3=8001"] {
+        cat.fails(&["cluster", "edit", "east", "--port", spec], "conflict");
+    }
+    assert_eq!(
+        cat.ok(&["cluster", "show", "east"])["config"],
+        draft["config"]
+    );
+    let copy = cat.ok(&["cluster", "copy", "east", "west"]);
+    assert_ne!(
+        copy["config"]["deployment_id"],
+        draft["config"]["deployment_id"]
+    );
+    assert_eq!(copy["config"]["machines"], draft["config"]["machines"]);
+    for (index, original) in draft["instances"].as_array().unwrap().iter().enumerate() {
+        let instance = &copy["instances"][index];
+        assert_eq!(instance["machine"], original["machine"]);
+        assert_ne!(instance["port"], original["port"]);
+    }
+    assert!(!cat.0.path().join("nodes").exists());
+}
+
+#[test]
+fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
+    let cat = Catalog::new();
+    let draft = cat.draft();
+    let path = cat.0.path().join("clusters/dev/cluster.toml");
+    let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(draft["config"]["schema"], 2);
+    assert_eq!(draft["config"]["machines"][0]["host"], "127.0.0.1");
+    for key in ["deployment_id", "machines", "machine"] {
+        let mut incomplete = config.clone();
+        if key == "machine" {
+            incomplete["instances"].as_array_mut().unwrap()[0]
+                .as_table_mut()
+                .unwrap()
+                .remove(key);
+        } else {
+            incomplete.remove(key);
+        }
+        let text = toml::to_string_pretty(&incomplete).unwrap();
+        fs::write(&path, &text).unwrap();
+        cat.fails(&["cluster", "show", "dev"], "invalid_data");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
 fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
     let cat = Catalog::new();
     let first = cat.draft();
@@ -139,6 +227,10 @@ fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
         "true",
     ]);
     assert_eq!(edited["total"], 4);
+    assert_eq!(
+        edited["config"]["deployment_id"],
+        first["config"]["deployment_id"]
+    );
     assert_eq!(edited["endpoint"], first["endpoint"]);
     let copy = cat.ok(&["cluster", "copy", "dev", "test_1"]);
     assert_eq!(copy["total"], edited["total"]);
@@ -237,7 +329,7 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
     let config = cat.0.path().join("clusters/future/cluster.toml");
     let content = fs::read_to_string(&config)
         .unwrap()
-        .replace("schema = 1", "schema = 99");
+        .replace("schema = 2", "schema = 99");
     fs::write(config, content).unwrap();
     let list = cat.ok(&["cluster", "list"]);
     assert_eq!(list["clusters"][0]["name"], "dev");

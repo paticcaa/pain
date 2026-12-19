@@ -185,11 +185,18 @@ function instance(c, row) {
 
 export function detail(c) {
   const draft = !c.installed && c.state === 'draft';
+  const pkg = c.config.package;
+  const machines = c.config.machines;
+  const canScale = c.installed && !c.busy && c.initialized &&
+    (c.instances.filter(i => i.role === 'asura').length < 31 || c.instances.filter(i => i.role === 'oni').length < 64);
   return `<a class="back" href="#/">${icon('back',15)} ${t.allClusters}</a>
     <div class="page-title"><div>
       <h1>${esc(c.name)} ${badge(c.state)}</h1>
       <div class="metadata"><span>${t.endpoint} <code>${esc(c.endpoint)}</code>${button('endpoint',t.copyEndpoint,'copy','icon-only ghost')}</span>
-        ${c.core ? `<span>Pain v${esc(c.core.version)}</span>` : ''}
+        <span class="package-name" title="${esc(pkg?.id)}">${icon('box',15)}
+          ${pkg ? esc(pkg.name) : c.core ? 'Pain' : t.defaultPackage}${c.core || pkg ? ' v' + esc((c.core || pkg).version) : ''}
+        </span>
+        <span>${icon('server',15)}${t.machineCount(machines.length)}</span>
         ${c.cluster_id ? `<span title="${esc(c.cluster_id)}">${c.initialized ? t.initialized : t.waiting}</span>` : ''}
       </div>
     </div>
@@ -199,7 +206,8 @@ export function detail(c) {
     ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}
     <section class="panel instances">
       <div class="panel-head"><h2>${draft?t.instanceConfig:t.processManagement} <span class="count">${c.total}</span></h2>
-      ${draft ? `<span class="muted">${t.reserved}</span>` : refreshControls()}</div>
+      ${draft ? `<span class="muted">${t.reserved}</span>` : `<div class="actions">
+        ${refreshControls()}${canScale ? button('scale',t.scale,'plus','primary',c.name) : ''}</div>`}</div>
       ${draft ? '' : filters()}
       <div class="table-wrap"><table><thead><tr><th>${t.instanceName}</th><th>${t.listenAddress}</th><th>PID</th>
         <th>${t.status}</th><th>${t.uptime}</th><th>${t.actions}</th></tr></thead>

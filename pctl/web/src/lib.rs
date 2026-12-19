@@ -1,5 +1,6 @@
 //! Embedded console. Its only interface to the cluster is the pctl JSON CLI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 
 mod api;
 
@@ -21,6 +22,7 @@ struct Console {
     address: String,
     monitoring: bool,
     clients: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
 }
 
 async fn local_origin(State(app): State<Console>, request: Request, next: Next) -> Response {
@@ -80,6 +82,15 @@ fn router(app: Console) -> Router {
         )
         .route("/health", get(|| async { "OK" }))
         .route("/api/v1/version", get(api::version))
+        .route("/api/v1/packages", get(api::packages).post(api::upload))
+        .route("/api/v1/templates", get(api::templates))
+        .route("/api/v1/templates/:action", post(api::template_action))
+        .route("/api/v1/nodes/:key/action", post(api::node_action))
+        .route("/api/v1/nodes/:key/core", post(api::node_install))
+        .route(
+            "/deployment.js",
+            js(include_str!("../assets/deployment.js")),
+        )
         .route("/api/v1/clusters", get(api::list).post(api::create))
         .route("/api/v1/clusters/:name", get(api::show))
         .route(
@@ -110,6 +121,7 @@ pub fn serve(
         address: address.to_string(),
         monitoring,
         clients: Arc::new(Semaphore::new(12)),
+        uploads: Arc::new(Semaphore::new(1)),
     };
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
