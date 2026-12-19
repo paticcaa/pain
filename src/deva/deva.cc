@@ -298,6 +298,12 @@ Status Deva::load_snapshot(std::string_view path) {
     // get applied index
     std::string applied_index_str;
     status = _store->hget(_meta_key, _applied_index_key, &applied_index_str);
+    // Raft can snapshot its initial configuration before the first
+    // transaction has written an application index.
+    if (status.error_code() == ENOENT && !_store->hgetall(_file_info_key)->valid()) {
+        _applied_index = 0;
+        return Status::OK();
+    }
     if (!status.ok()) {
         return status;
     }

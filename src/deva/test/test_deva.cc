@@ -193,6 +193,19 @@ TEST_F(TestDeva, ReadDir) {
     }
 }
 
+TEST_F(TestDeva, RestartBeforeFirstWrite) {
+    ASSERT_TRUE(_mock_deva.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_deva.wait_for_leader(&leader).ok());
+    ASSERT_TRUE(_mock_deva.snapshot().ok());
+    _mock_deva.stop();
+    ASSERT_TRUE(_mock_deva.start().ok());
+    ASSERT_TRUE(_mock_deva.wait_for_leader(&leader).ok());
+    pain::proto::deva::MkdirResponse response;
+    ASSERT_TRUE(mkdir("/after-restart", &response).ok());
+    EXPECT_EQ(response.header().status(), 0);
+}
+
 TEST_F(TestDeva, Snapshot) {
     _mock_deva.start();
     SCOPE_EXIT {
