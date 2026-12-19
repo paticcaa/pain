@@ -14,7 +14,7 @@ The following tools and dependencies are required for building and running Pain:
 - **Bazel 8.8.2** - Build system (version pinned in `.bazelversion`)
 - **Python 3** - Script execution and automation
 - **Linux** with `/proc` and pidfd support for local process management
-- **Rust 1.89+ and Cargo** for `pctl` and the embedded Web console
+- **Rust 1.89+ with Cargo, rustfmt and Clippy** only for `./z.py lint pctl` and Cargo workspace maintenance. Bazel fetches the Rust toolchain for builds and tests.
 - **Docker Compose** only for the optional monitoring services
 
 ### Installation Instructions
@@ -23,10 +23,6 @@ The following tools and dependencies are required for building and running Pain:
 # Install bazel
 # Please refer to https://bazel.build/install
 # Use the version pinned in .bazelversion; Bazelisk selects it automatically.
-
-# Install Rust with the stable toolchain from https://rustup.rs/
-rustc --version
-cargo --version
 
 # Install development tools and system packages
 
@@ -98,6 +94,28 @@ export PAIN_BAZEL_CACHE_DIR=/mnt/bazel_cache
 ```
 
 For comprehensive command information, execute `./z.py -h`.
+
+### Management package
+
+Bazel builds the CLI and embeds the Web console in one executable. The first
+build needs network access for the toolchain and crates. To work without the
+Pain core, run the following commands from the repository root.
+
+```bash
+./z.py build pctl              # bazel-bin/pctl/pctl, dbg by default
+./z.py test test_pctl          # Rust unit tests and CLI contract tests
+./z.py install pctl            # optimized output/bin/pctl
+./z.py test test_pctl_package  # installed CLI and embedded assets on loopback
+```
+
+`./z.py build pain_web` builds just the Web library. `rules_rust` and
+`crate_universe` read the [Cargo workspace](pctl/Cargo.toml), including
+[pain-web](pctl/web/Cargo.toml), and [Cargo.lock](pctl/Cargo.lock). Keep
+each package version in its own manifest. Update the workspace lockfile with
+Cargo when changing dependencies or package versions. The core version lives
+in [pain-core.json](src/pain-core.json). Use `pctl --json version` to check all
+three versions. Set `DESTDIR` to stage either package outside `output/`, for
+example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/bin/pctl`.
 
 ## Deployment
 

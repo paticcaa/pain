@@ -2,6 +2,8 @@ common --registry=file://%workspace%/registry
 common --registry=https://bcr.bazel.build
 build --cxxopt=-std=c++23
 build --compilation_mode=dbg
+# Give Rust link actions a PATH so compiler wrappers such as ccache can find GCC.
+build --incompatible_strict_action_env
 build --action_env=CC
 build --action_env=CXX
 common --@opentelemetry-cpp//api:abi_version_no=2

@@ -4,7 +4,6 @@ import subprocess
 import logging
 import os
 import json
-import shutil
 from pathlib import Path
 
 # 配置日志
@@ -12,6 +11,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 logger = logging.getLogger("pain")
 
 PCTL_SUITES = {
+    "test_pctl_package": ["python3", "pctl/tests/integration.py", "ManagementPackage"],
     "test_pctl_integration": ["python3", "pctl/tests/integration.py"],
     "test_pctl_network": ["python3", "pctl/tests/network.py"],
     "test_pctl_browser": ["node", "pctl/tests/browser.cjs"],
@@ -34,6 +34,9 @@ def config_project(args):
 
 def get_modules():
     modules = {
+        'pctl': '//pctl:pctl',
+        'pain_web': '//pctl/web:pain_web',
+        'test_pctl': '//pctl:test_pctl',
         'deva': '//src/deva:deva',
         'asura': '//src/asura:asura',
         'manusya': '//src/manusya:manusya',
@@ -47,50 +50,31 @@ def get_modules():
     }
     return modules
 
-def get_targets(names):
+def get_targets(names, rust_default):
     modules = get_modules()
-    targets = []
     if not names:
-        targets = ['//src/...']
-    else:
-        for target in names:
-            if target in modules:
-                targets.append(modules[target])
-            else:
-                raise SystemExit('Unknown target: {}'.format(target))
+        return ['//src/...', modules[rust_default]]
+    try:
+        return [modules[name] for name in names]
+    except KeyError as error:
+        raise SystemExit(f"Unknown target: {error.args[0]}") from None
 
-    return targets
 
 def show_targets(args):
     modules = get_modules()
-    modules.update(pctl="pctl/Cargo.toml", test_pctl="pctl/Cargo.toml")
-    modules.update({name: command[-1] for name, command in PCTL_SUITES.items()})
+    modules.update({name: " ".join(command[1:]) for name, command in PCTL_SUITES.items()})
     print(json.dumps(modules, indent=4))
 
-def run_cargo(action):
-    cmd = ["cargo", action, "--manifest-path", "pctl/Cargo.toml", "--workspace", "--locked"]
-    if action == "build":
-        cmd.append("--release")
-    if action == "clippy":
-        cmd.extend(["--all-targets", "--", "-D", "warnings"])
-    print("> " + " ".join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
 
-def split_targets(args, action):
-    rust = "pctl" if action == "build" else "test_pctl"
-    if not args.rest or rust in args.rest:
-        run_cargo(action)
-    names = [name for name in args.rest if name != rust]
-    return get_targets(names) if names or not args.rest else []
-
-def build_project(args):
-    targets = split_targets(args, "build")
-    if not targets:
-        return
-
-    cmd = ['bazel', 'build', '-s', '--verbose_failures', '--disk_cache={}'.format(args.cache_dir)] + targets
+def run_bazel(args, action, *options):
+    cmd = ['bazel', action, f'--disk_cache={args.cache_dir}', *options]
     print('> ' + ' '.join(cmd), flush=True)
     subprocess.run(cmd, check=True)
+
+
+def build_project(args):
+    targets = get_targets(args.rest, "pctl")
+    run_bazel(args, 'build', '-s', '--verbose_failures', *targets)
     if args.install:
         print('Unimplemented')
 
@@ -101,20 +85,9 @@ def test_project(args):
             args.rest.remove(target)
             if not args.rest:
                 return
-    targets = split_targets(args, "test")
-    if not targets:
-        return
-    cmd = [
-        'bazel',
-        'test',
-        '-s',
-        '--verbose_failures',
-        '--test_output=errors',
-        '--cache_test_results=no',
-        '--disk_cache={}'.format(args.cache_dir)
-    ] + targets
-    print('> ' + ' '.join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
+    targets = get_targets(args.rest, "test_pctl")
+    run_bazel(args, 'test', '-s', '--verbose_failures', '--test_output=errors',
+              '--cache_test_results=no', *targets)
 
 def clang_format(path):
     run_in_shell(r"find {} -regex '.*\.\(cc\|h\|proto\)' | xargs -n1 -P $(nproc) clang-format -i --style=file --fallback-style=none".format(path))
@@ -146,7 +119,8 @@ def lint(dir, include_files, exclude_files):
 def lint_project(args):
     if args.rest == ["pctl"]:
         subprocess.run(["cargo", "fmt", "--manifest-path", "pctl/Cargo.toml", "--all", "--check"], check=True)
-        run_cargo("clippy")
+        subprocess.run(["cargo", "clippy", "--manifest-path", "pctl/Cargo.toml", "--workspace",
+                        "--locked", "--all-targets", "--", "-D", "warnings"], check=True)
         return
     include_files = [
         '*.cc',
@@ -192,17 +166,10 @@ def line_project(args):
     run_in_shell('find include src -iname "*.h" -o -iname "*.cc" -o -iname "*.c" | xargs wc -l')
 
 def install_project(args):
-    dest = Path("output/bin")
     if args.component in ("all", "core"):
-        subprocess.run(["bazel", "run", "--disk_cache=" + args.cache_dir, "//:install"], check=True)
+        run_bazel(args, "run", "//:install")
     if args.component in ("all", "pctl"):
-        run_cargo("build")
-        dest.mkdir(parents=True, exist_ok=True)
-        # Replace atomically so a running console can keep its own executable.
-        staging = dest / ".pctl.new"
-        target = Path(os.getenv("CARGO_TARGET_DIR", "pctl/target"))
-        shutil.copy2(target / "release/pctl", staging)
-        staging.replace(dest / "pctl")
+        run_bazel(args, "run", "-c", "opt", "//pctl:install")
 
 
 def deploy_project(args):

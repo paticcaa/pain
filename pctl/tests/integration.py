@@ -71,7 +71,7 @@ class InstalledManager(unittest.TestCase):
         return addr
 
 
-class LocalClusters(InstalledManager):
+class ManagementPackage(InstalledManager):
     def test_management_package_can_run_and_be_replaced_without_a_core(self):
         local = self.root / "tools"
         local.mkdir()
@@ -86,6 +86,10 @@ class LocalClusters(InstalledManager):
         self.env["PATH"] = f"{local}:{self.env['PATH']}"
         self.start_console("--open")
         self.assertIsNone(self.get("/version")["core"])
+        for asset in Path("pctl/web/assets").iterdir():
+            route = "/" if asset.name == "index.html" else "/" + asset.name
+            with urllib.request.urlopen(self.url + route, timeout=10) as response:
+                self.assertEqual(response.read(), asset.read_bytes(), route)
         for _ in range(50):
             if (self.root / "opened").is_file():
                 break
@@ -103,6 +107,8 @@ class LocalClusters(InstalledManager):
         self.call("web", "stop")
         self.assertFalse(self.call("web", "status")["running"])
 
+
+class LocalClusters(InstalledManager):
     def test_custom_topology(self):
         self.call("cluster", "create", "dev", "--host", "127.0.0.1", "--devas", "1", "--manusyas", "2")
         dev = self.deploy("dev")

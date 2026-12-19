@@ -4,7 +4,7 @@
 
 ## 第一次部署
 
-准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Rust 1.89+、Cargo、Python 3、Bazel 和 C++ 工具链。运行环境需要 `/proc` 和 Linux pidfd 支持。以运行 Pain 的普通用户执行以下命令。
+准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Python 3、Bazel 和 C++ 工具链。首次构建管理包时，Bazel 会联网下载 Rust 工具链和依赖。运行环境需要 `/proc` 和 Linux pidfd 支持。以运行 Pain 的普通用户执行以下命令。
 
 ```bash
 ./z.py install
@@ -94,6 +94,8 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh
 | Web 服务和静态资源 | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
 
+`./z.py build pain_web` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
+
 `pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 1`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 `--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`asura`、`deva`、`manusya` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，每个集群都需要独立的程序副本和数据空间。
@@ -151,8 +153,10 @@ pctl cluster deploy traced
 在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用 Linux Docker 网桥和 Ubuntu 24.04 容器，从宿主机调用免登录控制台和 SDK，不发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
 
 ```bash
-./z.py lint pctl
+./z.py lint pctl  # 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy
 ./z.py test test_pctl
+./z.py install pctl
+./z.py test test_pctl_package  # 单独验证管理包、内嵌资源和运行时替换
 ./z.py install
 ./z.py build pain_demo
 ./z.py test test_pctl_integration

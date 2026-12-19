@@ -18,6 +18,16 @@ bazel_dep(name = "argparse", version = "3.2.0")
 bazel_dep(name = "fmt", version = "11.2.0")
 bazel_dep(name = "magic_enum", version = "0.9.7")
 bazel_dep(name = "rules_pkg", version = "1.1.0")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//pctl:Cargo.lock",
+    manifests = ["//pctl:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+)
+use_repo(crate, "crates")
 
 bazel_dep(name = "hedron_compile_commands", dev_dependency = True)
 git_override(

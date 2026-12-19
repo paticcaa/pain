@@ -8,7 +8,7 @@ description: 通过 z.py 运行 Pain 项目的全量或指定模块单元测试�
 ## 入口与环境
 
 - 在 Pain 仓库根目录使用 `./z.py test`（别名 `./z.py t`），不要用直接执行 `bazel test` 或测试二进制替代项目入口。
-- 先检查 `AGENTS.md`、Git 工作区状态、`z.py` 和相关 `src/*/BUILD`。测试名称以当前代码为准，不能只凭历史文档猜测。
+- 先检查 `AGENTS.md`、Git 工作区状态、`z.py` 和目标对应的 BUILD 文件。测试名称以当前代码为准，不能只凭历史文档猜测。
 - 工具链与构建配置由 `.bazelversion`、`.bazelrc` 和 README 决定；当前默认是 Debug。保留已有 `CC`、`CXX`，未设置时使用 PATH 中的 GCC；与已有构建保持一致可复用编译缓存。
 
 ```bash
@@ -27,7 +27,7 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py test
 ```
 
-当前会运行 Rust 工作区测试及 `//src/...` 中的全部 `cc_test`。Rust 需要 Cargo 和 Rust 1.89+，按输出中的 `test result` 统计各测试程序。Bazel 设置 `--cache_test_results=no`，所以测试会实际重跑，同时仍可复用编译缓存。
+当前由 Bazel 运行 `//pctl:test_pctl` 和 `//src/...` 中的全部 `cc_test`。Rust 工具链由 Bazel 下载。Bazel 设置 `--cache_test_results=no`，所以测试会实际重跑，同时仍可复用编译缓存。
 
 当前模块入口如下；新增测试后核对 `BUILD` 与 `z.py show`，不要把这张表当成永久完整列表。
 
@@ -37,7 +37,7 @@ export CXX="${CXX:-$(command -v g++)}"
 | 公共存储组件 | `test_pain_common` | `//src/common:test_pain_common` |
 | 元数据服务 | `test_deva` | `//src/deva:test_deva` |
 | 数据存储组件 | `test_manusya` | `//src/manusya:test_manusya` |
-| 运维 CLI 和 Web | `test_pctl` | Rust 工作区，检查 Cargo 输出 |
+| 运维 CLI 和 Web | `test_pctl` | `//pctl:test_pctl`（CLI、进程管理和 Web） |
 
 运行指定模块或多个模块：
 
@@ -48,7 +48,9 @@ export CXX="${CXX:-$(command -v g++)}"
 
 选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。当前没有 `test_asura` 目标。遇到 `Unknown target` 时核对 `./z.py show`。
 
-真实进程测试需单独选择，先按 [pain-build](../pain-build/SKILL.md) 运行 `./z.py install`。它们使用临时目录和回环地址，按顺序运行，避免与 Deva 的固定测试端口冲突。详见[部署说明](../../../docs/cn/deployment.md)。
+仅验证独立管理包时，先运行 `./z.py install pctl`，再运行 `./z.py test test_pctl_package`。它在临时目录和回环地址验证无核心时的控制台、静态资源和运行中替换程序。
+
+其他真实进程测试需单独选择，先按 [pain-build](../pain-build/SKILL.md) 运行 `./z.py install`。它们使用临时目录和回环地址，按顺序运行，避免与 Deva 的固定测试端口冲突。详见[部署说明](../../../docs/cn/deployment.md)。
 
 - `test_pctl_integration` 运行本机多集群和 SDK 回归，先执行 `./z.py build pain_demo`。
 - `test_pctl_network` 还需要 Linux Docker 网桥与 Ubuntu 24.04 运行环境，从容器外核对默认内网地址和 SDK 接入。
@@ -80,6 +82,7 @@ printf 'Test log: %s\n' "$pain_test_log"
 
 对应本次运行的每个目标，读取：
 
+- `bazel-testlogs/pctl/{unit_test,cli_test,web/web_test}/test.log`：按 Rust 的 `test result` 统计通过、失败和忽略数。Bazel XML 只代表测试目标，不能据此统计 Rust 用例。
 - `bazel-testlogs/src/<module>/<target>/test.log`：GoogleTest 输出、失败断言、跳过原因。
 - `bazel-testlogs/src/<module>/<target>/test.xml`：逐用例的执行结果。
 

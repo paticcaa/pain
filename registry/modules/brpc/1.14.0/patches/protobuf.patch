@@ -1,0 +1,7 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -16,2 +16,3 @@
+ load("@rules_proto//proto:defs.bzl", "proto_library")
+-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_proto_library", "objc_library")
++load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
++load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "objc_library")

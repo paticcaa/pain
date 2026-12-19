@@ -197,3 +197,15 @@ pub async fn logs(
     }
     app.call(args).await
 }
+
+#[test]
+fn edit_forwards_explicit_false_and_omits_unspecified_settings() {
+    let form: Form = serde_json::from_value(json!({
+        "tracing": false,
+        "ports": {"deva-1": 8501}
+    }))
+    .unwrap();
+    let mut args = Vec::new();
+    form.settings(&mut args);
+    assert_eq!(args, ["--tracing=false", "--port=deva-1=8501"]);
+}
