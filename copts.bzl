@@ -35,7 +35,8 @@ PAIN_COPTS = select({
     '//conditions:default': [],
 }) + [
     '-Isrc',
-    '-march=native',
+    # uuid_v4 依赖 AVX2，部署包和构建缓存使用固定指令集。
+    '-mavx2',
     '-fno-omit-frame-pointer',
     '-DSPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_TRACE',
     '-DSPDLOG_FMT_EXTERNAL',

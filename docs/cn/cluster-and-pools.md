@@ -19,7 +19,7 @@ Pain 的设计参考了 [Windows Azure Storage 论文第 4 节中的 Stream Laye
 
 ## 从空集群到可用的 Pool
 
-1. 启动 RS。每次启动生成新的 `cluster_id`。本地部署由 pctl 将 RS 地址发布到集群专属的 `yama.servers` 文件。
+1. 启动 RS。每次启动生成新的 `cluster_id`。pctl 为本机实例将 RS 地址发布到集群专属的 `yama.servers` 文件，远程实例直接使用 RS 的监听地址。
 2. 管理员按角色和监听地址向 RS 注册 MS 和 CS。同一地址重复注册相同角色会成功，注册不同角色会返回冲突。
 3. 启动 MS 和 CS。节点通过服务发现找到 RS，确认自己的角色和地址已经注册，再直接向 RS 发送心跳。RS 校验集群 ID、角色和地址后更新在线状态。
 4. 集群至少包含一个 MS 和一个 CS，且所有已注册成员都在线时，RS 才允许完成初始化。此时集群中没有 Pool。

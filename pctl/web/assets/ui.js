@@ -17,14 +17,13 @@ const paths = {
   stop: 'M5 5h14v14H5z',
   play: 'M6 4l14 8-14 8z',
   plus: 'M5 12h14M12 5v14',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
   back: 'm11 5-7 7 7 7M4 12h16',
   down: 'm6 9 6 6 6-6',
   right: 'm9 6 6 6-6 6',
   external: 'M14 4h6v6M20 4 9 15M10 5H4v15h15v-6',
   close: 'M6 6l12 12M6 18 18 6',
   edit: 'M14 5l5 5M4 20l5-1L21 7l-4-4L5 15z',
-  terminal: 'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
-  log: 'M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6',
   refresh: 'M20 10a8 8 0 1 0-1.6 7M20 4v6h-6',
   copy: 'M9 9h11v12H9zM5 15H3V3h11v2',
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
@@ -34,7 +33,6 @@ const paths = {
   info: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5m0-9v.1',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
   pause: 'M9 5v14m6-14v14',
-  light: 'M13 2 4 14h7l-1 8 10-12h-7z',
 };
 
 export function icon(name, size = 17) {
@@ -60,12 +58,35 @@ export async function request(path, body) {
     body: JSON.stringify(body)
   }).catch(() => { throw new Error(t.networkError); });
   const result = await response.json().catch(() => null);
+  return responseData(result, response.status);
+}
+
+function responseData(result, status) {
   if (result?.api_version !== 1 || typeof result.ok !== 'boolean' ||
       (!result.ok && typeof result.error?.message !== 'string')) {
-    throw new Error(t.invalidResponse(response.status));
+    throw new Error(t.invalidResponse(status));
   }
   if (!result.ok) throw Object.assign(new Error(), result.error, {message: errorMessage(result.error)});
   return result.data;
+}
+
+// Send the file directly and show transfer progress separately from validation.
+export function uploadPackage(file, progress, signal) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/v1/packages?' + new URLSearchParams({name:file.name}));
+    xhr.responseType = 'json';
+    xhr.setRequestHeader('X-Pctl', '1');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = event => progress(Math.floor(100 * event.loaded / file.size));
+    xhr.onerror = xhr.onabort = () => reject(new Error(t.networkError));
+    xhr.onload = () => {
+      try { resolve(responseData(xhr.response, xhr.status)); }
+      catch (error) { reject(error); }
+    };
+    signal.addEventListener('abort', () => xhr.abort(), {once:true});
+    xhr.send(file);
+  });
 }
 
 let toastTimer;

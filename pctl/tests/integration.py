@@ -1,12 +1,14 @@
 """Opt-in test of the installed release and real processes, on loopback only."""
 
 import http.server
+import io
 import json
 import os
 import shutil
 import signal
 import socket
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
@@ -66,6 +68,22 @@ class InstalledManager(unittest.TestCase):
         with urllib.request.urlopen(self.url + "/api/v1" + path, timeout=10) as response:
             return json.load(response)["data"]
 
+    def post(self, path, body, status=200):
+        binary = isinstance(body, bytes)
+        headers = {"Origin": self.url, "X-Pctl": "1",
+                   "Content-Type": "application/octet-stream" if binary else "application/json"}
+        req = urllib.request.Request(self.url + "/api/v1" + path, headers=headers,
+                                     data=body if binary else json.dumps(body).encode())
+        try:
+            response = urllib.request.urlopen(req, timeout=180)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            result = json.load(response)
+            self.assertEqual(response.status, status, result)
+            self.assertEqual(result["ok"], status == 200, result)
+            return result["data"] if result["ok"] else result["error"]
+
     def deploy(self, name):
         print("Deploying", name, flush=True)
         result = self.call("cluster", "deploy", name)
@@ -118,6 +136,109 @@ class InstalledManager(unittest.TestCase):
 
 
 class ManagementPackage(InstalledManager):
+    def test_ssh_bootstrap_only_on_deploy_and_reuses_running_pctl(self):
+        # Run the same fixed remote script with an isolated HOME instead of
+        # making an SSH connection or writing to the test user's home.
+        tools = self.root / "tools"
+        tools.mkdir()
+        ssh = tools / "ssh"
+        ssh.write_text("""#!/usr/bin/python3
+import os, sys
+assert '-oBatchMode=yes' in sys.argv
+assert sys.argv[-3:-1] == ['--', '127.0.0.1']
+with open(os.environ['HOME'] + '/calls', 'a') as calls:
+    print('ssh', file=calls)
+os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
+""")
+        ssh.chmod(0o700)
+        self.env.update(HOME=str(self.root), PATH=f"{tools}:{self.env['PATH']}",
+                        PCTL_CORE_DIR=str(self.root / "missing"))
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        machine = f"127.0.0.1:{port}"
+        agent = self.root / "deployment" / "pain" / "agents" / machine
+        calls = self.root / "calls"
+
+        def web(action):
+            result = subprocess.check_output([agent / "pctl", "--home", agent, "--json", "web", action],
+                                             text=True, timeout=30)
+            return json.loads(result)["data"]
+
+        self.addCleanup(lambda: web("stop") if (agent / "pctl").is_file() else None)
+        draft = self.call("cluster", "create", "dev", "--machine", f"localhost:{port}",
+                          "--place", "asura-1=localhost")
+        self.assertEqual(draft["config"]["machines"][0]["host"], "127.0.0.1")
+        self.call("cluster", "show", "dev")
+        self.call("instance", "logs", "asura-1", "--cluster", "dev", error="operation_failed")
+        self.assertFalse(calls.exists())
+        for _ in range(2):
+            # The preflight succeeds, installation then fails at the absent core.
+            error = self.call("cluster", "deploy", "dev", error="operation_failed")
+            self.assertIn("pain-core.json", error["message"])
+            self.assertTrue(web("status")["healthy"])
+            self.assertEqual(calls.read_text().splitlines(), ["ssh"])
+        self.assertEqual((agent / "pctl").read_bytes(), (self.bin / "pctl").read_bytes())
+
+    def test_uploaded_packages_and_role_templates(self):
+        self.start_console()
+        upload = "/packages?name=pain-test.tar.gz"
+
+        def archive(*, api=3, extra=None, skip=None):
+            data = io.BytesIO()
+            with tarfile.open(mode="w:gz", fileobj=data) as tar:
+                for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
+                    if name == skip:
+                        continue
+                    contents = (json.dumps({"version": "test", "management_api": api}).encode()
+                                if name.endswith("json") else b"test binary")
+                    info = tarfile.TarInfo("pain/bin/" + name)
+                    info.mode = 0o755
+                    info.size = len(contents)
+                    tar.addfile(info, io.BytesIO(contents))
+                if extra:
+                    info = tarfile.TarInfo(extra)
+                    if extra == "link":
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = "yama"
+                    else:
+                        info.mode = 0o755
+                        info.size = 1
+                    tar.addfile(info, io.BytesIO(b"x"))
+            return data.getvalue()
+
+        valid = archive()
+        for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
+                    archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
+            self.post(upload, bad, 400)
+        self.post(upload, archive(api=2), 409)
+        self.assertEqual(self.get("/packages")["packages"], [])
+        self.assertEqual(list((self.root / "packages").iterdir()), [])
+        package = self.post(upload, valid)
+        self.assertEqual(package["version"], "test")
+        self.assertEqual(self.post(upload, valid), package)
+        self.assertEqual(self.get("/packages")["packages"], [package])
+        self.post("/clusters", {"name": "dev", "package": "../bad"}, 400)
+        draft = self.post("/clusters", {"name": "dev", "package": package["id"],
+                                         "machines": [{"host": "127.0.0.1"}]})
+        self.assertEqual(draft["config"]["package"], package)
+        self.assertIsNone(draft["core"])
+        self.assertEqual(draft["active"], 0)
+        copy = self.post("/clusters/dev/copy", {"name": "test"})
+        self.assertEqual(copy["config"]["package"], package)
+        self.assertNotEqual(copy["config"]["deployment_id"], draft["config"]["deployment_id"])
+        edited = self.post("/clusters/dev/edit", {"package": "default"})
+        self.assertNotIn("package", edited["config"])
+        self.post("/clusters/dev/scale", {"asuras": 4}, 409)
+        self.post("/templates/create", {"name": "bad", "roles": [{"yama": 2}]}, 400)
+        template = {"name": "冷热分离", "roles": [{"yama": 1, "asura": 3, "oni": 0},
+                                                  {"yama": 0, "asura": 0, "oni": 1}]}
+        self.post("/templates/create", template)
+        self.post("/templates/create", template, 409)
+        self.assertEqual(self.get("/templates")["templates"], [template])
+        self.post("/templates/delete", {"name": template["name"]})
+        self.assertEqual(self.get("/templates")["templates"], [])
+
     def test_management_package_can_run_and_be_replaced_without_a_core(self):
         local = self.root / "tools"
         local.mkdir()
@@ -144,7 +265,7 @@ class ManagementPackage(InstalledManager):
             time.sleep(.05)
         self.assertEqual((self.root / "opened").read_text().strip(), self.url)
         pid = self.call("web", "status")["pid"]
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         # An atomic upgrade unlinks the old executable. That running console
         # must still issue its own CLI commands, and remain stoppable.
         replacement = local / ".next"
@@ -157,6 +278,101 @@ class ManagementPackage(InstalledManager):
 
 
 class LocalClusters(InstalledManager):
+    def check_registration_log(self, cluster):
+        # Yama may finish registration before the async logger's next flush.
+        expected = sum(i["role"] != "yama" for i in cluster["instances"])
+        deadline = time.monotonic() + 5
+        while True:
+            log = self.call("instance", "logs", "yama-1", "--cluster", cluster["name"])["text"]
+            count = log.count("registered node")
+            if count >= expected or time.monotonic() >= deadline:
+                break
+            time.sleep(.1)
+        self.assertEqual(count, expected, log)
+        self.assertNotIn("hget failed", log)
+
+    def test_remote_yama_and_live_expansion(self):
+        # Two independently managed hosts. Only the coordinator has a core.
+        self.start_console()
+        remote = self.root / "worker"
+        host = "127.0.0.2"
+        with socket.socket() as listener:
+            listener.bind((host, 0))
+            addr = f"{host}:{listener.getsockname()[1]}"
+
+        def worker(*args):
+            return self.call("--home", str(remote), "--core-dir", str(remote / "missing"), "web", *args)
+
+        worker("start", "--listen", addr)
+
+        def stop_both():
+            try:
+                if not worker("status")["running"]:
+                    worker("start", "--listen", addr)
+                self.shutdown()
+            finally:
+                worker("stop")
+
+        self.addCleanup(stop_both)
+        draft = self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--machine", addr,
+                          "--asuras", "1", "--place", f"yama-1={host}", "--place", f"oni-1={host}")
+        self.assertTrue(draft["endpoint"].startswith(host + ":"))
+        self.assertFalse((remote / "nodes").exists())
+        before = self.deploy("dev")
+        key = before["config"]["deployment_id"]
+        self.assertEqual(Path(before["instances"][0]["directory"]), remote / "nodes" / key / "yama-1")
+        self.assertTrue((remote / "nodes" / key / "bin" / "oni").is_file())
+        pool = self.call("pool", "create", "old", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
+        self.sdk(before, "old", "/file")
+        for invalid in [{"asuras": 1}, {"onis": 65}, {"asuras": 2, "ports": {"oni-1": 0}},
+                        {"asuras": 2, "placements": {"asura-2": "127.0.0.3"}},
+                        {"asuras": 2, "machines": [{"host": "127.0.0.1"}]},
+                        {"asuras": 2, "package": "default"}]:
+            self.post("/clusters/dev/scale", invalid, 400)
+        with socket.socket() as occupied:
+            occupied.bind((host, 0))
+            occupied.listen()
+            self.post("/clusters/dev/scale", {"asuras": 2, "placements": {"asura-2": host},
+                                             "ports": {"asura-2": occupied.getsockname()[1]}}, 409)
+        self.assertEqual(self.get("/clusters/dev")["config"], before["config"])
+        ports = {"asura-2": before["instances"][1]["port"], "oni-2": before["instances"][2]["port"]}
+        after = self.post("/clusters/dev/scale", {"asuras": 3, "onis": 2, "ports": ports,
+                                                  "placements": {"asura-2": host}})
+        self.assertEqual(after["state"], "running")
+        self.assertEqual(after["running"], 6)
+        started = [s["instance"] for s in after["deployment"]["steps"] if s["kind"] == "start"]
+        self.assertEqual(started, ["asura-2", "asura-3", "oni-2"])
+        self.assertEqual(before["cluster_id"], after["cluster_id"])
+        self.assertEqual(after["pools"], [pool])
+        instances = {i["id"]: i for i in after["instances"]}
+        for old in before["instances"]:
+            for field in ["pid", "endpoint", "directory", "args"]:
+                self.assertEqual(instances[old["id"]][field], old[field])
+        for name, port in ports.items():
+            self.assertEqual(instances[name]["port"], port)
+            self.assertTrue(instances[name]["membership"]["online"])
+        self.assertTrue(instances["asura-2"]["endpoint"].startswith(host + ":"))
+        self.check_registration_log(after)
+        self.sdk(after, "old", "/file", create=False)
+        new_pool = self.call("pool", "create", "new", "--cluster", "dev", "--split-key", "/m")
+        self.assertTrue(new_pool["ready"])
+        self.assertIn(instances["asura-2"]["endpoint"], new_pool["partitions"][0]["peers"])
+        self.assertEqual(len(json.loads((self.root / "monitoring" / "targets.json").read_text())), 6)
+        self.call("cluster", "scale", "dev", "--asuras", "2", error="invalid_argument")
+        self.call("instance", "stop", "asura-2", "--cluster", "dev")
+        partial = self.call("cluster", "scale", "dev", "--onis", "3")
+        self.assertEqual(partial["state"], "partial")
+        self.assertIsNone(next(i for i in partial["instances"] if i["id"] == "asura-2")["pid"])
+        self.call("instance", "start", "asura-2", "--cluster", "dev")
+        worker("stop")
+        self.assertEqual(self.get("/clusters/dev")["instances"][0]["health"], "unknown")
+        worker("start", "--listen", addr)
+        self.assertEqual(self.get("/clusters/dev")["cluster_id"], before["cluster_id"])
+        self.call("cluster", "stop", "dev", "--confirm", "dev")
+        self.call("cluster", "scale", "dev", "--onis", "4", error="conflict")
+        self.call("cluster", "delete", "dev", "--confirm", "dev")
+        self.assertFalse((remote / "nodes" / key).exists())
+
     def add_external(self, cluster, role, discovery):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -201,7 +417,7 @@ class LocalClusters(InstalledManager):
         self.fail(f"Missing heartbeat for {endpoint}: {members}")
 
     def test_mock_consul_discovery_and_explicit_registration(self):
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1", "--asuras", "1")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
         host, port = dev["endpoint"].split(":")
         # Serve only the Consul health lookup, with no external agent or fixed ports.
@@ -249,7 +465,7 @@ class LocalClusters(InstalledManager):
         self.assertIsNone(current["instances"][1]["stop_warning"])
 
     def test_membership_and_timeout(self):
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1", "--asuras", "1")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -288,7 +504,7 @@ class LocalClusters(InstalledManager):
         self.assertGreater(current["last_heartbeat_ms"], original["last_heartbeat_ms"])
 
     def test_custom_topology(self):
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1", "--asuras", "1", "--onis", "2")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1", "--onis", "2")
         dev = self.deploy("dev")
         self.assertEqual(dev["running"], 4)
         self.assertEqual([i["id"] for i in dev["instances"]], ["yama-1", "asura-1", "oni-1", "oni-2"])
@@ -367,7 +583,7 @@ class LocalClusters(InstalledManager):
         addr = self.start_console()
         self.assertEqual(self.get("/clusters")["clusters"], [])
         self.assertEqual(self.get("/version")["core"]["management_api"], 3)
-        self.call("cluster", "create", "dev", "--host", "127.0.0.1")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
         self.assertEqual(draft["total"], 5)
@@ -390,9 +606,7 @@ class LocalClusters(InstalledManager):
         self.assertEqual(dev["stop_impact"], {"kind": "stop_cluster", "cluster": "dev", "active": 5})
         pids = [i["pid"] for i in dev["instances"]]
         self.assertEqual([i["pid"] for i in self.deploy("dev")["instances"]], pids)
-        yama_log = self.call("instance", "logs", "yama-1", "--cluster", "dev")["text"]
-        self.assertEqual(yama_log.count("registered node"), 4, yama_log)
-        self.assertNotIn("hget failed", yama_log)
+        self.check_registration_log(dev)
         self.call("cluster", "delete", "dev", "--confirm", "dev", error="conflict")
         self.call("cluster", "edit", "dev", "--asuras", "1", error="conflict")
         copy = self.call("cluster", "copy", "dev", "test")
@@ -424,6 +638,8 @@ class LocalClusters(InstalledManager):
                               timeout=45, capture_output=True, text=True)
         self.assertEqual(demo.returncode, 0, (demo.stdout, demo.stderr))
         self.assertIn("PAIN_YAMA_ADDRESS: " + dev["endpoint"], demo.stdout)
+        oni = next(i for i in dev["instances"] if i["role"] == "oni")
+        self.assertIn("PAIN_ONI_ADDRESS: " + oni["endpoint"], demo.stdout)
         self.assertIn("opened default /hello.txt", demo.stdout)
         self.call("web", "stop")
         self.assertEqual(self.call("cluster", "show", "dev")["running"], 5)

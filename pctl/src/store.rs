@@ -2,15 +2,15 @@
 //! while waiting for cluster readiness. Each cluster has its own lock.
 use crate::error::{Error, Result};
 use crate::model::{
-    Cluster, Deployment, Instance, Role, SCHEMA_VERSION, Settings, check_ip, default_ip, now,
-    validate_counts, validate_name,
+    Cluster, Deployment, Instance, Layout, Machine, Role, SCHEMA_VERSION, Settings, check_ip,
+    default_ip, now, validate_counts, validate_machines, validate_name,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -80,6 +80,35 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn read(dir: PathBuf) -> Result<Entry> {
+        if !dir.is_dir() || dir.is_symlink() {
+            return Err(Error::NotFound(format!(
+                "Unknown cluster: {}",
+                dir.display()
+            )));
+        }
+        let file = dir.join("cluster.toml");
+        if file.is_symlink() || dir.join("bin").is_symlink() || dir.join(".staging").is_symlink() {
+            return Err(Error::Invalid(format!(
+                "Unexpected symlink in cluster {}",
+                dir.display()
+            )));
+        }
+        let config: Cluster = toml::from_str(&fs::read_to_string(file)?)?;
+        config.validate(&config.name)?;
+        if config
+            .instances
+            .iter()
+            .any(|i| dir.join(&i.id).is_symlink())
+        {
+            return Err(Error::Invalid(format!(
+                "Unexpected instance symlink in cluster {}",
+                dir.display()
+            )));
+        }
+        Ok(Entry { dir, config })
+    }
+
     pub fn bin(&self) -> PathBuf {
         self.dir.join("bin")
     }
@@ -94,6 +123,14 @@ impl Entry {
 
     pub fn save(&self, deployment: &Deployment) -> Result<()> {
         write_json(&self.dir.join("deployment.json"), deployment)
+    }
+
+    pub fn save_config(&self) -> Result<()> {
+        atomic_write(
+            &self.dir.join("cluster.toml"),
+            toml::to_string_pretty(&self.config)?.as_bytes(),
+            0o600,
+        )
     }
 
     pub fn busy(&self) -> Result<bool> {
@@ -121,27 +158,11 @@ impl Store {
     pub fn get(&self, name: &str) -> Result<Entry> {
         validate_name(name)?;
         let dir = self.directory().join(name);
-        if !dir.is_dir() || dir.is_symlink() {
-            return Err(Error::NotFound(format!("Unknown cluster: {name}")));
+        let entry = Entry::read(dir)?;
+        if entry.config.name != name {
+            return Err(Error::Invalid(format!("Cluster name mismatch: {name}")));
         }
-        let file = dir.join("cluster.toml");
-        if file.is_symlink() || dir.join("bin").is_symlink() || dir.join(".staging").is_symlink() {
-            return Err(Error::Invalid(format!(
-                "Unexpected symlink in cluster {name}"
-            )));
-        }
-        let config: Cluster = toml::from_str(&fs::read_to_string(file)?)?;
-        config.validate(name)?;
-        if config
-            .instances
-            .iter()
-            .any(|i| dir.join(&i.id).is_symlink())
-        {
-            return Err(Error::Invalid(format!(
-                "Unexpected instance symlink in cluster {name}"
-            )));
-        }
-        Ok(Entry { dir, config })
+        Ok(entry)
     }
 
     // A cluster written by a newer release must not block independent clusters.
@@ -172,12 +193,39 @@ impl Store {
         Ok((entry, guard))
     }
 
-    pub fn configure(
-        &self,
-        name: &str,
-        settings: Settings,
-        source: Option<&str>,
-    ) -> Result<Cluster> {
+    pub fn reserved_ports(&self, except: Option<&Cluster>) -> Result<HashSet<SocketAddrV4>> {
+        let mut reserved = HashSet::new();
+        let mut entries = self.readable()?;
+        // Stopped deployments managed by other coordinators still reserve ports.
+        let nodes = self.home.join("nodes");
+        if nodes.try_exists()? {
+            ensure_directory(&nodes)?;
+            for item in fs::read_dir(nodes)? {
+                let dir = item?.path();
+                if dir.join("cluster.toml").exists()
+                    && let Ok(entry) = Entry::read(dir)
+                {
+                    entries.push(entry);
+                }
+            }
+        }
+        for other in entries {
+            if !except.is_some_and(|c| {
+                c.name == other.config.name && c.deployment_id == other.config.deployment_id
+            }) {
+                reserved.extend(
+                    other
+                        .config
+                        .instances
+                        .iter()
+                        .map(|i| other.config.endpoint(i)),
+                );
+            }
+        }
+        Ok(reserved)
+    }
+
+    pub fn configure(&self, name: &str, settings: Settings, source: Option<&str>) -> Result<Entry> {
         validate_name(name)?;
         let _catalog = lock(&self.directory())?;
         let editing = source == Some(name);
@@ -190,7 +238,7 @@ impl Store {
             let guard = lock(&dir)?;
             if dir.join("bin").exists() {
                 return Err(Error::Conflict(
-                    "A deployed configuration is immutable. Copy it to a new cluster.".into(),
+                    "Use cluster scale to add instances or copy the deployed configuration.".into(),
                 ));
             }
             Some(guard)
@@ -198,25 +246,98 @@ impl Store {
             None
         };
         let template = original.as_ref().map(|entry| &entry.config);
-        let mut reserved = HashSet::new();
-        for other in self.readable()? {
-            if other.config.name != name {
-                reserved.extend(other.config.instances.iter().map(|i| i.port));
-            }
-        }
-        let config = allocate(name, settings, template, editing, reserved)?;
+        let current = template.filter(|_| editing);
+        let (machines, instances) = allocate(
+            settings.layout,
+            template,
+            if editing { Change::Edit } else { Change::New },
+            self.reserved_ports(current)?,
+        )?;
+        let deployment_id = match current {
+            Some(old) => old.deployment_id.clone(),
+            None => new_id()?,
+        };
+        let package = match settings.package.as_deref() {
+            Some("default") => None,
+            Some(id) => Some(crate::package::get(self, id)?),
+            None => template.and_then(|c| c.package.clone()),
+        };
+        let config = Cluster {
+            name: name.to_owned(),
+            schema: SCHEMA_VERSION,
+            created_at: current.map_or_else(now, |c| c.created_at),
+            deployment_id,
+            machines,
+            tracing: settings
+                .tracing
+                .unwrap_or_else(|| template.is_some_and(|c| c.tracing)),
+            package,
+            instances,
+        };
+        config.validate(name)?;
         if !editing {
             fs::create_dir(&dir)?;
         }
-        atomic_write(
-            &dir.join("cluster.toml"),
-            toml::to_string_pretty(&config)?.as_bytes(),
-            0o600,
-        )?;
+        let entry = Entry { dir, config };
+        entry.save_config()?;
         if editing {
-            write_json(&dir.join("deployment.json"), &Deployment::default())?;
+            entry.save(&Deployment::default())?;
         }
-        Ok(config)
+        Ok(entry)
+    }
+
+    // The caller holds the cluster lock. Publish the desired layout before any
+    // new process starts so an interrupted expansion can be recovered by start.
+    pub fn expand(
+        &self,
+        entry: &mut Entry,
+        layout: Layout,
+        registered: impl Iterator<Item = SocketAddrV4>,
+    ) -> Result<Vec<Instance>> {
+        let _catalog = lock(&self.directory())?;
+        let mut reserved = self.reserved_ports(None)?;
+        reserved.extend(registered);
+        let (machines, instances) =
+            allocate(layout, Some(&entry.config), Change::Expand, reserved)?;
+        let mut added = Vec::new();
+        for i in &instances {
+            if !entry.config.instances.iter().any(|old| old.id == i.id) {
+                let dir = entry.work(i);
+                if machines[i.machine].remote().is_none()
+                    && (dir.is_symlink() || dir.try_exists()?)
+                {
+                    return Err(Error::Conflict(format!(
+                        "Instance directory already exists: {}",
+                        dir.display()
+                    )));
+                }
+                added.push(i.clone());
+            }
+        }
+        entry.config.machines = machines;
+        entry.config.instances = instances;
+        entry.config.validate(&entry.config.name)?;
+        // Avoid keeping the catalog locked during network I/O. A different
+        // cluster may reserve one of our new endpoints while we check workers.
+        let _catalog = if added.iter().any(|i| entry.config.remote(i).is_some()) {
+            drop(_catalog);
+            crate::node::prepare(entry, &added, false)?;
+            let catalog = lock(&self.directory())?;
+            let reserved = self.reserved_ports(None)?;
+            if added
+                .iter()
+                .any(|i| reserved.contains(&entry.config.endpoint(i)))
+            {
+                return Err(Error::Conflict(
+                    "New endpoint reserved by another cluster".into(),
+                ));
+            }
+            catalog
+        } else {
+            _catalog
+        };
+        entry.save_config()?;
+        Ok(added)
     }
 
     // Prometheus watches this file through an optional, read-only directory mount.
@@ -252,46 +373,102 @@ impl Store {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    New,
+    Edit,
+    Expand,
+}
+
+fn new_id() -> Result<String> {
+    Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
+        .trim()
+        .to_owned())
+}
+
 fn allocate(
-    name: &str,
-    mut settings: Settings,
+    mut layout: Layout,
     template: Option<&Cluster>,
-    editing: bool,
-    mut reserved: HashSet<u16>,
-) -> Result<Cluster> {
-    let host = settings
-        .host
-        .or_else(|| template.map(|c| c.host))
-        .unwrap_or_else(default_ip);
-    check_ip(host)?;
-    let count = |role, fallback| {
+    change: Change,
+    mut reserved: HashSet<SocketAddrV4>,
+) -> Result<(Vec<Machine>, Vec<Instance>)> {
+    let machines = if layout.machines.is_empty() {
         template
-            .map(|c| c.instances.iter().filter(|i| i.role == role).count())
-            .unwrap_or(fallback)
+            .map(|c| c.machines.clone())
+            .unwrap_or_else(|| vec![Machine::local(default_ip())])
+    } else {
+        layout.machines
     };
-    let asuras = settings.asuras.unwrap_or_else(|| count(Role::Asura, 3));
-    let onis = settings.onis.unwrap_or_else(|| count(Role::Oni, 1));
+    validate_machines(&machines)?;
+    if change == Change::Expand && template.is_some_and(|c| !machines.starts_with(&c.machines)) {
+        return Err(Error::Invalid(
+            "Existing machines cannot change during expansion".into(),
+        ));
+    }
+    for m in &machines {
+        if let Some(addr) = m.remote() {
+            reserved.insert(addr);
+        } else {
+            check_ip(m.host)?;
+        }
+    }
+    let free = |machine: Machine, port| machine.remote().is_some() || available(machine.host, port);
+    let ms = template.map_or(3, |c| c.count(Role::Asura));
+    let cs = template.map_or(1, |c| c.count(Role::Oni));
+    let asuras = layout.asuras.unwrap_or(ms);
+    let onis = layout.onis.unwrap_or(cs);
     validate_counts(1, asuras, onis)?;
+    if change == Change::Expand && (asuras < ms || onis < cs || (asuras, onis) == (ms, cs)) {
+        return Err(Error::Invalid(format!(
+            "Increase at least one count without reducing the other (currently {ms} MS, {cs} CS)"
+        )));
+    }
     let mut instances = Vec::new();
     for (role, n) in [(Role::Yama, 1), (Role::Asura, asuras), (Role::Oni, onis)] {
         for index in 1..=n {
             let id = format!("{}-{index}", role.binary());
-            let existing = if editing {
-                template.and_then(|c| c.instance(&id).ok()).map(|i| i.port)
-            } else {
-                None
+            let existing = template.and_then(|c| c.instances.iter().find(|i| i.id == id));
+            // Existing endpoints are reserved, including those currently listening.
+            if change == Change::Expand
+                && let Some(i) = existing
+            {
+                instances.push(i.clone());
+                continue;
+            }
+            let machine = match layout.placements.remove(&id) {
+                Some(host) => machines
+                    .iter()
+                    .position(|m| m.host == host)
+                    .ok_or_else(|| Error::Invalid(format!("Unknown machine {host} for {id}")))?,
+                None => existing.map_or(0, |i| i.machine),
             };
-            let port = settings.ports.remove(&id).or(existing).unwrap_or(0);
-            if port != 0 && (port < 1024 || !reserved.insert(port) || !available(host, port)) {
+            let target = *machines
+                .get(machine)
+                .ok_or_else(|| Error::Invalid(format!("Choose a machine for {id}")))?;
+            let port = layout
+                .ports
+                .remove(&id)
+                .or_else(|| existing.filter(|_| change == Change::Edit).map(|i| i.port))
+                .unwrap_or(0);
+            if port != 0
+                && (port < 1024
+                    || !reserved.insert(SocketAddrV4::new(target.host, port))
+                    || !free(target, port))
+            {
                 return Err(Error::Conflict(format!(
                     "Port {port} for {id} is unavailable"
                 )));
             }
-            instances.push(Instance { id, role, port });
+            instances.push(Instance {
+                id,
+                role,
+                machine,
+                port,
+            });
         }
     }
-    if let Some(id) = settings.ports.keys().next() {
-        return Err(Error::Invalid(format!("Unknown instance: {id}")));
+    if let Some(id) = layout.ports.keys().chain(layout.placements.keys()).next() {
+        return Err(Error::Invalid(format!("Unknown or fixed instance: {id}")));
     }
     for instance in &mut instances {
         if instance.port == 0 {
@@ -300,29 +477,16 @@ fn allocate(
                 Role::Asura => 8001,
                 Role::Oni => 8101,
             };
+            let target = machines[instance.machine];
             instance.port = (first..=u16::MAX)
-                .find(|p| !reserved.contains(p) && available(host, *p))
+                .find(|p| {
+                    !reserved.contains(&SocketAddrV4::new(target.host, *p)) && free(target, *p)
+                })
                 .ok_or_else(|| Error::Conflict("No free ports".into()))?;
-            reserved.insert(instance.port);
+            reserved.insert(SocketAddrV4::new(target.host, instance.port));
         }
     }
-    let created_at = template
-        .filter(|_| editing)
-        .map(|c| c.created_at)
-        .unwrap_or_else(now);
-    let tracing = settings
-        .tracing
-        .unwrap_or_else(|| template.is_some_and(|c| c.tracing));
-    let cluster = Cluster {
-        name: name.to_owned(),
-        schema: SCHEMA_VERSION,
-        host,
-        tracing,
-        created_at,
-        instances,
-    };
-    cluster.validate(name)?;
-    Ok(cluster)
+    Ok((machines, instances))
 }
 
 pub fn available(host: Ipv4Addr, port: u16) -> bool {

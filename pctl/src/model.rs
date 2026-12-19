@@ -1,10 +1,12 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::collections::{BTreeMap, HashSet};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub fn now() -> u64 {
     SystemTime::now()
@@ -69,10 +71,111 @@ impl Role {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub host: Ipv4Addr,
+    /// None means the pctl process managing the cluster runs on this machine.
+    pub pctl_port: Option<u16>,
+}
+
+impl Machine {
+    pub fn local(host: Ipv4Addr) -> Self {
+        Self {
+            host,
+            pctl_port: None,
+        }
+    }
+
+    pub fn remote(self) -> Option<SocketAddrV4> {
+        self.pctl_port
+            .map(|port| SocketAddrV4::new(self.host, port))
+    }
+
+    /// Resolve names once on the coordinator. Persist the resulting address
+    /// so DNS changes cannot silently move a running instance.
+    pub fn parse(value: &str) -> Result<(&str, Self)> {
+        let (name, pctl_port) = match value.split_once(':') {
+            Some((host, port)) => (
+                host,
+                Some(port.parse().map_err(|_| {
+                    Error::Invalid("Use a local host or a remote HOST:PCTL_PORT".into())
+                })?),
+            ),
+            None => (value, None),
+        };
+        let host = if let Ok(ip) = name.parse() {
+            ip
+        } else if pctl_port.is_none()
+            && std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .is_ok_and(|s| s.trim().eq_ignore_ascii_case(name))
+        {
+            // Debian often maps the machine's own hostname to 127.0.1.1.
+            default_ip()
+        } else {
+            if name.len() > 253
+                || !name.starts_with(|c: char| c.is_ascii_alphabetic())
+                || name.split('.').any(|part| {
+                    part.is_empty()
+                        || part.len() > 63
+                        || part.starts_with('-')
+                        || part.ends_with('-')
+                        || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return Err(Error::Invalid(format!("Invalid machine name: {name}")));
+            }
+            let ips: HashSet<_> = (name, 0)
+                .to_socket_addrs()
+                .map_err(|e| Error::Invalid(format!("Cannot resolve {name}: {e}")))?
+                .filter_map(|addr| match addr {
+                    SocketAddr::V4(v4) if v4.ip().is_private() || v4.ip().is_loopback() => {
+                        Some(*v4.ip())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if ips.len() != 1 {
+                return Err(Error::Invalid(format!(
+                    "Specify one private IPv4 address for {name}"
+                )));
+            }
+            ips.into_iter().next().unwrap()
+        };
+        Ok((name, Self { host, pctl_port }))
+    }
+}
+
+pub fn validate_machines(machines: &[Machine]) -> Result<()> {
+    let mut hosts = HashSet::new();
+    if machines.is_empty()
+        || machines.len() > 96
+        || machines.iter().any(|m| {
+            !(m.host.is_private() || m.host.is_loopback())
+                || m.pctl_port.is_some_and(|p| p < 1024)
+                || !hosts.insert(m.host)
+        })
+    {
+        return Err(Error::Invalid(
+            "Use 1–96 distinct private or loopback IPv4 addresses and pctl ports 1024–65535".into(),
+        ));
+    }
+    if machines.iter().any(|m| m.remote().is_some())
+        && machines.iter().any(|m| m.host.is_private())
+        && machines.iter().any(|m| m.host.is_loopback())
+    {
+        return Err(Error::Invalid(
+            "Use reachable private addresses on every machine in a distributed cluster".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Instance {
     pub id: String,
     pub role: Role,
+    pub machine: usize,
     pub port: u16,
 }
 
@@ -81,15 +184,23 @@ pub struct Cluster {
     pub schema: u32,
     pub name: String,
     pub created_at: u64,
-    pub host: Ipv4Addr,
-    #[serde(default)]
+    /// Stable across Yama restarts. A copy gets its own worker directories.
+    pub deployment_id: String,
+    pub machines: Vec<Machine>,
     pub tracing: bool,
+    /// The uploaded distribution for first deployment, if selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<Package>,
     pub instances: Vec<Instance>,
 }
 
 impl Cluster {
     pub fn endpoint(&self, instance: &Instance) -> SocketAddrV4 {
-        SocketAddrV4::new(self.host, instance.port)
+        SocketAddrV4::new(self.machines[instance.machine].host, instance.port)
+    }
+
+    pub fn remote(&self, instance: &Instance) -> Option<SocketAddrV4> {
+        self.machines[instance.machine].remote()
     }
 
     pub fn yama(&self) -> SocketAddrV4 {
@@ -103,17 +214,23 @@ impl Cluster {
             .ok_or_else(|| Error::NotFound(format!("Unknown instance {id} in {}", self.name)))
     }
 
+    pub fn count(&self, role: Role) -> usize {
+        self.instances.iter().filter(|i| i.role == role).count()
+    }
+
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_name(name)?;
-        if self.schema != SCHEMA_VERSION
-            || self.name != name
-            || !(self.host.is_private() || self.host.is_loopback())
-        {
+        validate_machines(&self.machines)?;
+        validate_name(&self.deployment_id)?;
+        if let Some(package) = &self.package {
+            crate::package::validate_id(&package.id)?;
+        }
+        if self.schema != SCHEMA_VERSION || self.name != name {
             return Err(Error::Invalid(format!(
                 "Invalid identity or unsupported cluster schema for {name}"
             )));
         }
-        let mut ports = std::collections::HashSet::new();
+        let mut ports: HashSet<_> = self.machines.iter().filter_map(|m| m.remote()).collect();
         let mut last = Role::Yama;
         let mut count = [0; 3];
         for instance in &self.instances {
@@ -126,7 +243,8 @@ impl Cluster {
             if instance.role < last
                 || instance.id != expected
                 || instance.port < 1024
-                || !ports.insert(instance.port)
+                || instance.machine >= self.machines.len()
+                || !ports.insert(self.endpoint(instance))
             {
                 return Err(Error::Invalid(format!(
                     "Invalid instance or duplicate port in {name}: {expected}"
@@ -149,12 +267,19 @@ pub fn validate_counts(yamas: usize, asuras: usize, onis: usize) -> Result<()> {
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    pub host: Option<Ipv4Addr>,
     pub tracing: Option<bool>,
+    pub package: Option<String>,
+    pub layout: Layout,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Layout {
+    pub machines: Vec<Machine>,
+    pub placements: BTreeMap<String, Ipv4Addr>,
     pub asuras: Option<usize>,
     pub onis: Option<usize>,
     /// A partial map. Unspecified ports are preserved on edit or allocated automatically.
-    pub ports: std::collections::BTreeMap<String, u16>,
+    pub ports: BTreeMap<String, u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -163,20 +288,39 @@ pub struct Release {
     pub management_api: u32,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Package {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub release: Release,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Deployment {
     pub installed: bool,
     pub action: Option<String>,
-    pub transition: Option<Transition>,
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
     pub error: Option<String>,
     pub updated_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Transition {
-    pub instance: String,
-    pub state: String,
+#[serde(tag = "kind", content = "instance", rename_all = "camelCase")]
+pub enum Step {
+    CheckPorts,
+    Bootstrap,
+    Install,
+    Directories,
+    Targets,
+    Distribute,
+    Start(String),
+    Stop(String),
+    Publish,
+    Register,
+    Heartbeats,
+    Initialize,
+    Health,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -186,7 +330,7 @@ pub struct ProcessInfo {
     pub boot_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Health {
     Stopped,
@@ -196,7 +340,7 @@ pub enum Health {
     Unknown,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Status {
     #[serde(flatten)]
     pub instance: Instance,
@@ -205,4 +349,6 @@ pub struct Status {
     pub pid: Option<u32>,
     pub uptime_seconds: Option<u64>,
     pub error: Option<String>,
+    pub directory: PathBuf,
+    pub args: Vec<String>,
 }

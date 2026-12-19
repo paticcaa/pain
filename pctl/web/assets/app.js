@@ -1,7 +1,8 @@
 import { impactMessage, setLocale, t } from './i18n.js';
 import { $, copyText, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
-import { configure, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
+import { configure } from './deployment.js';
+import { confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeLogs, showLogs, updateLogInfo } from './logs.js';
 
 const main = $('#main');
@@ -35,6 +36,7 @@ function applyFilters() {
 }
 
 function draw() {
+  if (current?.state === 'scaling' && $('#modal[open] .scale-plan')) $('#modal').close();
   const content = current ? detail(current) : overview(list);
   if (current) updateLogInfo(current);
   if (main.querySelector('.menu[open]')) return;
@@ -108,7 +110,8 @@ async function operate(path, body, name, action, id) {
   pending.add(name);
   if (action === 'deploy') location.hash = '#/' + name;
   const dialog = $('#modal');
-  if (dialog.open) dialog.close();
+  const scaleForm = action === 'scale' && $('.scale-plan',dialog);
+  if (dialog.open && !scaleForm) dialog.close();
   try {
     schedule();
     const data = await request(path,body);
@@ -116,6 +119,7 @@ async function operate(path, body, name, action, id) {
     toast(`${name}${id ? ' / ' + id : ''} · ${t.completed[action]}`);
     return data;
   } catch (error) {
+    if (scaleForm && dialog.open && dialog.contains(scaleForm)) throw error;
     if (error.code === 'confirmation_required') {
       confirmAction(actionTitle(action,name,id), impactMessage(error.impact,error.reason), error.confirm,
         form => operate(path,form,name,action,id));
@@ -168,6 +172,7 @@ async function handleClick(event) {
   if (!c || pending.has(name)) return;
   const url = path + (id ? '/instances/'+id : '') + '/' + action;
   const run = data => operate(url,data,name,action,id);
+  if (action === 'scale') return configure(c,info,run,true);
   if (['stop','restart','delete'].includes(action)) return destructive(c,action,id,run);
   await run({});
 }

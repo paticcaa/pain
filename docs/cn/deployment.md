@@ -1,10 +1,10 @@
 # 使用 pctl 部署和管理 Pain
 
-首版面向 Linux 单机多进程。一个管理目录可以保存多个集群，Web、命令行和 AI agent 共用 `pctl`。无需 SSH、登录服务或常驻的进程管理器。Jaeger 和 Prometheus 可单独安装。
+支持 Linux 单机和多机部署。只需在管理机上启动 Rinne 控制台。部署或扩容时，管理机会自动准备各目标机的 pctl，再通过 pctl 接口分发程序、管理进程和读取日志。一个管理目录可以保存多个集群。Jaeger 和 Prometheus 可单独安装。
 
 ## 第一次部署
 
-准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Python 3、Bazel 和 C++ 工具链。首次构建管理包时，Bazel 会联网下载 Rust 工具链和依赖。运行环境需要 `/proc` 和 Linux pidfd 支持。以运行 Pain 的普通用户执行以下命令。
+准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Python 3、Bazel 和 C++ 工具链。首次构建管理包时，Bazel 会联网下载 Rust 工具链和依赖。运行环境需要 `/proc` 和 Linux pidfd 支持，运行核心程序的机器需要支持 AVX2 的 x86-64 处理器。以运行 Pain 的普通用户执行以下命令。
 
 ```bash
 ./z.py install
@@ -13,23 +13,81 @@ pctl version
 pctl web start --open
 ```
 
-`pctl web start` 在后台启动控制台并打印地址。`--open` 会尝试通过 `xdg-open` 打开浏览器。无桌面环境时，直接在内网浏览器打开打印出的完整地址。`pctl web status` 可再次查看地址。`./z.py deploy -a start --open` 是兼容入口，只启动控制台。`-a status` 和 `-a stop` 同样只管理控制台。
+`pctl web start` 在后台启动控制台并打印地址。`--open` 会尝试通过 `xdg-open` 打开浏览器。无桌面环境时，直接在内网浏览器打开打印出的完整地址。用 `pctl web status` 查看地址，`pctl web stop` 停止控制台。
 
 控制台首次打开时按浏览器的语言偏好显示简体中文或英文，未匹配时使用英文。可在顶部导航栏切换 **简体中文** 和 **English**，浏览器会记住选择。切换语言会保留当前集群和筛选条件。
 
 `pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
 
-1. 打开 **集群管理**，点击 **创建集群**，输入名称，例如 `dev`。
-2. 点击 **保存配置**。默认拓扑为 1 个 Yama（RS）、3 个 Asura（MS）、1 个 Oni（CS）。此时只有待部署配置，可以编辑、复制或删除。
+1. 点击 **创建集群**。在 **机器列表** 输入集群名，添加本机或远程机器。选择已安装的默认包、已上传的包，或点击 **上传压缩包**。上传完成后自动选中该包。
+2. 点击 **下一步**。在 **角色配置** 里为 Yama（RS）选择一台机器，分别勾选 Asura（MS）、Oni（CS）要部署的机器，并填写每台的实例数。每个实例都可指定端口，留空自动分配。单机默认 1 RS、3 MS、1 CS。点击 **保存配置** 生成草稿，仍可编辑、复制或删除。
 3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Yama，注册所有 Asura 和 Oni，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
-4. 当状态显示 **运行中**，核对 5 个进程和 4 个成员的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
+4. 当状态显示 **运行中**，核对进程数和各 MS、CS 的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
 5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对各范围的副本和 Leader。把集群的 **接入地址** 和 Pool 名称交给 SDK。
 
-**访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用登录。所有能访问控制台的人都可以读取日志、启停进程、删除集群。请仅在受信网络开放端口。主机和来源检查用于限制跨站浏览器请求，不能代替身份认证。
+**访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。能访问任意一台机器 pctl 接口的人都可以上传并部署可执行程序、读取日志、启停进程、删除集群。请仅在受信网络开放端口。
 
-仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在创建集群的高级配置里将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。
+仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在机器列表中将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。
 
 **数据保留**　Yama 当前只在内存中保存注册记录、初始化状态和 Pool 路由。停止或重启 Yama 会丢失这些信息。pctl 再次启动 Yama 时会按配置重新注册成员，等心跳到齐后初始化一个空集群。Asura 的分片日志和快照仍在磁盘上，但重新创建同名 Pool 无法访问旧数据。Oni 停止或重启后也会丢失本进程的内存数据。
+
+## 部署包、机器和模板
+
+### 准备部署包
+
+在与目标机器兼容的 Linux 环境安装核心包，然后把以下文件打成一个压缩包。
+
+```bash
+./z.py install core
+tar -czf pain-core.tar.gz -C output/bin pain-core.json yama asura oni sad
+```
+
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。五个文件须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 3`，按压缩包的 SHA-256 去重。上传只保存文件，部署时才执行。可在没有本地核心包的管理端运行 `pctl web start`，直接在浏览器上传。
+
+命令行可用 `pctl --json package import --name pain-core.tar.gz < pain-core.tar.gz` 导入，或用 `pctl --json package list` 查询。创建或编辑草稿时用 `--package <ID>` 指定包，`--package default` 切回管理端的默认安装包。首次部署固定程序副本，后续启动和扩容沿用该副本。
+
+### 跨机器部署
+
+例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认 dbg 核心还依赖编译器的 ASan 运行库。
+
+保存草稿不会连接远程 pctl。执行部署、集群启动或扩容时，管理机会检查分配了实例的目标机。
+
+- 如果指定端口已有 pctl，就复用该接口。若运行的是不兼容服务，操作报错并保留原服务。
+- 如果目标端口拒绝连接，管理机通过 OpenSSH 将当前 pctl 复制到远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/` 并启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
+- 需要自动安装时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装程序。
+
+下例将 RS、两个 MS 和一个 CS 放在管理端，另一个 MS 和一个 CS 放在远程机器。`--machine` 可重复，单独的机器地址表示本机，`机器地址:端口` 表示远程 pctl。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
+
+```bash
+pctl cluster create east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
+  --asuras 3 --onis 2 --place asura-3=10.0.0.12 --place oni-2=10.0.0.12 \
+  --port asura-3=8501
+pctl cluster deploy east
+pctl --json cluster show east
+```
+
+从创建集群的管理端统一查询和操作。远程 pctl 只负责分配给该机的实例，可被多个集群复用，删除集群时会保留 pctl。要在目标机检查或停止自动安装的服务，进入安装目录运行 `./pctl --home "$PWD" web status` 或 `./pctl --home "$PWD" web stop`。停止远程 pctl 不会停止核心进程，管理端会把对应实例标为未知。用相同的管理目录和监听地址重新启动后即可继续管理。
+
+### 复用部署模板
+
+**均衡部署** 把 RS 放在第一台，在实例上限内为每台分配 MS 和 CS，并尽量满足三副本的 MS 数量。**单机体验** 在第一台分配 1 RS、1 MS、1 CS，建池时请选单副本。
+
+在角色配置中点击 **另存为模板**，即可按机器列表顺序保存每台的角色和数量。例如第一台运行 RS 和 3 个 MS，第二台运行 2 个 CS。下次添加机器后选择此模板即可复用。模板不绑定 IP、端口或部署包，机器不足时不可选。套用后仍可调整配置，删除模板不会改变集群。自定义模板由同一管理目录下的控制台共享，命令行可用 `pctl --json template list` 查看。
+
+## 在线扩容
+
+集群初始化完成、RS 正常运行后，在 **进程管理** 点击 **扩容**。第一步保留已有机器，按需追加新机器。第二步选择新增 MS、CS 的机器、各机新增数量和端口，核对扩容后总数，点击 **添加并启动**。
+
+命令行使用**扩容后的总数**。下例给上面的 east 集群追加第三台机器并各增加一个 MS、CS。新增机器时按原顺序传入完整机器列表。只用原有机器时可省略 `--machine`。
+
+```bash
+pctl cluster scale east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
+  --machine 10.0.0.13:8080 --asuras 4 --onis 3 \
+  --place asura-4=10.0.0.13 --place oni-3=10.0.0.13 --port oni-3=8601
+pctl --json cluster show east
+```
+
+pctl 检查端口和远程机器，保存新增配置，向 RS 注册新成员，仅启动新增进程并等待心跳。已有实例保持原地址和运行状态，已有 Pool 的分片不会自动迁移。新建 Pool 时可使用新增 MS。若保存后启动失败，先检查 `cluster show` 的步骤和错误，修复后用 `cluster start` 补齐部署，无需重复扩容。该命令会启动配置中的所有已停实例。
 
 ## 从命令行操作
 
@@ -53,9 +111,9 @@ pctl instance restart asura-2 --cluster dev
 | 操作 | 规则 |
 | --- | --- |
 | 创建、编辑 | 名称为 1 至 48 个 ASCII 字母、数字、下划线或短横线，以字母或数字开头。只能编辑尚未安装核心程序的配置。 |
-| 高级配置 | `--host` 指定本机私有或回环 IPv4。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
+| 高级配置 | `--machine` 指定本机地址或远程机器及其 pctl 端口，可重复使用。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
 | 端口 | 自动分配从 Yama 8201、Asura 8001、Oni 8101 开始。可重复传入 `--port asura-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
-| 复制 | `pctl cluster copy dev test` 生成待部署配置，保留地址、实例数量和追踪选项，重新分配端口。新集群不会继承源集群的数据、日志或核心副本。 |
+| 复制 | `pctl cluster copy dev test` 生成待部署配置，保留机器、角色分配、部署包选择和追踪选项，重新分配端口。新集群不会继承源集群的数据、日志或核心副本。 |
 | 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 MS 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 重启后需要重新建池。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
@@ -86,7 +144,7 @@ Yama 在内存中保存放置方案，按心跳下发缺失的分片。每组都
 
 停止 Asura 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Yama 或 Oni 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
 
-停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**仅在确定要清除目标集群的全部数据和日志时执行删除。**
+停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**删除会清除该集群在管理端和所有远程机器上的配置、数据和日志。** 已上传的部署包和保存的模板可供其他集群继续使用。
 
 ```bash
 pctl cluster stop test --confirm test
@@ -117,13 +175,13 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_
 
 手动启动服务时，监听地址、日志级别和空闲超时参数使用各自的模块前缀。例如 Asura 使用 `--asura_listen_address`、`--asura_log_level` 和 `--asura_idle_timeout_s`。MS 和 CS 共用的心跳参数以 `--common_cluster_` 开头。pctl 会自动生成启动参数，可以在 `pctl --json cluster show dev` 的 `data.instances[].args` 中查看。
 
-Yama 是 RS，Asura 是 MS，Oni 是 CS。pctl 将 Yama 地址写入集群目录的 `yama.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--common_cluster_rs_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+Yama 是 RS，Asura 是 MS，Oni 是 CS。pctl 将 Yama 地址写入管理端集群目录的 `yama.servers` 供本机实例使用。远程实例通过 `--common_cluster_rs_address` 直接使用 RS 的 IP 和端口。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--common_cluster_rs_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
-手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和本地 MS 参与相同的分片放置和多数派计算。pctl 只管理本地配置中的进程。集群停机时需要单独停止外部进程。
+手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和受管 MS 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
 注册只需角色和监听地址。同一地址只能注册一种角色。MS 和 CS 通过服务发现找到 RS 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
-MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--common_cluster_heartbeat_interval_ms` 和 RS 参数 `--yama_heartbeat_timeout_ms` 可调整周期与超时。每次重启 RS 都会更换 `cluster_id`。pctl 只重新注册本地配置中的实例，外部节点需要手动重新注册。
+MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--common_cluster_heartbeat_interval_ms` 和 RS 参数 `--yama_heartbeat_timeout_ms` 可调整周期与超时。每次重启 RS 都会更换 `cluster_id`。pctl 只重新注册集群配置中的实例，外部节点需要手动重新注册。
 
 ### 手动管理独立实例
 
@@ -172,13 +230,16 @@ rootserver get-pool --name streams
 
 `./z.py build rinne` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 3`。Yama 是 RS，Asura 是 MS，Oni 是 CS。服务名、启动参数和 RPC 服务名已变更，管理包和核心包需配套安装。已有集群请保留原目录和对应版本的管理程序，使用独立的 `PCTL_HOME` 部署新集群。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看浏览器上传的包。首次部署时，pctl 校验核心包的 `management_api = 3` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
-`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，每个集群都需要独立的程序副本和数据空间。
+`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 使用 schema 2，包含部署 ID、机器列表和每个实例所属的机器。
 
 ```text
 $PCTL_HOME/
   web/                   控制台设置、PID 记录和启动日志
+  packages/<sha256>/     管理端保存的已上传部署包
+  templates.json         按机器顺序保存的角色配置
+  nodes/<deployment_id>/ 远程机器保存的配置、程序和本机实例目录
   monitoring/targets.json
   clusters/dev/
     cluster.toml         版本化拓扑
@@ -192,7 +253,7 @@ $PCTL_HOME/
     oni-1/               PID 记录和日志
 ```
 
-控制台只通过白名单内的 `pctl --json` 命令操作集群。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
+控制台只通过白名单内的 `pctl --json` 命令操作集群。部署包校验在 `package.rs`，远程 pctl 接口在 `node.rs`，模板管理在 `template.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
 
 ## JSON 接口与 AI agent
 
@@ -203,6 +264,8 @@ $PCTL_HOME/
 ```
 
 `cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
+
+`deployment.steps` 按执行顺序记录操作。每一步的 `kind` 标明动作，启动和停止步骤还包含 `instance`。例如 `{"kind":"start","instance":"asura-4"}` 表示启动第四个 MS。
 
 集群和实例的 `stop_warning` 说明停机风险，`stop_impact` 提供对应的类型和参数。需要二次确认时，`error.reason` 和 `error.impact` 包含执行前重新核对的风险。控制台据此用当前语言显示提示，保留日志、命令行参数和底层诊断原文。
 
@@ -215,7 +278,7 @@ $PCTL_HOME/
 ```bash
 pctl web start --listen 127.0.0.1:8080 --monitoring
 docker compose -f deploy/monitoring/compose.yml up -d
-pctl cluster create traced --host 127.0.0.1 --tracing true
+pctl cluster create traced --machine 127.0.0.1 --tracing true
 pctl cluster deploy traced
 ```
 
@@ -225,11 +288,11 @@ pctl cluster deploy traced
 
 ## 排查与验证
 
-部署失败时先看详情中的最后一个步骤。检查 `pctl version`、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后如需改变拓扑，请复制配置生成新集群。
+部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 pctl 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 MS、CS。缩容或移动已有实例需要另建集群。
 
-状态为 `unknown` 时检查 `pid.json`、工作目录和进程身份。`pctl` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
+远程状态为 `unknown` 时先检查该机 pctl 是否运行、接口是否可达。再检查 `pid.json`、工作目录和进程身份。`pctl` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
 
-在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用 Linux Docker 网桥和 Ubuntu 24.04 容器，从宿主机调用免登录控制台和 SDK，不发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
+在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用独立 Docker 网桥和三个 Ubuntu 24.04 容器，先在两台上部署，再向第三台扩容，最后从宿主机用 SDK 验证，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
 
 ```bash
 ./z.py lint pctl  # 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy
@@ -251,3 +314,5 @@ npm install --prefix "$browser_dir" playwright
 "$browser_dir/node_modules/.bin/playwright" install chromium
 NODE_PATH="$browser_dir/node_modules" ./z.py test test_pctl_browser
 ```
+
+默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH 或独立的 pctl 实例。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已上传的包仍保留。

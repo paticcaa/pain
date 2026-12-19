@@ -1,17 +1,18 @@
 use crate::error::{Error, Result};
 use crate::lifecycle::{self, Action};
-use crate::model::{API_VERSION, Settings, default_ip};
+use crate::model::{API_VERSION, Layout, Machine, Settings, default_ip};
 use crate::store::Store;
-use crate::{core, web};
+use crate::{core, package, web};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::env;
-use std::net::Ipv4Addr;
+use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(version, about = "Local Pain cluster manager")]
+#[command(version, about = "Pain cluster manager")]
 struct Cli {
     /// Return a single versioned JSON envelope, including on failure.
     #[arg(long, global = true)]
@@ -30,6 +31,22 @@ struct Cli {
 enum Command {
     /// Report management, UI and core versions independently.
     Version,
+    /// Import and list Pain deployment archives.
+    #[command(subcommand)]
+    Package(PackageCommand),
+    /// Save and reuse role layouts in machine list order.
+    #[command(subcommand)]
+    Template(crate::template::Command),
+    /// Local worker for the machine API. Never forward these requests to another host.
+    #[command(hide = true)]
+    Node {
+        #[arg(long)]
+        listen: SocketAddrV4,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        request: String,
+    },
     /// Manage named clusters. Creation only saves a draft.
     #[command(subcommand)]
     Cluster(ClusterCommand),
@@ -42,6 +59,16 @@ enum Command {
     /// Manage the independent HTTP console.
     #[command(subcommand)]
     Web(web::WebCommand),
+}
+
+#[derive(Subcommand)]
+enum PackageCommand {
+    List,
+    /// Read a Pain archive from standard input. The name is a display label.
+    Import {
+        #[arg(long)]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -67,6 +94,12 @@ enum ClusterCommand {
     },
     Deploy {
         name: String,
+    },
+    /// Increase MS and CS totals in an initialized cluster. Only new instances start.
+    Scale {
+        name: String,
+        #[command(flatten)]
+        layout: LayoutOptions,
     },
     Start {
         name: String,
@@ -110,12 +143,34 @@ enum PoolCommand {
 
 #[derive(Args)]
 struct Options {
-    /// Local IPv4 address advertised to clients.
-    #[arg(long)]
-    host: Option<Ipv4Addr>,
     /// Export OTLP traces to the local Jaeger collector.
     #[arg(long)]
     tracing: Option<bool>,
+    /// Uploaded package ID from "package list", or "default" for the local core.
+    #[arg(long)]
+    package: Option<String>,
+    #[command(flatten)]
+    layout: LayoutOptions,
+}
+
+impl Options {
+    fn settings(self) -> Result<Settings> {
+        Ok(Settings {
+            tracing: self.tracing,
+            package: self.package,
+            layout: self.layout.parse()?,
+        })
+    }
+}
+
+#[derive(Args)]
+struct LayoutOptions {
+    /// Repeat for each machine. Use a local host or a remote HOST:PCTL_PORT.
+    #[arg(long = "machine")]
+    machines: Vec<String>,
+    /// Repeatable assignment, e.g. --place asura-2=192.168.1.12.
+    #[arg(long = "place", value_name = "INSTANCE=HOST")]
+    placements: Vec<String>,
     /// Number of Asura metadata servers (MS), from 1 to 31.
     #[arg(long)]
     asuras: Option<usize>,
@@ -127,15 +182,32 @@ struct Options {
     ports: Vec<String>,
 }
 
-impl Options {
-    fn settings(self) -> Result<Settings> {
-        let mut settings = Settings {
-            host: self.host,
-            tracing: self.tracing,
+impl LayoutOptions {
+    fn parse(self) -> Result<Layout> {
+        let mut layout = Layout {
             asuras: self.asuras,
             onis: self.onis,
-            ..Settings::default()
+            ..Layout::default()
         };
+        let mut addresses = HashMap::new();
+        for value in &self.machines {
+            let (name, machine) = Machine::parse(value)?;
+            addresses.insert(name, machine.host);
+            layout.machines.push(machine);
+        }
+        for spec in self.placements {
+            let (id, addr) = spec
+                .split_once('=')
+                .ok_or_else(|| Error::Invalid("Use --place INSTANCE=HOST".into()))?;
+            let ip = addresses
+                .get(addr)
+                .copied()
+                .or_else(|| addr.parse().ok())
+                .ok_or_else(|| Error::Invalid(format!("Unknown machine: {addr}")))?;
+            if layout.placements.insert(id.to_owned(), ip).is_some() {
+                return Err(Error::Invalid(format!("Duplicate placement for {id}")));
+            }
+        }
         for spec in self.ports {
             let (id, port) = spec
                 .split_once('=')
@@ -143,11 +215,11 @@ impl Options {
             let port = port
                 .parse()
                 .map_err(|_| Error::Invalid(format!("Invalid port: {port}")))?;
-            if settings.ports.insert(id.to_string(), port).is_some() {
+            if layout.ports.insert(id.to_string(), port).is_some() {
                 return Err(Error::Invalid(format!("Duplicate assignment for {id}")));
             }
         }
-        Ok(settings)
+        Ok(layout)
     }
 }
 
@@ -212,21 +284,23 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
         }
         Show { name } => lifecycle::view(&store.get(&name)?, true),
         Create { name, options } => {
-            store.configure(&name, options.settings()?, None)?;
-            lifecycle::view(&store.get(&name)?, true)
+            lifecycle::view(&store.configure(&name, options.settings()?, None)?, true)
         }
-        Edit { name, options } => {
-            store.configure(&name, options.settings()?, Some(&name))?;
-            lifecycle::view(&store.get(&name)?, true)
-        }
+        Edit { name, options } => lifecycle::view(
+            &store.configure(&name, options.settings()?, Some(&name))?,
+            true,
+        ),
         Copy { source, name } => {
             if name == source {
                 return Err(Error::Conflict("Choose a different cluster name".into()));
             }
-            store.configure(&name, Settings::default(), Some(&source))?;
-            lifecycle::view(&store.get(&name)?, true)
+            lifecycle::view(
+                &store.configure(&name, Settings::default(), Some(&source))?,
+                true,
+            )
         }
         Deploy { name } => lifecycle::run(store, &name, Action::Deploy, None, None),
+        Scale { name, layout } => lifecycle::scale(store, &name, layout.parse()?),
         Start { name } => lifecycle::run(store, &name, Action::Start, None, None),
         Stop { name, confirm } => {
             lifecycle::run(store, &name, Action::Stop, None, confirm.as_deref())
@@ -317,7 +391,19 @@ fn execute(cli: Cli) -> Result<Value> {
                 "default_host": default_ip(), "home": store.home,
             }))
         }
+        Command::Package(PackageCommand::List) => Ok(json!({"packages": package::list(&store)?})),
+        Command::Package(PackageCommand::Import { name }) => Ok(json!(package::import(
+            &store,
+            &name,
+            std::io::stdin().lock()
+        )?)),
         Command::Cluster(cmd) => cluster(&store, cmd),
+        Command::Template(cmd) => crate::template::run(&store, cmd),
+        Command::Node {
+            listen,
+            key,
+            request,
+        } => crate::node::run(&store, listen, &key, serde_json::from_str(&request)?),
         Command::Pool(cmd) => pool(&store, cmd),
         Command::Instance(cmd) => instance(&store, cmd),
         Command::Web(cmd) => web::run(&store, cmd),
@@ -472,7 +558,7 @@ fn human(data: &Value) {
         }
     } else if let Some(url) = data["url"].as_str() {
         println!(
-            "Pain Console  {url}\nNo login. Anyone with access can read logs and delete clusters."
+            "Pain Console  {url}\nNo login. Anyone with access can deploy executable packages, read logs and delete clusters."
         );
     } else {
         println!("{}", serde_json::to_string_pretty(data).unwrap());

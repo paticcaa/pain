@@ -40,16 +40,8 @@ export function impactMessage(impact, fallback) {
   return impact && Object.hasOwn(t.impact, impact.kind) ? t.impact[impact.kind](impact) : fallback;
 }
 
-// API v1 persists the original step labels in deployment.json. Keep older
-// deployments readable and leave unknown entries intact.
-const steps = new Map(Object.entries(zhCN.steps).map(([key, label]) => [label, key]));
-export function stepMessage(label) {
-  if (steps.has(label)) return t.steps[steps.get(label)];
-  for (const action of ['start', 'stop']) {
-    const prefix = zhCN[action] + ' ';
-    if (label.startsWith(prefix)) return t[action] + ' ' + label.slice(prefix.length);
-  }
-  return label;
+export function stepMessage({kind, instance}) {
+  return instance ? t[kind] + ' ' + instance : t.steps[kind];
 }
 
 export function errorMessage(error) {

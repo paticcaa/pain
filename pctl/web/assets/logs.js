@@ -64,13 +64,19 @@ export function showLogs(cluster, row) {
   }
   async function refresh() {
     const sequence = ++current.sequence;
+    current.loading = true;
     try {
       const data = await request(`/clusters/${cluster}/instances/${row.id}/logs?source=${current.source}&tail=${tail}`);
       if (session !== current || sequence !== current.sequence) return;
       current.text = data.text;
       render();
     } catch (e) {
-      if (session === current && sequence === current.sequence) $('.log-meta', drawer).textContent = e.message;
+      if (session === current && sequence === current.sequence) {
+        $('.log-meta', drawer).textContent = e.message;
+        if (!current.text) output.textContent = t.noLogs;
+      }
+    } finally {
+      if (sequence === current.sequence) current.loading = false;
     }
   }
   $('#filter').oninput = render;
@@ -96,7 +102,8 @@ export function showLogs(cluster, row) {
     }
   };
   current.timer = setInterval(() => {
-    if (!document.hidden && !current.paused) refresh();
+    // A remote pctl request can take longer than one polling interval.
+    if (!document.hidden && !current.paused && !current.loading) refresh();
   }, 3000);
   $('button',drawer).focus();
   refresh();

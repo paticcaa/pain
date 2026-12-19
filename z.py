@@ -4,7 +4,6 @@ import subprocess
 import logging
 import os
 import json
-from pathlib import Path
 
 # 配置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -173,16 +172,6 @@ def install_project(args):
         run_bazel(args, "run", "-c", "opt", "//pctl:install")
 
 
-def deploy_project(args):
-    command = ["./output/bin/pctl", "web", args.action]
-    if args.open:
-        if args.action != "start":
-            raise SystemExit("--open requires deploy -a start")
-        command.append("--open")
-    if not Path(command[0]).is_file():
-        raise SystemExit("Run ./z.py install pctl to install the console first.")
-    raise SystemExit(subprocess.run(command).returncode)
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Description of your program')
     parser.add_argument('-g', '--global')
@@ -208,12 +197,6 @@ if __name__ == "__main__":
     install_parser.set_defaults(func=install_project)
     install_parser.add_argument('--cache-dir', default=os.getenv("PAIN_BAZEL_CACHE_DIR", '/mnt/bazel_cache'))
     install_parser.add_argument('component', nargs='?', choices=['core', 'pctl', 'all'], default='all')
-
-    deploy_parser = subparsers.add_parser('deploy', aliases=['d'])
-    deploy_parser.set_defaults(func=deploy_project)
-    deploy_parser.add_argument('-a', '--action', choices=['start', 'stop', 'status'], default='start',
-                               help='Manage the pctl web console. Use pctl cluster for named clusters.')
-    deploy_parser.add_argument('--open', action='store_true')
 
     lint_parser = subparsers.add_parser('lint', aliases=['l'])
     lint_parser.set_defaults(func=lint_project)

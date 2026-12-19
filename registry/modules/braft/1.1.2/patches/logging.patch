@@ -1,0 +1,9 @@
+diff --git a/BUILD b/BUILD
+--- a/BUILD
++++ b/BUILD
+@@ -43,4 +43,4 @@ cc_library(
+     deps = [
+         "@com_github_brpc_brpc//:brpc",
+         "@com_github_gflags_gflags//:gflags",
+-        "@com_github_google_glog//:glog",
++        # Let brpc select its logging backend. Linking both registers duplicate flags.
