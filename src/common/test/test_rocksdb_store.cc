@@ -41,13 +41,13 @@ protected:
         status = store->hset("pain", "weight", "60");
         ASSERT_TRUE(status.ok()) << status.error_str();
 
-        status = store->hset("deva", "name", "zoro");
+        status = store->hset("asura", "name", "zoro");
         ASSERT_TRUE(status.ok()) << status.error_str();
-        status = store->hset("deva", "age", "19");
+        status = store->hset("asura", "age", "19");
         ASSERT_TRUE(status.ok()) << status.error_str();
-        status = store->hset("deva", "height", "180");
+        status = store->hset("asura", "height", "180");
         ASSERT_TRUE(status.ok()) << status.error_str();
-        status = store->hset("deva", "weight", "70");
+        status = store->hset("asura", "weight", "70");
         ASSERT_TRUE(status.ok()) << status.error_str();
     }
 
@@ -66,16 +66,16 @@ protected:
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(value, "60");
 
-        status = store->hget("deva", "name", &value);
+        status = store->hget("asura", "name", &value);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(value, "zoro");
-        status = store->hget("deva", "age", &value);
+        status = store->hget("asura", "age", &value);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(value, "19");
-        status = store->hget("deva", "height", &value);
+        status = store->hget("asura", "height", &value);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(value, "180");
-        status = store->hget("deva", "weight", &value);
+        status = store->hget("asura", "weight", &value);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(value, "70");
 
@@ -83,7 +83,7 @@ protected:
         status = store->hlen("pain", &len);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(len, 4);
-        status = store->hlen("deva", &len);
+        status = store->hlen("asura", &len);
         ASSERT_TRUE(status.ok()) << status.error_str();
         ASSERT_EQ(len, 4);
     }

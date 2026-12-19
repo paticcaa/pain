@@ -42,10 +42,10 @@ refresh_compile_commands(
 pkg_files(
     name = "pain_binaries",
     srcs = [
-      "//src/asura:asura",
+      "//src/yama:yama",
       "//src/sad:sad",
-      "//src/manusya:manusya",
-      "//src/deva:deva",
+      "//src/oni:oni",
+      "//src/asura:asura",
     ],
     attributes = pkg_attributes(mode = "0755"),
     prefix = "bin",

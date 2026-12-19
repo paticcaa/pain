@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MANIFEST: &str = "pain-core.json";
-const MANAGEMENT_API: u32 = 2;
-const DISCOVERY: &str = "asura.servers";
+const MANAGEMENT_API: u32 = 3;
+const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
     read_json(&dir.join(MANIFEST))
@@ -34,7 +34,7 @@ pub fn check_release(dir: &Path) -> Result<Release> {
             release.version, release.management_api, MANAGEMENT_API
         )));
     }
-    for name in ["asura", "deva", "manusya", "sad"] {
+    for name in ["yama", "asura", "oni", "sad"] {
         let file = dir.join(name);
         if !file.is_file() || file.metadata()?.permissions().mode() & 0o111 == 0 {
             return Err(Error::Failed(format!(
@@ -56,7 +56,7 @@ pub fn install(entry: &Entry, source: &Path) -> Result<()> {
     let source_release = check_release(source)?;
     let stage = entry.dir.join(".staging");
     fs::create_dir_all(&stage)?;
-    for name in ["asura", "deva", "manusya", "sad", MANIFEST] {
+    for name in ["yama", "asura", "oni", "sad", MANIFEST] {
         fs::copy(source.join(name), stage.join(name))?;
     }
     if source_release != check_release(&stage)? || check_release(source)? != source_release {
@@ -81,7 +81,7 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
             entry.config.tracing
         ),
     ];
-    if instance.role != Role::Asura {
+    if instance.role != Role::Yama {
         args.push(format!(
             "--common_cluster_rs_address=file://{}",
             entry.dir.join(DISCOVERY).display()
@@ -90,16 +90,16 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
     args
 }
 
-fn asura(entry: &Entry, args: &[&str]) -> Result<Value> {
+fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
     let mut cmd = Command::new(entry.bin().join("sad"));
     cmd.args(["--log-level", "error"]);
     if !entry.config.tracing {
         cmd.arg("--no-trace-export");
     }
     let mut child = cmd
-        .arg("asura")
+        .arg("yama")
         .args(args)
-        .args(["--host", &entry.config.asura().to_string()])
+        .args(["--host", &entry.config.yama().to_string()])
         .current_dir(&entry.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -202,13 +202,13 @@ impl Topology {
     }
 
     pub fn online(&self, entry: &Entry, instance: &Instance) -> bool {
-        instance.role == Role::Asura || self.member(entry, instance).is_some_and(|m| m.online)
+        instance.role == Role::Yama || self.member(entry, instance).is_some_and(|m| m.online)
     }
 
     pub fn joined(&self, entry: &Entry, instance: &Instance) -> bool {
         let endpoint = entry.config.endpoint(instance);
         self.online(entry, instance)
-            && (instance.role != Role::Deva
+            && (instance.role != Role::Asura
                 || self.pools.iter().flat_map(|p| &p.partitions).all(|part| {
                     !part.peers.contains(&endpoint) || part.active_peers.contains(&endpoint)
                 }))
@@ -223,21 +223,21 @@ impl Topology {
 
 fn member_role(role: Role) -> Option<&'static str> {
     match role {
-        Role::Asura => None,
-        Role::Deva => Some("ms"),
-        Role::Manusya => Some("cs"),
+        Role::Yama => None,
+        Role::Asura => Some("ms"),
+        Role::Oni => Some("cs"),
     }
 }
 
 pub fn topology(entry: &Entry) -> Result<Topology> {
     check_release(&entry.bin())?;
-    Ok(serde_json::from_value(asura(entry, &["get-cluster"])?)?)
+    Ok(serde_json::from_value(yama(entry, &["get-cluster"])?)?)
 }
 
 pub fn publish(entry: &Entry) -> Result<()> {
     crate::store::atomic_write(
         &entry.dir.join(DISCOVERY),
-        format!("{}\n", entry.config.asura()).as_bytes(),
+        format!("{}\n", entry.config.yama()).as_bytes(),
         0o600,
     )
 }
@@ -246,7 +246,7 @@ pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
     let Some(role) = member_role(instance.role) else {
         return Err(Error::Invalid("Only MS and CS can be registered".into()));
     };
-    asura(
+    yama(
         entry,
         &[
             "register-node",
@@ -260,7 +260,7 @@ pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
 }
 
 pub fn initialize(entry: &Entry) -> Result<()> {
-    asura(entry, &["initialize-cluster"])?;
+    yama(entry, &["initialize-cluster"])?;
     Ok(())
 }
 
@@ -290,7 +290,7 @@ pub fn wait_for(entry: &Entry, description: &str, ready: impl Fn(&Topology) -> b
 
 pub fn get_pool(entry: &Entry, name: &str) -> Result<Pool> {
     check_release(&entry.bin())?;
-    let mut response = asura(entry, &["get-pool", "--name", name])?;
+    let mut response = yama(entry, &["get-pool", "--name", name])?;
     Ok(serde_json::from_value(response["pool"].take())?)
 }
 
@@ -309,7 +309,7 @@ pub fn create_pool(
     for key in split_keys {
         args.extend(["--split-key", key]);
     }
-    let mut response = asura(entry, &args)?;
+    let mut response = yama(entry, &args)?;
     let pool: Pool = serde_json::from_value(response["pool"].take())?;
     if pool.ready {
         return Ok(pool);

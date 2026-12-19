@@ -5,15 +5,15 @@
 #include <pain/file_stream_impl.h>
 #include <pain/pool.h>
 #include <pain/proto/asura.pb.h>
-#include <pain/proto/deva.pb.h>
+#include <pain/proto/yama.pb.h>
 #include <fmt/ranges.h>
+#include "asura/sdk/rpc_client.h"
 #include "common/cluster/range.h"
-#include "deva/sdk/rpc_client.h"
 
 namespace pain {
 namespace {
 template <typename Method, typename Request, typename Response>
-Status call(const proto::asura::Pool& routes, const char* path, Method method, Request* request, Response* response) {
+Status call(const proto::yama::Pool& routes, const char* path, Method method, Request* request, Response* response) {
     auto status = common::normalize_path(path ? path : "", request->mutable_path());
     if (!status.ok()) {
         return status;
@@ -23,14 +23,14 @@ Status call(const proto::asura::Pool& routes, const char* path, Method method, R
         return Status(ENOENT, "No partition for path");
     }
     request->set_partition_id(part->id());
-    return deva::call_rpc(part->group().c_str(), method, request, response);
+    return asura::call_rpc(part->group().c_str(), method, request, response);
 }
 } // namespace
 
-Pool::Pool(proto::asura::Pool&& routes) : _routes(std::make_unique<proto::asura::Pool>(std::move(routes))) {}
+Pool::Pool(proto::yama::Pool&& routes) : _routes(std::make_unique<proto::yama::Pool>(std::move(routes))) {}
 Pool::~Pool() = default;
 
-Status Pool::from_routes(proto::asura::Pool&& routes, Pool** pool) {
+Status Pool::from_routes(proto::yama::Pool&& routes, Pool** pool) {
     if (!routes.ready() || routes.partitions().empty()) {
         return Status(EAGAIN, "Pool %s is not ready", routes.name().c_str());
     }
@@ -50,14 +50,14 @@ Status Pool::open(const char* path, int flags, FileStream** file_stream) {
     if (file_stream == nullptr) {
         return Status(EINVAL, "File stream output is required");
     }
-    proto::deva::OpenFileRequest request;
-    proto::deva::OpenFileResponse response;
-    uint32_t deva_flags = (flags & O_ACCMODE) == O_RDONLY ? proto::deva::OPEN_READ : proto::deva::OPEN_APPEND;
+    proto::asura::OpenFileRequest request;
+    proto::asura::OpenFileResponse response;
+    uint32_t asura_flags = (flags & O_ACCMODE) == O_RDONLY ? proto::asura::OPEN_READ : proto::asura::OPEN_APPEND;
     if ((flags & O_CREAT) != 0) {
-        deva_flags |= proto::deva::OPEN_CREATE;
+        asura_flags |= proto::asura::OPEN_CREATE;
     }
-    request.set_flags(deva_flags);
-    auto status = call(*_routes, path, &proto::deva::DevaService::OpenFile, &request, &response);
+    request.set_flags(asura_flags);
+    auto status = call(*_routes, path, &proto::asura::AsuraService::OpenFile, &request, &response);
     if (!status.ok()) {
         return status;
     }
@@ -78,15 +78,15 @@ Status Pool::open(const char* path, int flags, FileStream** file_stream) {
 }
 
 Status Pool::remove(const char* path) {
-    proto::deva::RemoveFileRequest request;
-    proto::deva::RemoveFileResponse response;
-    return call(*_routes, path, &proto::deva::DevaService::RemoveFile, &request, &response);
+    proto::asura::RemoveFileRequest request;
+    proto::asura::RemoveFileResponse response;
+    return call(*_routes, path, &proto::asura::AsuraService::RemoveFile, &request, &response);
 }
 
 Status Pool::mkdir(const char* path) {
-    proto::deva::MkdirRequest request;
-    proto::deva::MkdirResponse response;
-    return call(*_routes, path, &proto::deva::DevaService::Mkdir, &request, &response);
+    proto::asura::MkdirRequest request;
+    proto::asura::MkdirResponse response;
+    return call(*_routes, path, &proto::asura::AsuraService::Mkdir, &request, &response);
 }
 
 } // namespace pain

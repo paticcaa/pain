@@ -91,7 +91,7 @@ Write commit messages in English using the following format. The scope is option
 
 - Keep the subject within 72 characters. Start the summary with a lowercase imperative verb, such as `add`, `fix`, or `remove`, and omit the trailing period.
 - Describe the actual change; avoid vague subjects such as `update code` or `fix bug`.
-- Use a lowercase module or area for the scope, such as `deva`, `manusya`, `asura`, `sad`, `pain`, `base`, `common`, `proto`, or `agents`. Omit the scope for changes without a useful single scope instead of using a meaningless value such as `all`.
+- Use a lowercase module or area for the scope, such as `asura`, `oni`, `yama`, `sad`, `pain`, `base`, `common`, `proto`, or `agents`. Omit the scope for changes without a useful single scope instead of using a meaningless value such as `all`.
 - Keep each commit focused on one independently reviewable purpose. Exclude unrelated formatting, refactoring, build artifacts, and logs.
 
 | Type | Purpose |
@@ -117,8 +117,8 @@ For breaking changes, use `<type>(<scope>)!: <summary>` and include a `BREAKING 
 Examples:
 
 ```text
-feat(manusya): add file version lookup
-fix(deva): reject duplicate namespace entries
+feat(oni): add file version lookup
+fix(asura): reject duplicate namespace entries
 build(deps): update spdk to 24.09.02
 docs(agents): document the z.py build workflow
 ```

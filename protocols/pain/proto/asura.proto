@@ -6,101 +6,116 @@ import "pain/proto/common.proto";
 option cc_generic_services = true;
 
 service AsuraService {
-    rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
-    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
-    rpc InitializeCluster(InitializeClusterRequest)
-        returns (InitializeClusterResponse);
-    rpc GetCluster(GetClusterRequest) returns (GetClusterResponse);
-    rpc CreatePool(CreatePoolRequest) returns (CreatePoolResponse);
-    rpc GetPool(GetPoolRequest) returns (GetPoolResponse);
+    rpc OpenFile(OpenFileRequest) returns (OpenFileResponse);
+    rpc Mkdir(MkdirRequest) returns (MkdirResponse);
+    rpc ReadDir(ReadDirRequest) returns (ReadDirResponse);
+    rpc CloseFile(CloseFileRequest) returns (CloseFileResponse);
+    rpc RemoveFile(RemoveFileRequest) returns (RemoveFileResponse);
+    rpc SealFile(SealFileRequest) returns (SealFileResponse);
+
+    rpc NewChunk(NewChunkRequest) returns (NewChunkResponse);
+    rpc CheckInChunk(CheckInChunkRequest) returns (CheckInChunkResponse);
+    rpc SealChunk(SealChunkRequest) returns (SealChunkResponse);
+    rpc SealAndNewChunk(SealAndNewChunkRequest)
+        returns (SealAndNewChunkResponse);
 }
 
-enum Role {
-    UNKNOWN = 0;
-    MS = 1;
-    CS = 2;
+enum OpenFlag {
+    OPEN_NONE = 0;
+    OPEN_READ = 1;
+    OPEN_APPEND = 2;
+    OPEN_CREATE = 4;
 }
 
-message Node {
-    Role role = 1;
-    string endpoint = 2;
+message OpenFileRequest {
+    string path = 1;
+    uint32 flags = 2;
+    uint32 partition_id = 3;
 }
 
-message RegisterNodeRequest {
-    Node node = 1;
-}
-
-message RegisterNodeResponse {
+message OpenFileResponse {
     Header header = 1;
-    Node node = 2;
+    FileInfo file_info = 2;
 }
 
-message ReplicaReport {
-    uint32 partition_id = 1;
-    bool leader = 2;
+message MkdirRequest {
+    string path = 1;
+    uint32 partition_id = 2;
 }
 
-message HeartbeatRequest {
-    Node node = 1;
-    repeated ReplicaReport replicas = 2;
-    // A new RS has no prior assignments, even if partition IDs are reused.
-    string cluster_id = 3;
-}
-
-message HeartbeatResponse {
+message MkdirResponse {
     Header header = 1;
-    // Only assignments missing from the report are sent.
-    repeated Partition assignments = 2;
+    FileInfo file_info = 2;
 }
 
-message NodeStatus {
-    Node node = 1;
-    bool online = 2;
-    int64 last_heartbeat_ms = 3;
-    uint32 replica_count = 4;
-    uint32 leader_count = 5;
+message ReadDirRequest {
+    string path = 1;
+    uint32 partition_id = 2;
 }
 
-message Pool {
-    string id = 1;
-    string name = 2;
-    uint32 replica_count = 3;
-    repeated Partition partitions = 4;
-    bool ready = 5;
+message ReadDirResponse {
+    Header header = 1;
+    repeated DirEntry entries = 2;
 }
 
-message InitializeClusterRequest {}
+message CloseFileRequest {
+    ObjectId file_id = 1;
+}
 
-message InitializeClusterResponse {
+message CloseFileResponse {}
+
+message RemoveFileRequest {
+    string path = 1;
+    uint32 partition_id = 2;
+}
+
+message RemoveFileResponse {
     Header header = 1;
 }
 
-message GetClusterRequest {}
+message SealFileRequest {
+    string path = 1;
+    uint32 partition_id = 2;
+}
 
-message GetClusterResponse {
+message SealFileResponse {
     Header header = 1;
-    string cluster_id = 2;
-    bool initialized = 3;
-    repeated NodeStatus nodes = 4;
-    repeated Pool pools = 5;
 }
 
-message CreatePoolRequest {
-    string name = 1;
-    optional uint32 replica_count = 2;
-    repeated string split_keys = 3;
+message SealAndNewChunkRequest {
+    ObjectId chunk_id = 1;
+    uint64 length = 2;
 }
 
-message CreatePoolResponse {
+message SealAndNewChunkResponse {
     Header header = 1;
-    Pool pool = 2;
+    string chunk_id = 2;
+    repeated Location locations = 3;
 }
 
-message GetPoolRequest {
-    string name = 1;
-}
+message NewChunkRequest {}
 
-message GetPoolResponse {
+message NewChunkResponse {
     Header header = 1;
-    Pool pool = 2;
+    string chunk_id = 2;
+    repeated Location locations = 3;
+}
+
+message CheckInChunkRequest {
+    string chunk_id = 1;
+    repeated ReplicaInfo replicas = 2;
+}
+
+message CheckInChunkResponse {
+    Header header = 1;
+    ChunkInfo chunk_info = 2;
+}
+
+message SealChunkRequest {
+    ObjectId chunk_id = 1;
+    uint64 length = 2;
+}
+
+message SealChunkResponse {
+    Header header = 1;
 }

@@ -269,15 +269,11 @@ fn allocate(
             .map(|c| c.instances.iter().filter(|i| i.role == role).count())
             .unwrap_or(fallback)
     };
-    let devas = settings.devas.unwrap_or_else(|| count(Role::Deva, 3));
-    let manusyas = settings.manusyas.unwrap_or_else(|| count(Role::Manusya, 1));
-    validate_counts(1, devas, manusyas)?;
+    let asuras = settings.asuras.unwrap_or_else(|| count(Role::Asura, 3));
+    let onis = settings.onis.unwrap_or_else(|| count(Role::Oni, 1));
+    validate_counts(1, asuras, onis)?;
     let mut instances = Vec::new();
-    for (role, n) in [
-        (Role::Asura, 1),
-        (Role::Deva, devas),
-        (Role::Manusya, manusyas),
-    ] {
+    for (role, n) in [(Role::Yama, 1), (Role::Asura, asuras), (Role::Oni, onis)] {
         for index in 1..=n {
             let id = format!("{}-{index}", role.binary());
             let existing = if editing {
@@ -300,9 +296,9 @@ fn allocate(
     for instance in &mut instances {
         if instance.port == 0 {
             let first = match instance.role {
-                Role::Asura => 8201,
-                Role::Deva => 8001,
-                Role::Manusya => 8101,
+                Role::Yama => 8201,
+                Role::Asura => 8001,
+                Role::Oni => 8101,
             };
             instance.port = (first..=u16::MAX)
                 .find(|p| !reserved.contains(p) && available(host, *p))

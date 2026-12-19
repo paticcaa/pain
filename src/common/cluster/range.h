@@ -3,7 +3,7 @@
 #include <pain/status.h>
 #include <algorithm>
 #include <string_view>
-#include "pain/proto/asura.pb.h"
+#include "pain/proto/yama.pb.h"
 
 namespace pain::common {
 
@@ -48,7 +48,7 @@ inline bool partition_contains(const proto::Partition& partition, std::string_vi
     return path >= partition.start_key() && (partition.end_key().empty() || path < partition.end_key());
 }
 
-inline const proto::Partition* locate_partition(const proto::asura::Pool& pool, std::string_view path) {
+inline const proto::Partition* locate_partition(const proto::yama::Pool& pool, std::string_view path) {
     const auto& partitions = pool.partitions();
     auto it = std::upper_bound(partitions.begin(), partitions.end(), path, [](auto key, const auto& part) {
         return key < part.start_key();

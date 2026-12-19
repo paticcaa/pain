@@ -132,9 +132,9 @@ summary::-webkit-details-marker { display: none; }
 .instance { display: inline-flex; gap: 9px; padding: 0; font-weight: 600; font-size: 14px; vertical-align: middle; }
 .instance:hover { background: transparent; border-color: transparent; }
 .role-dot { width: 30px; height: 30px; font: 600 13px/1 sans-serif; border-radius: 8px; }
-.asura { background: #f1ecfc; color: #7c54bb; }
-.deva { background: #e8f1ff; color: #3568bc; }
-.manusya { background: #def5ee; color: #117966; }
+.yama { background: #f1ecfc; color: #7c54bb; }
+.asura { background: #e8f1ff; color: #3568bc; }
+.oni { background: #def5ee; color: #117966; }
 #no-match { padding: 44px; text-align: center; color: var(--quiet); }
 .footnote { color: var(--quiet); font-size: 12px; margin-top: 16px; gap: 7px; }
 

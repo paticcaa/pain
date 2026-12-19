@@ -11,15 +11,15 @@ Pain 的设计参考了 [Windows Azure Storage 论文第 4 节中的 Stream Laye
 | 角色 | 职责 |
 | --- | --- |
 | 服务发现程序，例如 Consul | 发布和查询指定集群的 RootServer 地址 |
-| RootServer（RS，Asura） | 维护集群成员、节点健康状态、Pool 和分片路由，决定每个分片的副本放置在哪些 MS 上 |
-| MetaServer（MS，Deva） | 承载零个或多个分片副本，处理所属分片的 Stream 元数据请求 |
-| ChunkServer（CS，Manusya） | 存储 Chunk 副本，处理数据读写和封存，直接向 RS 发送心跳 |
+| RootServer（RS，Yama） | 维护集群成员、节点健康状态、Pool 和分片路由，决定每个分片的副本放置在哪些 MS 上 |
+| MetaServer（MS，Asura） | 承载零个或多个分片副本，处理所属分片的 Stream 元数据请求 |
+| ChunkServer（CS，Oni） | 存储 Chunk 副本，处理数据读写和封存，直接向 RS 发送心跳 |
 
 每个 Pool 有独立的路径空间，由多个按路径范围划分的 Partition 构成。每个 Partition 是一个独立的 Raft 组，自行选举 Leader。同一个 MS 可以承载不同 Pool 的副本，在一个组中担任 Leader，在另一个组中担任 Follower。
 
 ## 从空集群到可用的 Pool
 
-1. 启动 RS。每次启动生成新的 `cluster_id`。本地部署由 pctl 将 RS 地址发布到集群专属的 `asura.servers` 文件。
+1. 启动 RS。每次启动生成新的 `cluster_id`。本地部署由 pctl 将 RS 地址发布到集群专属的 `yama.servers` 文件。
 2. 管理员按角色和监听地址向 RS 注册 MS 和 CS。同一地址重复注册相同角色会成功，注册不同角色会返回冲突。
 3. 启动 MS 和 CS。节点通过服务发现找到 RS，确认自己的角色和地址已经注册，再直接向 RS 发送心跳。RS 校验集群 ID、角色和地址后更新在线状态。
 4. 集群至少包含一个 MS 和一个 CS，且所有已注册成员都在线时，RS 才允许完成初始化。此时集群中没有 Pool。
@@ -28,7 +28,7 @@ Pain 的设计参考了 [Windows Azure Storage 论文第 4 节中的 Stream Laye
 
 **注册决定成员资格，心跳反映在线状态。** 未注册的节点无法启动心跳任务。RS 拒绝未知节点的心跳。心跳超时后，RS 保留注册记录，节点可用原角色和地址恢复上线。
 
-**RS 当前只维护内存状态。** RS 重启后，成员、初始化状态和 Pool 放置方案全部清空。pctl 根据本地配置重新注册成员，等心跳到齐再初始化。外部节点需要手动重新注册。MS 发现集群 ID 改变时会停止旧分片，避免将旧副本上报给新集群。Deva 的 Raft 日志和快照仍在磁盘上，重新创建同名 Pool 会分配新的 Raft 组，无法恢复原 Pool。RS 的 Raft 持久化留待后续实现。
+**RS 当前只维护内存状态。** RS 重启后，成员、初始化状态和 Pool 放置方案全部清空。pctl 根据本地配置重新注册成员，等心跳到齐再初始化。外部节点需要手动重新注册。MS 发现集群 ID 改变时会停止旧分片，避免将旧副本上报给新集群。Asura 的 Raft 日志和快照仍在磁盘上，重新创建同名 Pool 会分配新的 Raft 组，无法恢复原 Pool。RS 的 Raft 持久化留待后续实现。
 
 MS 每次上报当前已启动的全部副本。RS 先校验整份报告。重复上报同一分片或上报未分配给该节点的分片时，RS 拒绝整次心跳，保留上一次有效报告及其到期时间。只有校验通过的心跳才能更新在线状态并获取缺失的副本。CS 的副本报告列表为空。
 
@@ -146,17 +146,17 @@ Leader 在每个统计窗口内保留有数量上限的完整路径样本。可�
 
 ## 实现入口
 
-[`pain_common`](../../src/common/BUILD) 包含 `common/cluster/` 下的共享代码。Asura、Deva 和 Manusya 各自在进程内创建一个 [`ServerRuntime`](../../src/common/cluster/server.cc)，负责日志和追踪的初始化与清理。Deva 和 Manusya 共用心跳客户端，成员准入和分片放置由 Asura 决定。
+[`pain_common`](../../src/common/BUILD) 包含 `common/cluster/` 下的共享代码。Yama、Asura 和 Oni 各自在进程内创建一个 [`ServerRuntime`](../../src/common/cluster/server.cc)，负责日志和追踪的初始化与清理。Asura 和 Oni 共用心跳客户端，成员准入和分片放置由 Yama 决定。
 
 | 模块 | 当前职责 |
 | --- | --- |
 | [pctl 部署](../../pctl/src/lifecycle.rs) | 发布发现地址、先注册再启动、等待心跳、显式初始化 |
-| [Asura 元数据](../../src/asura/topology.cc) | 在内存中管理成员和放置方案，按心跳有效期计算在线状态和 Pool 就绪状态 |
+| [Yama 元数据](../../src/yama/topology.cc) | 在内存中管理成员和放置方案，按心跳有效期计算在线状态和 Pool 就绪状态 |
 | [心跳客户端](../../src/common/cluster/heartbeat.cc) | 按角色和地址查询注册状态，直接向 RS 汇报，MS 补齐缺失的分片 |
-| [Deva 副本管理](../../src/deva/rsm.cc) | 每组独立的 Raft 日志、快照和 RocksDB，校验路由和 Leader |
+| [Asura 副本管理](../../src/asura/rsm.cc) | 每组独立的 Raft 日志、快照和 RocksDB，校验路由和 Leader |
 | [FileSystem](../../src/pain/file_system.cc) | 连接一个集群，向 RS 创建或查询 Pool |
 | [Pool](../../src/pain/pool.cc) | 根据规范化路径在本 Pool 的路由表中二分查找所属分片 |
-| [命名空间](../../src/deva/namespace.cc) | 用完整路径建立有序索引，文件元数据和名称映射在同一分片提交 |
+| [命名空间](../../src/asura/namespace.cc) | 用完整路径建立有序索引，文件元数据和名称映射在同一分片提交 |
 
 SDK 接受绝对路径，合并重复斜杠并去除尾部斜杠。拒绝空字节、`.` 和 `..` 分量。根路径 `/` 不能创建为文件。`/a` 与 `/a/b` 是两个独立的名称。分界键允许保留一个尾部斜杠来指定前缀边界。
 

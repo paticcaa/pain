@@ -16,8 +16,8 @@ pctl web start --open
 `pctl web start` 在后台启动控制台并打印地址。`--open` 会尝试通过 `xdg-open` 打开浏览器。无桌面环境时，直接在内网浏览器打开打印出的完整地址。`pctl web status` 可再次查看地址。`./z.py deploy -a start --open` 是兼容入口，只启动控制台。`-a status` 和 `-a stop` 同样只管理控制台。
 
 1. 打开 **集群管理**，点击 **创建集群**，输入名称，例如 `dev`。
-2. 点击 **保存配置**。默认拓扑为 1 个 Asura、3 个 Deva、1 个 Manusya。此时只有待部署配置，可以编辑、复制或删除。
-3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Asura，注册所有 Deva 和 Manusya，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
+2. 点击 **保存配置**。默认拓扑为 1 个 Yama（RS）、3 个 Asura（MS）、1 个 Oni（CS）。此时只有待部署配置，可以编辑、复制或删除。
+3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Yama，注册所有 Asura 和 Oni，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
 4. 当状态显示 **运行中**，核对 5 个进程和 4 个成员的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
 5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对各范围的副本和 Leader。把集群的 **接入地址** 和 Pool 名称交给 SDK。
 
@@ -25,7 +25,7 @@ pctl web start --open
 
 仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在创建集群的高级配置里将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。
 
-**数据保留**　Asura 当前只在内存中保存注册记录、初始化状态和 Pool 路由。停止或重启 Asura 会丢失这些信息。pctl 再次启动 Asura 时会按配置重新注册成员，等心跳到齐后初始化一个空集群。Deva 的分片日志和快照仍在磁盘上，但重新创建同名 Pool 无法访问旧数据。Manusya 停止或重启后也会丢失本进程的内存数据。
+**数据保留**　Yama 当前只在内存中保存注册记录、初始化状态和 Pool 路由。停止或重启 Yama 会丢失这些信息。pctl 再次启动 Yama 时会按配置重新注册成员，等心跳到齐后初始化一个空集群。Asura 的分片日志和快照仍在磁盘上，但重新创建同名 Pool 无法访问旧数据。Oni 停止或重启后也会丢失本进程的内存数据。
 
 ## 从命令行操作
 
@@ -39,27 +39,27 @@ pctl pool list --cluster dev
 pctl pool show streams --cluster dev
 pctl cluster list
 pctl instance list --cluster dev
-pctl instance logs deva-2 --cluster dev --tail 80
-pctl instance logs deva-2 --cluster dev --source stdout
-pctl instance stop deva-2 --cluster dev
-pctl instance start deva-2 --cluster dev
-pctl instance restart deva-2 --cluster dev
+pctl instance logs asura-2 --cluster dev --tail 80
+pctl instance logs asura-2 --cluster dev --source stdout
+pctl instance stop asura-2 --cluster dev
+pctl instance start asura-2 --cluster dev
+pctl instance restart asura-2 --cluster dev
 ```
 
 | 操作 | 规则 |
 | --- | --- |
 | 创建、编辑 | 名称为 1 至 48 个 ASCII 字母、数字、下划线或短横线，以字母或数字开头。只能编辑尚未安装核心程序的配置。 |
-| 高级配置 | `--host` 指定本机私有或回环 IPv4。`--devas` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Deva。`--manusyas` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
-| 端口 | 自动分配从 Asura 8201、Deva 8001、Manusya 8101 开始。可重复传入 `--port deva-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
+| 高级配置 | `--host` 指定本机私有或回环 IPv4。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
+| 端口 | 自动分配从 Yama 8201、Asura 8001、Oni 8101 开始。可重复传入 `--port asura-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
 | 复制 | `pctl cluster copy dev test` 生成待部署配置，保留地址、实例数量和追踪选项，重新分配端口。新集群不会继承源集群的数据、日志或核心副本。 |
-| 部署和恢复 | `cluster deploy` 可重复执行。只要原 Asura 仍在运行，重启 MS 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Asura 重启后需要重新建池。程序不会自动重启异常退出的进程。 |
+| 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 MS 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 重启后需要重新建池。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
 例如，部署第二个集群之前可修改它的规格。
 
 ```bash
 pctl cluster copy dev test
-pctl cluster edit test --devas 3 --manusyas 2 --port deva-1=8501
+pctl cluster edit test --asuras 3 --onis 2 --port asura-1=8501
 pctl cluster deploy test
 ```
 
@@ -76,11 +76,11 @@ pctl pool create scratch --cluster dev --replicas 1
 
 `--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。详见[集群与 Pool 设计](cluster-and-pools.md)。
 
-Asura 在内存中保存放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
+Yama 在内存中保存放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
 
 ### 停止与删除
 
-停止 Deva 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Asura 或 Manusya 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
+停止 Asura 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Yama 或 Oni 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
 
 停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**仅在确定要清除目标集群的全部数据和日志时执行删除。**
 
@@ -94,7 +94,7 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-内网客户端需要能够到达 Asura 的接入地址及其返回的各个 Deva 地址。用 `pain::FileSystem::create(uri, &fs)` 连接集群。每个集群只需一个 `FileSystem`，可以同时使用多个 Pool。
+内网客户端需要能够到达 Yama 的接入地址及其返回的各个 Asura 地址。用 `pain::FileSystem::create(uri, &fs)` 连接集群。每个集群只需一个 `FileSystem`，可以同时使用多个 Pool。
 
 - 如果还没建池，调用 `fs->create_pool("streams", &pool)`，等待分片就绪后即可使用返回的 Pool。需要指定副本数或分界键时，调用 `fs->create_pool("streams", options, &pool)`，设置 `pain::PoolOptions` 的 `replica_count` 和 `split_keys`。未指定时由 RS 使用默认值。
 - 如果已通过 pctl 建池，调用 `fs->open_pool("streams", &pool)` 查询已有 Pool。随后用 `pool->open(path, flags, &file)` 按路径访问 Stream。
@@ -111,15 +111,15 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_
 
 ### 服务发现和成员注册
 
-手动启动服务时，监听地址、日志级别和空闲超时参数使用各自的模块前缀。例如 Deva 使用 `--deva_listen_address`、`--deva_log_level` 和 `--deva_idle_timeout_s`。MS 和 CS 共用的心跳参数以 `--common_cluster_` 开头。pctl 会自动生成启动参数，可以在 `pctl --json cluster show dev` 的 `data.instances[].args` 中查看。
+手动启动服务时，监听地址、日志级别和空闲超时参数使用各自的模块前缀。例如 Asura 使用 `--asura_listen_address`、`--asura_log_level` 和 `--asura_idle_timeout_s`。MS 和 CS 共用的心跳参数以 `--common_cluster_` 开头。pctl 会自动生成启动参数，可以在 `pctl --json cluster show dev` 的 `data.instances[].args` 中查看。
 
-Asura 是 RS，Deva 是 MS，Manusya 是 CS。pctl 将 Asura 地址写入集群目录的 `asura.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/asura.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--common_cluster_rs_address=consul://pain-dev-asura`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+Yama 是 RS，Asura 是 MS，Oni 是 CS。pctl 将 Yama 地址写入集群目录的 `yama.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--common_cluster_rs_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
 手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和本地 MS 参与相同的分片放置和多数派计算。pctl 只管理本地配置中的进程。集群停机时需要单独停止外部进程。
 
 注册只需角色和监听地址。同一地址只能注册一种角色。MS 和 CS 通过服务发现找到 RS 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
-MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--common_cluster_heartbeat_interval_ms` 和 RS 参数 `--asura_heartbeat_timeout_ms` 可调整周期与超时。每次重启 RS 都会更换 `cluster_id`。pctl 只重新注册本地配置中的实例，外部节点需要手动重新注册。
+MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--common_cluster_heartbeat_interval_ms` 和 RS 参数 `--yama_heartbeat_timeout_ms` 可调整周期与超时。每次重启 RS 都会更换 `cluster_id`。pctl 只重新注册本地配置中的实例，外部节点需要手动重新注册。
 
 ### 手动管理独立实例
 
@@ -129,7 +129,7 @@ MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默
 
 ```bash
 mkdir -p rs
-(cd rs && exec asura --asura_listen_address=127.0.0.1:8201 --base_tracer_otlp_http_exporter_enable=false)
+(cd rs && exec yama --yama_listen_address=127.0.0.1:8201 --base_tracer_otlp_http_exporter_enable=false)
 ```
 
 等 RS 开始监听后，在第二个终端注册一个 MS 和一个 CS，再启动这两个节点。
@@ -137,14 +137,14 @@ mkdir -p rs
 ```bash
 rs=127.0.0.1:8201
 rootserver() {
-    sad --log-level error --no-trace-export asura "$@" --host "$rs"
+    sad --log-level error --no-trace-export yama "$@" --host "$rs"
 }
 mkdir -p ms cs
 rootserver register-node --role ms --endpoint 127.0.0.1:8001
 rootserver register-node --role cs --endpoint 127.0.0.1:8101
 
-(cd ms && exec deva --common_cluster_rs_address="$rs" --deva_listen_address=127.0.0.1:8001 --base_tracer_otlp_http_exporter_enable=false) &
-(cd cs && exec manusya --common_cluster_rs_address="$rs" --manusya_listen_address=127.0.0.1:8101 --base_tracer_otlp_http_exporter_enable=false) &
+(cd ms && exec asura --common_cluster_rs_address="$rs" --asura_listen_address=127.0.0.1:8001 --base_tracer_otlp_http_exporter_enable=false) &
+(cd cs && exec oni --common_cluster_rs_address="$rs" --oni_listen_address=127.0.0.1:8101 --base_tracer_otlp_http_exporter_enable=false) &
 rootserver get-cluster
 ```
 
@@ -156,7 +156,7 @@ rootserver create-pool --name streams --replicas 1
 rootserver get-pool --name streams
 ```
 
-`sad asura create-pool` 返回当前 RS 中的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error deva leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
+`sad yama create-pool` 返回当前 RS 中的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error asura leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
 
 ## 版本与目录
 
@@ -168,9 +168,9 @@ rootserver get-pool --name streams
 
 `./z.py build pain_web` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 2`。旧版固定 Raft 组的数据和成员记录没有自动迁移，请保留原有目录和匹配的管理程序，在新集群验证新版。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 3`。Yama 是 RS，Asura 是 MS，Oni 是 CS。服务名、启动参数和 RPC 服务名已变更，管理包和核心包需配套安装。已有集群请保留原目录和对应版本的管理程序，使用独立的 `PCTL_HOME` 部署新集群。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
-`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`asura`、`deva`、`manusya` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，每个集群都需要独立的程序副本和数据空间。
+`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，每个集群都需要独立的程序副本和数据空间。
 
 ```text
 $PCTL_HOME/
@@ -179,13 +179,13 @@ $PCTL_HOME/
   clusters/dev/
     cluster.toml         版本化拓扑
     deployment.json      最近一次操作、步骤和错误
-    asura.servers        本集群的 RS 发现地址
+    yama.servers         本集群的 RS 发现地址
     bin/                 固定的核心发行版
-    asura-1/             PID 记录和日志
-    deva-1/              data/<group>/ 下的分片日志、快照与元数据
-    deva-2/
-    deva-3/
-    manusya-1/           PID 记录和日志
+    yama-1/              PID 记录和日志
+    asura-1/             data/<group>/ 下的分片日志、快照与元数据
+    asura-2/
+    asura-3/
+    oni-1/               PID 记录和日志
 ```
 
 控制台只通过白名单内的 `pctl --json` 命令操作集群。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。

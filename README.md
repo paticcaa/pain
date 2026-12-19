@@ -81,7 +81,7 @@ export PAIN_BAZEL_CACHE_DIR=/mnt/bazel_cache
 ./z.py b sad
 
 # Execute specific test suite
-./z.py test test_manusya    # or ./z.py t test_manusya
+./z.py test test_oni    # or ./z.py t test_oni
 
 # Run complete test suite
 ./z.py t
@@ -119,13 +119,18 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
+Install matching pctl and core packages (management API 3). This release changes
+service names, command-line flags and RPC service names. Keep existing clusters
+with their original binaries and use a separate `PCTL_HOME` for new deployments.
+
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console starts empty. Choose **创建集群**, enter a name, save
 the configuration and select **部署并启动**. The default cluster runs one
-Asura, three Devas and one Manusya as local processes. No SSH setup is needed.
-Asura is the RootServer (RS). Before starting the Deva metadata servers (MS)
-and Manusya chunk servers (CS), pctl registers their roles and listen addresses
-with Asura. Both types of server send heartbeats directly to Asura.
+Yama root server (RS), three Asura metadata servers (MS) and one Oni chunk
+server (CS) as local processes. No SSH setup is needed.
+
+Before starting Asura and Oni, pctl registers their roles and listen addresses
+with Yama. Both types of server send heartbeats directly to Yama.
 Deployment finishes after their first heartbeats and cluster initialization.
 The cluster starts with zero pools. Choose **创建 Pool** to create a path
 namespace. The default is 12 independent Raft groups with three replicas each.
@@ -136,9 +141,9 @@ The console shows each member's heartbeat, replica count and leader count.
 on port 8080, falling back to loopback. There is no login. Anyone who can
 reach it can read logs, control processes and delete clusters. Use a trusted
 network or specify `--listen 127.0.0.1:8080`. Set the cluster host separately
-in its advanced settings. Stopping a Manusya loses its in-memory data.
+in its advanced settings. Stopping an Oni instance loses its in-memory data.
 
-**Asura keeps cluster state in memory.** When Asura restarts, pctl registers
+**Yama keeps cluster state in memory.** When Yama restarts, pctl registers
 the configured members again. The cluster starts without pools. Creating a
 pool with the same name creates new Raft groups and cannot recover old data.
 
@@ -157,8 +162,8 @@ pctl pool list --cluster dev
 pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
-pctl instance logs deva-2 --cluster dev --tail 80
-pctl instance restart deva-2 --cluster dev
+pctl instance logs asura-2 --cluster dev --tail 80
+pctl instance restart asura-2 --cluster dev
 pctl web status
 ```
 
@@ -198,8 +203,8 @@ Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 The demo uses the `streams` pool created in the [CLI walkthrough](#cli-and-automation).
 The first command after the build creates a stream and calls `Append`. The
 second opens the same path read-only. Parent paths need no separate creation.
-The SDK accepts an Asura endpoint or a discovery URI
-such as `file:///path/to/asura.servers` or `consul://pain-dev-asura`.
+The SDK accepts a Yama endpoint or a discovery URI
+such as `file:///path/to/yama.servers` or `consul://pain-dev-yama`.
 
 ```bash
 ./z.py build pain_demo
@@ -215,7 +220,7 @@ development, so a successful call does not yet indicate durable storage.
 
 ### C++ Integration Example
 
-Use the Asura address shown as **接入地址** in the console or as `data.endpoint`
+Use the Yama address shown as **接入地址** in the console or as `data.endpoint`
 in `pctl --json cluster show dev`. Replace the example address below with it.
 
 ```c++
@@ -227,7 +232,7 @@ in `pctl --json cluster show dev`. Replace the example address below with it.
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "127.0.0.1:8201", "Asura address");
+DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "Yama address");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -239,7 +244,7 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), &fs);
+    auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;

@@ -89,8 +89,8 @@ public:
     Status open_pool(const char* name, Pool** pool);
 
 private:
-    explicit FileSystem(std::unique_ptr<brpc::Channel> asura);
-    std::unique_ptr<brpc::Channel> _asura;
+    explicit FileSystem(std::unique_ptr<brpc::Channel> yama);
+    std::unique_ptr<brpc::Channel> _yama;
 };
 
 } // namespace pain

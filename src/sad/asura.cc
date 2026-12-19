@@ -1,22 +1,37 @@
-#include <pain/base/tracer.h>
+#include <braft/route_table.h>
+#include <brpc/channel.h>
+#include <brpc/controller.h>
+#include <butil/guid.h>
+#include <butil/status.h>
+#include <json2pb/pb_to_json.h>
+#include <fstream>
+#include <fmt/format.h>
 #include <argparse/argparse.hpp>
-#include "common/cluster/rpc.h"
+
+#include <pain/base/tracer.h>
+#include <pain/base/types.h>
+#include <pain/base/uuid.h>
+#include "pain/proto/asura.pb.h"
 #include "sad/common.h"
 #include "sad/macro.h"
 
-#define REGISTER_ASURA_CMD(cmd, ...) REGISTER(cmd, asura_parser, DEFER(__VA_ARGS__))
+#define REGISTER_ASURA_CMD(cmd, ...) REGISTER(cmd, asura_parser(), DEFER(__VA_ARGS__))
 
 namespace pain::sad {
 argparse::ArgumentParser& program();
 }
 namespace pain::sad::asura {
 // NOLINTNEXTLINE
-argparse::ArgumentParser asura_parser("asura", "1.0", argparse::default_arguments::none);
+argparse::ArgumentParser& asura_parser() {
+    static argparse::ArgumentParser s_asura_parser("asura", "1.0", argparse::default_arguments::none);
+    return s_asura_parser;
+}
 
-EXECUTE(program().add_subparser(asura_parser));
-EXECUTE(asura_parser.add_description("send cmd to asura server")
+EXECUTE(program().add_subparser(asura_parser()));
+EXECUTE(asura_parser()
+            .add_description("query stream metadata on Asura (MS)")
             .add_argument("--host")
-            .default_value(std::string("127.0.0.1:8201")));
+            .default_value(std::string("127.0.0.1:8001")));
 
 // NOLINTNEXTLINE
 static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> subcommands = {};
@@ -43,81 +58,73 @@ Status execute(argparse::ArgumentParser& parser) {
     std::exit(1);
 }
 
-using namespace proto::asura;
-
-template <typename Request, typename Response>
-Status
-execute_rpc(argparse::ArgumentParser& args, common::AsuraMethod<Request, Response> method, const Request& request) {
-    brpc::Channel channel;
-    constexpr int timeout_ms = 10000;
-    auto status = common::connect_asura(&channel, args.get<std::string>("--host"), timeout_ms);
+REGISTER_ASURA_CMD(leader, [](argparse::ArgumentParser& parser) {
+    parser.add_description("discover the leader of an Asura Raft group");
+    parser.add_argument("--group").required();
+    parser.add_argument("--peers").required().help("comma-separated list of Asura IP:port addresses");
+});
+COMMAND(leader) {
+    SPAN(span);
+    constexpr int timeout_ms = 500;
+    const auto group = args.get<std::string>("--group");
+    if (braft::rtb::update_configuration(group, args.get<std::string>("--peers")) != 0) {
+        return Status(EINVAL, "Invalid Asura peer list");
+    }
+    auto status = braft::rtb::refresh_leader(group, timeout_ms);
     if (!status.ok()) {
         return status;
     }
-    brpc::Controller controller;
-    pain::inject_tracer(&controller);
-    Response response;
-    status = common::call_asura(channel, controller, method, request, &response);
-    if (status.ok()) {
-        print(controller, &response);
+    braft::PeerId leader;
+    if (braft::rtb::select_leader(group, &leader) != 0 || leader.is_empty()) {
+        return Status(EAGAIN, "No Asura leader");
     }
-    return status;
+    Json out = {{"header", {{"status", 0}}}, {"leader", butil::endpoint2str(leader.addr).c_str()}};
+    fmt::print("{}\n", out.dump(2));
+    return Status::OK();
 }
 
-REGISTER_ASURA_CMD(get_cluster, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Show cluster membership, heartbeat status and pool placement");
+REGISTER_ASURA_CMD(open, [](argparse::ArgumentParser& parser) {
+    parser.add_argument("--partition-id").required().scan<'u', uint32_t>();
+    parser.add_argument("--path").required();
+    parser.add_argument("-c", "--create").default_value(false).implicit_value(true);
 });
-COMMAND(get_cluster) {
-    return execute_rpc(args, &AsuraService::GetCluster, GetClusterRequest{});
-}
-
-REGISTER_ASURA_CMD(register_node, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Register an MS or CS before starting it");
-    parser.add_argument("--role").required().choices("ms", "cs");
-    parser.add_argument("--endpoint").required();
-});
-COMMAND(register_node) {
-    RegisterNodeRequest request;
-    request.mutable_node()->set_role(args.get<std::string>("--role") == "ms" ? MS : CS);
-    request.mutable_node()->set_endpoint(args.get<std::string>("--endpoint"));
-    return execute_rpc(args, &AsuraService::RegisterNode, request);
-}
-
-REGISTER_ASURA_CMD(initialize_cluster, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Initialize a cluster after the registered MS and CS have joined");
-});
-COMMAND(initialize_cluster) {
-    return execute_rpc(args, &AsuraService::InitializeCluster, InitializeClusterRequest{});
-}
-
-REGISTER_ASURA_CMD(create_pool, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Record a pool placement plan");
-    parser.add_argument("--name").required();
-    parser.add_argument("--replicas").scan<'u', uint32_t>();
-    parser.add_argument("--split-key").append().help("Repeat for each increasing path boundary");
-});
-COMMAND(create_pool) {
-    CreatePoolRequest request;
-    request.set_name(args.get<std::string>("--name"));
-    if (args.is_used("--replicas")) {
-        request.set_replica_count(args.get<uint32_t>("--replicas"));
+COMMAND(open) {
+    SPAN(span);
+    auto host = args.get<std::string>("--host");
+    auto path = args.get<std::string>("--path");
+    auto create = args.get<bool>("--create");
+    brpc::Channel channel;
+    brpc::ChannelOptions options;
+    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
+    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
+    options.max_retry = 0;
+    if (channel.Init(host.c_str(), &options) != 0) {
+        return Status(EAGAIN, "Fail to initialize channel");
     }
-    if (args.is_used("--split-key")) {
-        for (const auto& key : args.get<std::vector<std::string>>("--split-key")) {
-            request.add_split_keys(key);
-        }
-    }
-    return execute_rpc(args, &AsuraService::CreatePool, request);
-}
 
-REGISTER_ASURA_CMD(get_pool, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Query pool readiness, ranges, peers and leaders");
-    parser.add_argument("--name").required();
-});
-COMMAND(get_pool) {
-    GetPoolRequest request;
-    request.set_name(args.get<std::string>("--name"));
-    return execute_rpc(args, &AsuraService::GetPool, request);
+    brpc::Controller cntl;
+    pain::proto::asura::OpenFileRequest request;
+    pain::proto::asura::OpenFileResponse response;
+    pain::proto::asura::AsuraService::Stub stub(&channel);
+    pain::inject_tracer(&cntl);
+
+    using pain::proto::asura::OpenFlag;
+    request.set_path(path);
+    request.set_partition_id(args.get<uint32_t>("--partition-id"));
+    if (create) {
+        request.set_flags(OpenFlag::OPEN_CREATE | OpenFlag::OPEN_APPEND);
+    }
+
+    stub.OpenFile(&cntl, &request, &response, nullptr);
+    if (cntl.Failed()) {
+        return Status(cntl.ErrorCode(), cntl.ErrorText());
+    }
+
+    if (response.header().status() != 0) {
+        return Status(response.header().status(), response.header().message());
+    }
+    print(cntl, &response);
+    return Status::OK();
 }
 
 } // namespace pain::sad::asura

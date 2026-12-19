@@ -116,11 +116,13 @@ struct Options {
     /// Export OTLP traces to the local Jaeger collector.
     #[arg(long)]
     tracing: Option<bool>,
+    /// Number of Asura metadata servers (MS), from 1 to 31.
     #[arg(long)]
-    devas: Option<usize>,
+    asuras: Option<usize>,
+    /// Number of Oni chunk servers (CS), from 1 to 64.
     #[arg(long)]
-    manusyas: Option<usize>,
-    /// Repeatable assignment, e.g. --port deva-1=8501. Use 0 to auto-allocate.
+    onis: Option<usize>,
+    /// Repeatable assignment, e.g. --port asura-1=8501. Use 0 to auto-allocate.
     #[arg(long = "port", value_name = "INSTANCE=PORT")]
     ports: Vec<String>,
 }
@@ -130,8 +132,8 @@ impl Options {
         let mut settings = Settings {
             host: self.host,
             tracing: self.tracing,
-            devas: self.devas,
-            manusyas: self.manusyas,
+            asuras: self.asuras,
+            onis: self.onis,
             ..Settings::default()
         };
         for spec in self.ports {
@@ -237,13 +239,13 @@ fn pool(store: &Store, command: PoolCommand) -> Result<Value> {
     match command {
         PoolCommand::List { cluster } => {
             let entry = store.get(&cluster)?;
-            lifecycle::require_asura(&entry)?;
+            lifecycle::require_yama(&entry)?;
             Ok(json!({"pools": core::topology(&entry)?.pools}))
         }
         PoolCommand::Show { name, cluster } => {
             crate::model::validate_name(&name)?;
             let entry = store.get(&cluster)?;
-            lifecycle::require_asura(&entry)?;
+            lifecycle::require_yama(&entry)?;
             Ok(json!(core::get_pool(&entry, &name)?))
         }
         PoolCommand::Create {
@@ -254,7 +256,7 @@ fn pool(store: &Store, command: PoolCommand) -> Result<Value> {
         } => {
             crate::model::validate_name(&name)?;
             let (entry, _guard) = store.exclusive(&cluster)?;
-            lifecycle::require_asura(&entry)?;
+            lifecycle::require_yama(&entry)?;
             Ok(json!(core::create_pool(
                 &entry,
                 &name,
@@ -337,7 +339,10 @@ fn human(data: &Value) {
                 );
             }
         }
-        println!("{:<24} {:<14} {:<12} ASURA", "CLUSTER", "STATE", "RUNNING");
+        println!(
+            "{:<24} {:<14} {:<12} YAMA (RS)",
+            "CLUSTER", "STATE", "RUNNING"
+        );
         for row in rows {
             println!(
                 "{:<24} {:<14} {:<12} {}",

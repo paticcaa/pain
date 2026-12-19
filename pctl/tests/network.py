@@ -18,8 +18,8 @@ def readonly_files():
     # Run the installed distribution on the CI distro. Mount only the six
     # release files and compiler runtime libraries needed by the debug build.
     files = {f"/opt/pain/{name}": Path("output/bin", name).resolve(strict=True)
-             for name in ("asura", "deva", "manusya", "sad", "pain-core.json", "pctl")}
-    for name in ("asura", "deva", "manusya", "sad", "pctl"):
+             for name in ("yama", "asura", "oni", "sad", "pain-core.json", "pctl")}
+    for name in ("yama", "asura", "oni", "sad", "pctl"):
         libs = subprocess.check_output(["ldd", files[f"/opt/pain/{name}"]], text=True)
         for line in libs.splitlines():
             parts = line.split()

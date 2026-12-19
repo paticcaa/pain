@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
 
     pain::LoggerOptions logger_options = {
         .file_name = "test_common.log",
-        .name = "deva",
+        .name = "asura",
         .level_log = spdlog::level::from_str(FLAGS_common_test_log_level),
         .async_threads = 1,
     };

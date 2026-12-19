@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace pain {
-namespace proto::asura {
+namespace proto::yama {
 class Pool;
 }
 
@@ -23,10 +23,10 @@ public:
 
 private:
     friend class FileSystem;
-    explicit Pool(proto::asura::Pool&& routes);
-    static Status from_routes(proto::asura::Pool&& routes, Pool** pool);
+    explicit Pool(proto::yama::Pool&& routes);
+    static Status from_routes(proto::yama::Pool&& routes, Pool** pool);
 
-    std::unique_ptr<const proto::asura::Pool> _routes;
+    std::unique_ptr<const proto::yama::Pool> _routes;
 };
 
 } // namespace pain
