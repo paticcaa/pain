@@ -1,0 +1,369 @@
+use crate::error::{Error, Result};
+use crate::lifecycle::{self, Action};
+use crate::model::{API_VERSION, Settings, default_ip};
+use crate::store::Store;
+use crate::{core, web};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+use std::env;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(version, about = "Local Pain cluster manager")]
+struct Cli {
+    /// Return a single versioned JSON envelope, including on failure.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Configuration and data root (default: PCTL_HOME or ~/deployment/pain).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
+    /// Pain distribution bin directory (default: PCTL_CORE_DIR or next to pctl).
+    #[arg(long, global = true)]
+    core_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Report management, UI and core versions independently.
+    Version,
+    /// Manage named clusters. Creation only saves a draft.
+    #[command(subcommand)]
+    Cluster(ClusterCommand),
+    /// Inspect or control a single process.
+    #[command(subcommand)]
+    Instance(InstanceCommand),
+    /// Manage the independent HTTP console.
+    #[command(subcommand)]
+    Web(web::WebCommand),
+}
+
+#[derive(Subcommand)]
+enum ClusterCommand {
+    List,
+    Show {
+        name: String,
+    },
+    Create {
+        name: String,
+        #[command(flatten)]
+        options: Options,
+    },
+    Edit {
+        name: String,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Copy settings only, allocating fresh ports and storage.
+    Copy {
+        source: String,
+        name: String,
+    },
+    Deploy {
+        name: String,
+    },
+    Start {
+        name: String,
+    },
+    Stop {
+        name: String,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    Delete {
+        name: String,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+}
+
+#[derive(Args)]
+struct Options {
+    /// Local IPv4 address advertised to clients.
+    #[arg(long)]
+    host: Option<Ipv4Addr>,
+    /// Export OTLP traces to the local Jaeger collector.
+    #[arg(long)]
+    tracing: Option<bool>,
+    #[arg(long)]
+    devas: Option<usize>,
+    #[arg(long)]
+    manusyas: Option<usize>,
+    /// Repeatable assignment, e.g. --port deva-1=8501. Use 0 to auto-allocate.
+    #[arg(long = "port", value_name = "INSTANCE=PORT")]
+    ports: Vec<String>,
+}
+
+impl Options {
+    fn settings(self) -> Result<Settings> {
+        let mut settings = Settings {
+            host: self.host,
+            tracing: self.tracing,
+            devas: self.devas,
+            manusyas: self.manusyas,
+            ..Settings::default()
+        };
+        for spec in self.ports {
+            let (id, port) = spec
+                .split_once('=')
+                .ok_or_else(|| Error::Invalid("Use --port INSTANCE=PORT".into()))?;
+            let port = port
+                .parse()
+                .map_err(|_| Error::Invalid(format!("Invalid port: {port}")))?;
+            if settings.ports.insert(id.to_string(), port).is_some() {
+                return Err(Error::Invalid(format!("Duplicate assignment for {id}")));
+            }
+        }
+        Ok(settings)
+    }
+}
+
+#[derive(Args)]
+struct Target {
+    id: String,
+    #[arg(long)]
+    cluster: String,
+}
+
+#[derive(Subcommand)]
+enum InstanceCommand {
+    List {
+        #[arg(long)]
+        cluster: String,
+    },
+    Start(Target),
+    Stop {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    Restart {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    Logs {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_enum, default_value = "service")]
+        source: LogSource,
+        #[arg(long, default_value_t = 200)]
+        tail: usize,
+    },
+}
+
+#[derive(Clone, ValueEnum)]
+enum LogSource {
+    Service,
+    Stdout,
+}
+
+fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
+    use ClusterCommand::*;
+    match command {
+        List => {
+            let mut rows = Vec::new();
+            let mut unavailable = Vec::new();
+            for name in store.names()? {
+                match store
+                    .get(&name)
+                    .and_then(|entry| lifecycle::view(&entry, false))
+                {
+                    Ok(view) => rows.push(view),
+                    Err(err) => unavailable.push(json!({"name": name, "error": err.detail()})),
+                }
+            }
+            Ok(json!({"clusters": rows, "unavailable": unavailable}))
+        }
+        Show { name } => lifecycle::view(&store.get(&name)?, true),
+        Create { name, options } => {
+            store.configure(&name, options.settings()?, None)?;
+            lifecycle::view(&store.get(&name)?, true)
+        }
+        Edit { name, options } => {
+            store.configure(&name, options.settings()?, Some(&name))?;
+            lifecycle::view(&store.get(&name)?, true)
+        }
+        Copy { source, name } => {
+            if name == source {
+                return Err(Error::Conflict("Choose a different cluster name".into()));
+            }
+            store.configure(&name, Settings::default(), Some(&source))?;
+            lifecycle::view(&store.get(&name)?, true)
+        }
+        Deploy { name } => lifecycle::run(store, &name, Action::Deploy, None, None),
+        Start { name } => lifecycle::run(store, &name, Action::Start, None, None),
+        Stop { name, confirm } => {
+            lifecycle::run(store, &name, Action::Stop, None, confirm.as_deref())
+        }
+        Delete { name, confirm } => lifecycle::delete(store, &name, confirm.as_deref()),
+    }
+}
+
+fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
+    use InstanceCommand::*;
+    let run = |target: Target, action, confirm: Option<String>| {
+        lifecycle::run(
+            store,
+            &target.cluster,
+            action,
+            Some(&target.id),
+            confirm.as_deref(),
+        )
+    };
+    match command {
+        List { cluster } => lifecycle::view(&store.get(&cluster)?, true),
+        Start(t) => run(t, Action::Start, None),
+        Stop { target, confirm } => run(target, Action::Stop, confirm),
+        Restart { target, confirm } => run(target, Action::Restart, confirm),
+        Logs {
+            target,
+            source,
+            tail,
+        } => lifecycle::logs(
+            &store.get(&target.cluster)?,
+            &target.id,
+            matches!(source, LogSource::Stdout),
+            tail,
+        ),
+    }
+}
+
+fn execute(cli: Cli) -> Result<Value> {
+    let home = cli
+        .home
+        .or_else(|| env::var_os("PCTL_HOME").map(PathBuf::from))
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("deployment/pain")))
+        .ok_or_else(|| Error::Invalid("Set PCTL_HOME or --home".into()))?;
+    let core_dir = cli
+        .core_dir
+        .or_else(|| env::var_os("PCTL_CORE_DIR").map(PathBuf::from))
+        .unwrap_or(env::current_exe()?.with_file_name("."));
+    let store = Store::open(home, core_dir)?;
+    match cli.command {
+        Command::Version => {
+            let release = core::release(&store.core);
+            Ok(json!({
+                "pctl": env!("CARGO_PKG_VERSION"), "web": pain_web::VERSION,
+                "core": release.as_ref().ok().and_then(Option::as_ref),
+                "core_error": release.as_ref().err().map(Error::detail),
+                "default_host": default_ip(), "home": store.home,
+            }))
+        }
+        Command::Cluster(cmd) => cluster(&store, cmd),
+        Command::Instance(cmd) => instance(&store, cmd),
+        Command::Web(cmd) => web::run(&store, cmd),
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or("-")
+}
+
+fn human(data: &Value) {
+    if let Some(rows) = data["clusters"].as_array() {
+        if let Some(issues) = data["unavailable"].as_array() {
+            for item in issues {
+                eprintln!(
+                    "{}: {}",
+                    field(item, "name"),
+                    field(&item["error"], "message")
+                );
+            }
+        }
+        println!("{:<24} {:<14} {:<12} ASURA", "CLUSTER", "STATE", "RUNNING");
+        for row in rows {
+            println!(
+                "{:<24} {:<14} {:<12} {}",
+                field(row, "name"),
+                field(row, "state"),
+                format!("{}/{}", row["running"], row["total"]),
+                field(row, "endpoint")
+            );
+        }
+    } else if let Some(text) = data["text"].as_str() {
+        println!("{text}");
+    } else if let Some(rows) = data["instances"].as_array() {
+        println!(
+            "{}   {}   {}",
+            field(data, "name"),
+            field(data, "state"),
+            field(data, "endpoint")
+        );
+        println!(
+            "{:<18} {:<23} {:<9} {:<12} UPTIME",
+            "INSTANCE", "ADDRESS", "PID", "HEALTH"
+        );
+        for row in rows {
+            let pid = row["pid"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into());
+            let uptime = row["uptime_seconds"]
+                .as_u64()
+                .map(|n| format!("{n}s"))
+                .unwrap_or_else(|| "-".into());
+            let leader = if row["endpoint"] == data["leader"] {
+                "  Leader"
+            } else {
+                ""
+            };
+            println!(
+                "{:<18} {:<23} {:<9} {:<12} {}{}",
+                field(row, "id"),
+                field(row, "endpoint"),
+                pid,
+                field(row, "health"),
+                uptime,
+                leader
+            );
+        }
+        if let Some(err) = data["error"].as_str() {
+            eprintln!("{err}");
+        }
+    } else if let Some(url) = data["url"].as_str() {
+        println!(
+            "Pain Console  {url}\nNo login. Anyone with access can read logs and delete clusters."
+        );
+    } else {
+        println!("{}", serde_json::to_string_pretty(data).unwrap());
+    }
+}
+
+pub fn run() -> ExitCode {
+    let json_output = env::args_os().any(|s| s == "--json");
+    let result = match Cli::try_parse() {
+        Ok(cli) => execute(cli),
+        Err(e) if !json_output || e.exit_code() == 0 => e.exit(),
+        Err(e) => Err(Error::Invalid(e.to_string())),
+    };
+    match result {
+        Ok(data) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({"api_version": API_VERSION, "ok": true, "data": data})
+                );
+            } else {
+                human(&data);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if json_output {
+                println!(
+                    "{}",
+                    json!({"api_version": API_VERSION,"ok": false, "error": e.detail()})
+                );
+            } else {
+                eprintln!("pctl: {e}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

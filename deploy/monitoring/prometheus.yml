@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: pain
+    metrics_path: /brpc_metrics
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/pain/targets.json
+        refresh_interval: 15s

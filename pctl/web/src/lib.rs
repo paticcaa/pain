@@ -1,0 +1,126 @@
+//! Embedded console. Its only interface to the cluster is the pctl JSON CLI.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+mod api;
+
+use axum::{
+    Router,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use std::{net::SocketAddrV4, path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
+
+#[derive(Clone)]
+struct Console {
+    home: PathBuf,
+    core: PathBuf,
+    address: String,
+    monitoring: bool,
+    clients: Arc<Semaphore>,
+}
+
+async fn local_origin(State(app): State<Console>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let host = headers.get("host").and_then(|s| s.to_str().ok());
+    let origin = headers.get("origin").and_then(|s| s.to_str().ok());
+    let expected = format!("http://{}", app.address);
+    if host != Some(app.address.as_str())
+        || origin.is_some_and(|s| s != expected)
+        || (request.method() != Method::GET
+            && (origin.is_none()
+                || headers.get("x-pctl").and_then(|v| v.to_str().ok()) != Some("1")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("content-security-policy", HeaderValue::from_static(
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"));
+    response
+}
+
+fn router(app: Console) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../assets/index.html")) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async { javascript(include_str!("../assets/app.js")) }),
+        )
+        .route(
+            "/ui.js",
+            get(|| async { javascript(include_str!("../assets/ui.js")) }),
+        )
+        .route(
+            "/views.js",
+            get(|| async { javascript(include_str!("../assets/views.js")) }),
+        )
+        .route(
+            "/forms.js",
+            get(|| async { javascript(include_str!("../assets/forms.js")) }),
+        )
+        .route(
+            "/logs.js",
+            get(|| async { javascript(include_str!("../assets/logs.js")) }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("../assets/style.css"),
+                )
+            }),
+        )
+        .route("/health", get(|| async { "OK" }))
+        .route("/api/v1/version", get(api::version))
+        .route("/api/v1/clusters", get(api::list).post(api::create))
+        .route("/api/v1/clusters/:name", get(api::show))
+        .route("/api/v1/clusters/:name/:action", post(api::cluster_action))
+        .route("/api/v1/clusters/:name/instances/:id/logs", get(api::logs))
+        .route(
+            "/api/v1/clusters/:name/instances/:id/:action",
+            post(api::instance_action),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), local_origin))
+        .with_state(app)
+}
+
+fn javascript(source: &'static str) -> impl IntoResponse {
+    ([("content-type", "text/javascript; charset=utf-8")], source)
+}
+
+pub fn serve(
+    address: SocketAddrV4,
+    home: PathBuf,
+    core: PathBuf,
+    monitoring: bool,
+) -> std::io::Result<()> {
+    let app = Console {
+        home,
+        core,
+        address: address.to_string(),
+        monitoring,
+        clients: Arc::new(Semaphore::new(12)),
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            axum::serve(listener, router(app)).await
+        })
+}
