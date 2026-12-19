@@ -260,8 +260,11 @@ Status RocksdbStore::hset(std::string_view key, std::string_view field, std::str
 Status RocksdbStore::hget(std::string_view key, std::string_view field, std::string* value) {
     rocksdb::Status status = _db->Get(_read_options, make_key(key, field), value);
     if (!status.ok()) {
-        PLOG_ERROR(("desc", "hget failed") //
-                   ("key", key)("field", field)("error", status.ToString()));
+        // A miss is expected for existence checks such as first registration.
+        if (!status.IsNotFound()) {
+            PLOG_ERROR(("desc", "hget failed") //
+                       ("key", key)("field", field)("error", status.ToString()));
+        }
         return convert_to_pain_status(status);
     }
     return Status::OK();

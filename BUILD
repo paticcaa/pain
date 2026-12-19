@@ -51,8 +51,15 @@ pkg_files(
     prefix = "bin",
 )
 
+pkg_files(
+    name = "pain_core_manifest",
+    srcs = ["src/pain-core.json"],
+    attributes = pkg_attributes(mode = "0644"),
+    prefix = "bin",
+)
+
 pkg_install(
   name = "install",
-  srcs = [":pain_binaries"],
+  srcs = [":pain_binaries", ":pain_core_manifest"],
   destdir = "output",
 )

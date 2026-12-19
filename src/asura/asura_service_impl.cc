@@ -1,6 +1,7 @@
 #include "asura/asura_service_impl.h"
 #include <brpc/closure_guard.h>
 #include <brpc/controller.h>
+#include <pain/base/plog.h>
 #include <pain/base/uuid.h>
 #include <cerrno>
 #include <fmt/format.h>
@@ -35,6 +36,8 @@ void AsuraServiceImpl::RegisterDeva(::google::protobuf::RpcController* controlle
         if (!status.ok()) {
             result->set_code(status.error_code());
             result->set_message(status.error_cstr());
+        } else {
+            PLOG_INFO(("desc", "registered Deva")("ip", deva_server.ip())("port", deva_server.port()));
         }
     }
 }
