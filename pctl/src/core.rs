@@ -70,13 +70,13 @@ pub fn install(entry: &Entry, source: &Path) -> Result<()> {
 }
 
 pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
+    let module = instance.role.binary();
     let mut args = vec![
         format!(
-            "--{}={}",
-            instance.role.listen_flag(),
+            "--{module}_listen_address={}",
             entry.config.endpoint(instance)
         ),
-        "--log_level=info".into(),
+        format!("--{module}_log_level=info"),
         format!(
             "--base_tracer_otlp_http_exporter_enable={}",
             entry.config.tracing
@@ -84,10 +84,10 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
     ];
     if instance.role != Role::Asura {
         args.push(format!(
-            "--rs_address=file://{}",
+            "--common_cluster_rs_address=file://{}",
             entry.dir.join(DISCOVERY).display()
         ));
-        args.push(format!("--identity_file={IDENTITY}"));
+        args.push(format!("--common_cluster_identity_file={IDENTITY}"));
     }
     args
 }

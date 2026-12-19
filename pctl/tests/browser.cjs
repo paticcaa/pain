@@ -85,7 +85,7 @@ async function verify(page) {
     await status('待部署');
     assert.equal(pctl('cluster','show','dev').active,0);
     await button('启动参数', row('deva-2')).click();
-    await modal.getByText(/--rs_address=file:/).waitFor();
+    await modal.getByText(/--common_cluster_rs_address=file:/).waitFor();
     await button('知道了', modal).click();
     await button('编辑配置').click();
     await modal.getByText('高级配置').click();

@@ -74,6 +74,10 @@ class InstalledManager(unittest.TestCase):
         self.assertTrue(result["initialized"])
         self.assertTrue(result["cluster_id"])
         self.assertIsNone(result["instances"][0]["membership"])
+        for node in result["instances"]:
+            module = node["role"]
+            self.assertIn(f"--{module}_listen_address={node['endpoint']}", node["args"])
+            self.assertIn(f"--{module}_log_level=info", node["args"])
         for node in result["instances"][1:]:
             member = node["membership"]
             self.assertTrue(member["online"])
@@ -95,8 +99,9 @@ class InstalledManager(unittest.TestCase):
     def sdk(self, cluster, pool, path, create=True, success=True):
         uri = (Path(cluster["directory"]) / "asura.servers").as_uri()
         result = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
-                                 "--filesystem", uri, "--pool", pool, "--path", path,
-                                 "--create" if create else "--nocreate",
+                                 "--pain_demo_filesystem", uri, "--pain_demo_pool", pool,
+                                 "--pain_demo_path", path,
+                                 f"--pain_demo_create={str(create).lower()}",
                                  "--base_tracer_otlp_http_exporter_enable=false"],
                                 cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0 if success else 1, (result.stdout, result.stderr))
@@ -156,7 +161,7 @@ class LocalClusters(InstalledManager):
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
         directory = self.root / f"external-{endpoint}"
         directory.mkdir()
-        binary, flag = {"ms": ("deva", "rsm_listen_address"), "cs": ("manusya", "manusya_listen_address")}[role]
+        binary = {"ms": "deva", "cs": "manusya"}[role]
         identity = directory / "identity.pb"
         registration = self.sad("asura", "register-node", "--host", cluster["endpoint"],
                                 "--cluster-id", cluster["cluster_id"], "--role", role, "--endpoint", endpoint,
@@ -165,8 +170,9 @@ class LocalClusters(InstalledManager):
         self.assertEqual(member["node"], registration["node"])
         self.assertFalse(member["online"])
         self.assertEqual(member["last_heartbeat_ms"], 0)
-        cmd = [self.bin / binary, f"--{flag}={endpoint}", f"--identity_file={identity}",
-               "--rs_address=consul://pain-dev-asura", f"--consul_agent_addr=http://127.0.0.1:{discovery.server_port}",
+        cmd = [self.bin / binary, f"--{binary}_listen_address={endpoint}",
+               f"--common_cluster_identity_file={identity}", "--common_cluster_rs_address=consul://pain-dev-asura",
+               f"--consul_agent_addr=http://127.0.0.1:{discovery.server_port}",
                "--base_tracer_otlp_http_exporter_enable=false"]
         log = directory / "stdout.log"
         with log.open("w") as output:
@@ -249,7 +255,8 @@ class LocalClusters(InstalledManager):
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
         identity = self.root / "unregistered.pb"
         cmd = [self.bin / "manusya", f"--manusya_listen_address={endpoint}",
-               f"--rs_address={dev['endpoint']}", f"--identity_file={identity}",
+               f"--common_cluster_rs_address={dev['endpoint']}",
+               f"--common_cluster_identity_file={identity}",
                "--base_tracer_otlp_http_exporter_enable=false"]
         # A missing credential fails locally. An identity belonging to another
         # cluster must also fail even when it matches the CS listen address.

@@ -7,8 +7,8 @@
 #include "common/rocksdb_store.h"
 #include "deva/deva.h"
 
-DEFINE_bool(rsm_disable_cli, false, "Disallow raft_cli access to this node");
-DEFINE_int32(rsm_snapshot_interval, 30, "Interval between snapshots in seconds");
+DEFINE_bool(deva_raft_disable_cli, false, "Disallow raft_cli access to this node");
+DEFINE_int32(deva_raft_snapshot_interval_s, 30, "Interval between snapshots in seconds");
 
 namespace pain::deva {
 
@@ -68,11 +68,11 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     const auto base = fmt::format("{}/{}", _data_path, group);
     options.election_timeout_ms = _election_timeout_ms;
     options.node_owns_fsm = false;
-    options.snapshot_interval_s = FLAGS_rsm_snapshot_interval;
+    options.snapshot_interval_s = FLAGS_deva_raft_snapshot_interval_s;
     options.log_uri = "local://" + base + "/log";
     options.raft_meta_uri = "local://" + base + "/raft_meta";
     options.snapshot_uri = "local://" + base + "/snapshot";
-    options.disable_cli = FLAGS_rsm_disable_cli;
+    options.disable_cli = FLAGS_deva_raft_disable_cli;
     common::RocksdbStorePtr store;
     auto status = common::RocksdbStore::open((base + "/db").c_str(), &store);
     if (!status.ok()) {

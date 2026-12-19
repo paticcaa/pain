@@ -6,10 +6,10 @@
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "127.0.0.1:8201", "RootServer endpoint or discovery URI");
-DEFINE_string(pool, "default", "Existing pool name");
-DEFINE_string(path, "/hello.txt", "Absolute stream path");
-DEFINE_bool(create, true, "Create a new stream, or use --nocreate to open an existing one");
+DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "RootServer endpoint or discovery URI");
+DEFINE_string(pain_demo_pool, "default", "Existing pool name");
+DEFINE_string(pain_demo_path, "/hello.txt", "Absolute stream path");
+DEFINE_bool(pain_demo_create, true, "Create a new stream, or use --pain_demo_create=false to open an existing one");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -21,19 +21,19 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), FLAGS_pool.c_str(), &fs);
+    auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), FLAGS_pain_demo_pool.c_str(), &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileSystem> fs_guard(fs);
     pain::FileStream* file = nullptr;
-    status = fs->open(FLAGS_path.c_str(), FLAGS_create ? O_CREAT | O_WRONLY : O_RDONLY, &file);
+    status = fs->open(FLAGS_pain_demo_path.c_str(), FLAGS_pain_demo_create ? O_CREAT | O_WRONLY : O_RDONLY, &file);
     if (!status.ok()) {
         std::cerr << "open file failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
-    std::cout << "opened " << FLAGS_pool << " " << FLAGS_path << std::endl;
+    std::cout << "opened " << FLAGS_pain_demo_pool << " " << FLAGS_pain_demo_path << std::endl;
     return 0;
 }

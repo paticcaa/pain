@@ -67,14 +67,6 @@ impl Role {
             Self::Manusya => "manusya",
         }
     }
-
-    pub fn listen_flag(self) -> &'static str {
-        match self {
-            Self::Asura => "asura_listen_address",
-            Self::Deva => "rsm_listen_address",
-            Self::Manusya => "manusya_listen_address",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

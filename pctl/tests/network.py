@@ -77,7 +77,7 @@ class PrivateNetwork(unittest.TestCase):
         self.assertTrue(pool["ready"])
         with tempfile.TemporaryDirectory() as tmp:
             client = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
-                                     "--filesystem", deployed["endpoint"],
+                                     "--pain_demo_filesystem", deployed["endpoint"],
                                      "--base_tracer_otlp_http_exporter_enable=false"],
                                     cwd=tmp, timeout=45, text=True, capture_output=True)
             self.assertEqual(client.returncode, 0, (client.stdout, client.stderr))

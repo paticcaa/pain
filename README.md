@@ -201,8 +201,8 @@ automatic range splitting are still under development.
 
 ```bash
 ./z.py build pain_demo
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal --nocreate
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
 ```
 
 ```c++
@@ -214,7 +214,7 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/w
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "127.0.0.1:8201", "Asura address");
+DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "Asura address");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -226,7 +226,7 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), "streams", &fs);
+    auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), "streams", &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;

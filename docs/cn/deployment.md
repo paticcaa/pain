@@ -98,21 +98,23 @@ SDK 使用 Asura 的接入地址和 Pool 名称查询分片路由。内网客户
 
 ```bash
 ./z.py build pain_demo
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal --nocreate
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
 ```
 
-在其他主机运行客户端时，将地址和 Pool 名称传给 `pain::FileSystem::create(uri, "streams", &fs)` 或示例的 `--filesystem` 和 `--pool`。省略 Pool 的旧调用方式选择名称为 `default` 的已有 Pool。SDK 不会自动建池。示例只验证元数据创建和打开，文件流读写仍在开发中。
+在其他主机运行客户端时，将地址和 Pool 名称传给 `pain::FileSystem::create(uri, "streams", &fs)` 或示例的 `--pain_demo_filesystem` 和 `--pain_demo_pool`。省略 Pool 的旧调用方式选择名称为 `default` 的已有 Pool。SDK 不会自动建池。示例只验证元数据创建和打开，文件流读写仍在开发中。
 
 ### 服务发现和成员身份
 
-Asura 是 RS，Deva 是 MS，Manusya 是 CS。pctl 将 Asura 地址写入集群目录的 `asura.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/asura.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--rs_address=consul://pain-dev-asura`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+手动启动服务时，监听地址、日志级别和空闲超时参数使用各自的模块前缀。例如 Deva 使用 `--deva_listen_address`、`--deva_log_level` 和 `--deva_idle_timeout_s`。MS 和 CS 共用的心跳参数以 `--common_cluster_` 开头。pctl 会自动生成启动参数，可以在 `pctl --json cluster show dev` 的 `data.instances[].args` 中查看。
+
+Asura 是 RS，Deva 是 MS，Manusya 是 CS。pctl 将 Asura 地址写入集群目录的 `asura.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/asura.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--common_cluster_rs_address=consul://pain-dev-asura`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
 手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和本地 MS 参与相同的分片放置和多数派计算。pctl 只管理本地配置中的进程。集群停机时需要单独停止外部进程。
 
-每个节点使用独立的 `identity.pb`，其中包含集群 ID、节点 ID、角色、监听地址和凭据。注册工具以仅属主可读写的权限保存文件，重复注册会核对并复用它。妥善保管此文件和 Asura 的数据目录。禁止在不同实例间共用身份。当前管理 RPC 没有管理员鉴权，请把服务端口限制在可信网络内。
+每个节点默认从工作目录读取独立的 `identity.pb`，也可用 `--common_cluster_identity_file` 指定注册时保存的文件。文件包含集群 ID、节点 ID、角色、监听地址和凭据。注册工具以仅属主可读写的权限保存文件，重复注册会核对并复用它。妥善保管此文件和 Asura 的数据目录。禁止在不同实例间共用身份。当前管理 RPC 没有管理员鉴权，请把服务端口限制在可信网络内。
 
-MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--heartbeat_interval_ms` 和 RS 参数 `--heartbeat_timeout_ms` 可调整周期与超时。重启 RS 后会从 RocksDB 读取集群身份、成员和 Pool 放置方案，等待新的心跳确认在线状态和分片 Leader。
+MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--common_cluster_heartbeat_interval_ms` 和 RS 参数 `--asura_heartbeat_timeout_ms` 可调整周期与超时。重启 RS 后会从 RocksDB 读取集群身份、成员和 Pool 放置方案，等待新的心跳确认在线状态和分片 Leader。
 
 ### 手动管理独立实例
 
@@ -137,8 +139,8 @@ mkdir -p ms cs
 rootserver register-node --cluster-id "$cluster_id" --role ms --endpoint 127.0.0.1:8001 --identity-file ms/identity.pb
 rootserver register-node --cluster-id "$cluster_id" --role cs --endpoint 127.0.0.1:8101 --identity-file cs/identity.pb
 
-(cd ms && exec deva --rs_address="$rs" --rsm_listen_address=127.0.0.1:8001 --base_tracer_otlp_http_exporter_enable=false) &
-(cd cs && exec manusya --rs_address="$rs" --manusya_listen_address=127.0.0.1:8101 --base_tracer_otlp_http_exporter_enable=false) &
+(cd ms && exec deva --common_cluster_rs_address="$rs" --deva_listen_address=127.0.0.1:8001 --base_tracer_otlp_http_exporter_enable=false) &
+(cd cs && exec manusya --common_cluster_rs_address="$rs" --manusya_listen_address=127.0.0.1:8101 --base_tracer_otlp_http_exporter_enable=false) &
 rootserver get-cluster
 ```
 

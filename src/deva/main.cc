@@ -5,24 +5,21 @@
 #include "deva/deva_service_impl.h"
 #include "deva/rsm.h"
 
-DEFINE_string(rsm_listen_address, "127.0.0.1:8001", "MS listen address");
-DEFINE_string(rsm_data_path, "./data", "Partition data directory");
-DEFINE_int32(rsm_election_timeout_ms, 5000, "Raft election timeout in milliseconds");
-DEFINE_int32(idle_timeout_s,
-             -1,
-             "Connection will be closed if there is no "
-             "read/write operations during the last `idle_timeout_s'");
-DEFINE_string(log_level, "debug", "Log level");
+DEFINE_string(deva_listen_address, "127.0.0.1:8001", "MS listen address");
+DEFINE_string(deva_data_path, "./data", "Partition data directory");
+DEFINE_int32(deva_raft_election_timeout_ms, 5000, "Raft election timeout in milliseconds");
+DEFINE_int32(deva_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
+DEFINE_string(deva_log_level, "debug", "Log level");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-    pain::cluster::ServerRuntime runtime("deva", FLAGS_log_level);
+    pain::cluster::ServerRuntime runtime("deva", FLAGS_deva_log_level);
 
     pain::deva::PartitionManager partitions(
-        FLAGS_rsm_listen_address, FLAGS_rsm_data_path, FLAGS_rsm_election_timeout_ms);
+        FLAGS_deva_listen_address, FLAGS_deva_data_path, FLAGS_deva_raft_election_timeout_ms);
     pain::cluster::Heartbeat heartbeat;
-    auto status = heartbeat.configure(pain::proto::asura::MS, FLAGS_rsm_listen_address, &partitions);
+    auto status = heartbeat.configure(pain::proto::asura::MS, FLAGS_deva_listen_address, &partitions);
     if (!status.ok()) {
         LOG(ERROR) << status;
         return 1;
@@ -35,12 +32,12 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    if (braft::add_service(&server, FLAGS_rsm_listen_address.c_str()) != 0) {
+    if (braft::add_service(&server, FLAGS_deva_listen_address.c_str()) != 0) {
         LOG(ERROR) << "Fail to add raft service";
         return -1;
     }
 
-    status = heartbeat.run(server, FLAGS_idle_timeout_s);
+    status = heartbeat.run(server, FLAGS_deva_idle_timeout_s);
     if (!status.ok()) {
         LOG(ERROR) << "Cannot join cluster: " << status;
         return 1;

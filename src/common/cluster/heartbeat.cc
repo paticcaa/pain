@@ -8,17 +8,17 @@
 #include "common/cluster/identity.h"
 #include "common/cluster/server.h"
 
-DEFINE_string(rs_address, "", "RootServer endpoint or brpc naming URI");
-DEFINE_string(identity_file, "identity.pb", "Provisioned node identity");
-DEFINE_int32(heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
+DEFINE_string(common_cluster_rs_address, "", "RootServer endpoint or brpc naming URI");
+DEFINE_string(common_cluster_identity_file, "identity.pb", "Provisioned node identity");
+DEFINE_int32(common_cluster_heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
 
 namespace pain::cluster {
 
 Status Heartbeat::configure(proto::asura::Role role, const std::string& endpoint, ReplicaHost* replicas) {
-    if (FLAGS_heartbeat_interval_ms <= 0) {
+    if (FLAGS_common_cluster_heartbeat_interval_ms <= 0) {
         return Status(EINVAL, "Heartbeat interval must be positive");
     }
-    auto status = load_identity(FLAGS_identity_file, &_identity);
+    auto status = load_identity(FLAGS_common_cluster_identity_file, &_identity);
     if (!status.ok()) {
         return status;
     }
@@ -26,7 +26,7 @@ Status Heartbeat::configure(proto::asura::Role role, const std::string& endpoint
         return Status(EACCES, "Node identity does not match role or listen address");
     }
     _replicas = replicas;
-    return connect(&_channel, FLAGS_rs_address, FLAGS_heartbeat_interval_ms);
+    return connect(&_channel, FLAGS_common_cluster_rs_address, FLAGS_common_cluster_heartbeat_interval_ms);
 }
 
 Status Heartbeat::send() {
@@ -67,7 +67,7 @@ Status Heartbeat::run(brpc::Server& server, int idle_timeout_s) {
         std::unique_lock lock(mutex);
         std::condition_variable_any cv;
         while (!stop.stop_requested()) {
-            cv.wait_for(lock, stop, std::chrono::milliseconds(FLAGS_heartbeat_interval_ms), [] {
+            cv.wait_for(lock, stop, std::chrono::milliseconds(FLAGS_common_cluster_heartbeat_interval_ms), [] {
                 return false;
             });
             if (!stop.stop_requested()) {
