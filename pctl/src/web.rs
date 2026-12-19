@@ -40,7 +40,7 @@ pub fn run(store: &Store, cmd: WebCommand) -> Result<Value> {
         let config: Settings =
             read_json(&path)?.ok_or_else(|| Error::Invalid("Run pctl web start".into()))?;
         check_ip(*config.listen.ip())?;
-        pain_web::serve(
+        rinne::serve(
             config.listen,
             store.home.clone(),
             store.core.clone(),

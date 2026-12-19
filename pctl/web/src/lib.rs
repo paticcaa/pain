@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
 };
 use std::{net::SocketAddrV4, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
@@ -48,40 +48,35 @@ async fn local_origin(State(app): State<Console>, request: Request, next: Next) 
     response
 }
 
+fn asset(content_type: &'static str, source: &'static str) -> MethodRouter<Console> {
+    get(move || async move { ([("content-type", content_type)], source) })
+}
+
 fn router(app: Console) -> Router {
+    let js = |source| asset("text/javascript; charset=utf-8", source);
     Router::new()
         .route(
             "/",
             get(|| async { Html(include_str!("../assets/index.html")) }),
         )
+        .route("/app.js", js(include_str!("../assets/app.js")))
+        .route("/i18n.js", js(include_str!("../assets/i18n.js")))
+        .route("/en.js", js(include_str!("../assets/en.js")))
+        .route("/zh-CN.js", js(include_str!("../assets/zh-CN.js")))
+        .route("/ui.js", js(include_str!("../assets/ui.js")))
+        .route("/views.js", js(include_str!("../assets/views.js")))
+        .route("/forms.js", js(include_str!("../assets/forms.js")))
+        .route("/logs.js", js(include_str!("../assets/logs.js")))
         .route(
-            "/app.js",
-            get(|| async { javascript(include_str!("../assets/app.js")) }),
-        )
-        .route(
-            "/ui.js",
-            get(|| async { javascript(include_str!("../assets/ui.js")) }),
-        )
-        .route(
-            "/views.js",
-            get(|| async { javascript(include_str!("../assets/views.js")) }),
-        )
-        .route(
-            "/forms.js",
-            get(|| async { javascript(include_str!("../assets/forms.js")) }),
-        )
-        .route(
-            "/logs.js",
-            get(|| async { javascript(include_str!("../assets/logs.js")) }),
+            "/logo.svg",
+            asset("image/svg+xml", include_str!("../assets/logo.svg")),
         )
         .route(
             "/style.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css; charset=utf-8")],
-                    include_str!("../assets/style.css"),
-                )
-            }),
+            asset(
+                "text/css; charset=utf-8",
+                include_str!("../assets/style.css"),
+            ),
         )
         .route("/health", get(|| async { "OK" }))
         .route("/api/v1/version", get(api::version))
@@ -101,10 +96,6 @@ fn router(app: Console) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), local_origin))
         .with_state(app)
-}
-
-fn javascript(source: &'static str) -> impl IntoResponse {
-    ([("content-type", "text/javascript; charset=utf-8")], source)
 }
 
 pub fn serve(

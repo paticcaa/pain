@@ -1,5 +1,7 @@
+import { t } from './i18n.js';
 import { $, badge, button, copyText, esc, request, toast } from './ui.js';
 
+const tail = 200;
 const drawer = $('#drawer');
 let session;
 
@@ -33,22 +35,22 @@ export function showLogs(cluster, row) {
   document.body.classList.add('drawer-open');
   drawer.innerHTML = `
     <div class="shade" data-action="dismiss"></div>
-    <section class="log-panel" role="dialog" aria-label="实例详情" aria-modal="true">
+    <section class="log-panel" role="dialog" aria-label="${t.instanceDetails}" aria-modal="true">
       <div class="dialog-head"><h2>${esc(row.id)} ${badge(row.health)}</h2>
-        ${button('dismiss','关闭','close','icon-only ghost')}</div>
+        ${button('dismiss',t.close,'close','icon-only ghost')}</div>
       <div class="log-info">
-        <dl><dt>所属集群</dt><dd>${esc(cluster)}</dd><dt>监听地址</dt><dd>${esc(row.endpoint)}</dd>
-        <dt>进程 PID</dt><dd id="log-pid">${row.pid || '—'}</dd><dt>工作目录</dt><dd>${esc(row.directory)}</dd></dl>
-        <details><summary>启动参数</summary><code>${row.args.map(esc).join('<br>')}</code></details>
+        <dl><dt>${t.cluster}</dt><dd>${esc(cluster)}</dd><dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
+        <dt>${t.pid}</dt><dd id="log-pid">${row.pid || '—'}</dd><dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd></dl>
+        <details><summary>${t.arguments}</summary><code>${row.args.map(esc).join('<br>')}</code></details>
         <p class="alert" ${row.error?'':'hidden'}>${esc(row.error)}</p>
       </div>
       <div class="log-switch">
-        <button class="tab selected" data-source="service">服务日志</button>
-        <button class="tab" data-source="stdout">标准输出</button>
+        <button class="tab selected" data-source="service">${t.serviceLog}</button>
+        <button class="tab" data-source="stdout">${t.stdout}</button>
       </div>
-      <div class="log-actions"><input id="filter" type="search" placeholder="过滤日志" aria-label="过滤日志">
-        ${button('toggle','暂停刷新','pause') }${button('copy','复制日志','copy','icon-only')}</div>
-      <p class="log-meta"></p><pre id="output" tabindex="0">正在读取日志…</pre>
+      <div class="log-actions"><input id="filter" type="search" placeholder="${t.filterLogs}" aria-label="${t.filterLogs}">
+        ${button('toggle',t.pause,'pause') }${button('copy',t.copyLogs,'copy','icon-only')}</div>
+      <p class="log-meta"></p><pre id="output" tabindex="0">${t.loadingLogs}</pre>
     </section>`;
   const output = $('#output');
   function render() {
@@ -56,14 +58,14 @@ export function showLogs(cluster, row) {
     const lines = current.text.split('\n').filter(line => line && line.toLowerCase().includes(term));
     const atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
     const oldTop = output.scrollTop;
-    output.textContent = lines.join('\n') || (term ? '没有匹配的日志' : '暂无日志');
+    output.textContent = lines.join('\n') || (term ? t.noMatchingLogs : t.noLogs);
     output.scrollTop = atEnd ? output.scrollHeight : oldTop;
-    $('.log-meta', drawer).textContent = `最近 200 行  ·  已显示 ${lines.length} 行  ·  ${current.paused ? '已暂停' : '每 3 秒刷新'}`;
+    $('.log-meta', drawer).textContent = `${t.logCount(tail, lines.length)} · ${current.paused ? t.paused : t.refreshRate}`;
   }
   async function refresh() {
     const sequence = ++current.sequence;
     try {
-      const data = await request(`/clusters/${cluster}/instances/${row.id}/logs?source=${current.source}&tail=200`);
+      const data = await request(`/clusters/${cluster}/instances/${row.id}/logs?source=${current.source}&tail=${tail}`);
       if (session !== current || sequence !== current.sequence) return;
       current.text = data.text;
       render();
@@ -79,7 +81,7 @@ export function showLogs(cluster, row) {
       drawer.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('selected', tab === el));
       current.source = el.dataset.source;
       current.text = '';
-      output.textContent = '正在读取日志…';
+      output.textContent = t.loadingLogs;
       await refresh();
     }
     if (el.dataset.action === 'dismiss') closeLogs();
@@ -87,8 +89,8 @@ export function showLogs(cluster, row) {
     if (el.dataset.action === 'toggle') {
       current.paused = !current.paused;
       current.sequence++;
-      el.textContent = current.paused ? '继续刷新' : '暂停刷新';
-      el.setAttribute('aria-label', el.textContent);
+      el.outerHTML = current.paused ? button('toggle',t.resume,'play') : button('toggle',t.pause,'pause');
+      $('[data-action="toggle"]',drawer).focus({preventScroll:true});
       if (!current.paused) refresh();
       render();
     }

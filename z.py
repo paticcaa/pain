@@ -35,7 +35,7 @@ def config_project(args):
 def get_modules():
     modules = {
         'pctl': '//pctl:pctl',
-        'pain_web': '//pctl/web:pain_web',
+        'rinne': '//pctl/web:rinne',
         'test_pctl': '//pctl:test_pctl',
         'asura': '//src/asura:asura',
         'yama': '//src/yama:yama',

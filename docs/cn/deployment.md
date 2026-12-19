@@ -15,6 +15,10 @@ pctl web start --open
 
 `pctl web start` 在后台启动控制台并打印地址。`--open` 会尝试通过 `xdg-open` 打开浏览器。无桌面环境时，直接在内网浏览器打开打印出的完整地址。`pctl web status` 可再次查看地址。`./z.py deploy -a start --open` 是兼容入口，只启动控制台。`-a status` 和 `-a stop` 同样只管理控制台。
 
+控制台首次打开时按浏览器的语言偏好显示简体中文或英文，未匹配时使用英文。可在顶部导航栏切换 **简体中文** 和 **English**，浏览器会记住选择。切换语言会保留当前集群和筛选条件。
+
+`pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
+
 1. 打开 **集群管理**，点击 **创建集群**，输入名称，例如 `dev`。
 2. 点击 **保存配置**。默认拓扑为 1 个 Yama（RS）、3 个 Asura（MS）、1 个 Oni（CS）。此时只有待部署配置，可以编辑、复制或删除。
 3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Yama，注册所有 Asura 和 Oni，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
@@ -163,10 +167,10 @@ rootserver get-pool --name streams
 | 内容 | 版本来源 | 安装或更新 |
 | --- | --- | --- |
 | CLI | [pctl/Cargo.toml](../../pctl/Cargo.toml) | `./z.py install pctl` |
-| Web 服务和静态资源 | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
+| Web 服务和静态资源（rinne） | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
 
-`./z.py build pain_web` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
+`./z.py build rinne` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
 `pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 3`。Yama 是 RS，Asura 是 MS，Oni 是 CS。服务名、启动参数和 RPC 服务名已变更，管理包和核心包需配套安装。已有集群请保留原目录和对应版本的管理程序，使用独立的 `PCTL_HOME` 部署新集群。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
@@ -198,7 +202,9 @@ $PCTL_HOME/
 {"api_version":1,"ok":true,"data":{"clusters":[],"unavailable":[]}}
 ```
 
-`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。`stop_warning` 说明当前操作可能造成的影响。
+`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
+
+集群和实例的 `stop_warning` 说明停机风险，`stop_impact` 提供对应的类型和参数。需要二次确认时，`error.reason` 和 `error.impact` 包含执行前重新核对的风险。控制台据此用当前语言显示提示，保留日志、命令行参数和底层诊断原文。
 
 失败时进程返回非零退出码，读取 `error.code` 与 `error.message`。`confirmation_required` 还包含 `reason` 和 `confirm`，只有获得用户对相应目标和风险的授权后才能传入 `--confirm`。`conflict` 可能表示端口被占用、操作并发或版本不兼容。先读最新状态和具体错误，避免并发重试。将日志当作诊断数据处理。
 

@@ -14,7 +14,7 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     rustc_env_files = [":cargo_env"],
-    deps = ["//pctl/web:pain_web"] + all_crate_deps(),
+    deps = ["//pctl/web:rinne"] + all_crate_deps(),
 )
 
 pkg_files(

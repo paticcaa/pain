@@ -210,10 +210,13 @@ fn missing_or_incompatible_core_fails_before_any_process_starts() {
 #[test]
 fn delete_requires_an_exact_confirmation_and_only_removes_the_target() {
     let cat = Catalog::new();
-    cat.draft();
+    let draft = cat.draft();
     cat.ok(&["cluster", "copy", "dev", "prod"]);
     let warning = cat.fails(&["cluster", "delete", "dev"], "confirmation_required");
     assert_eq!(warning["confirm"], "dev");
+    assert_eq!(warning["impact"]["kind"], "delete_cluster");
+    assert_eq!(warning["impact"]["directory"], draft["directory"]);
+    assert!(warning["reason"].as_str().unwrap().contains("永久删除"));
     cat.fails(
         &["cluster", "delete", "dev", "--confirm", "prod"],
         "confirmation_required",

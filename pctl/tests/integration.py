@@ -132,9 +132,11 @@ class ManagementPackage(InstalledManager):
         self.env["PATH"] = f"{local}:{self.env['PATH']}"
         self.start_console("--open")
         self.assertIsNone(self.get("/version")["core"])
+        types = {".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".css": "text/css"}
         for asset in Path("pctl/web/assets").iterdir():
             route = "/" if asset.name == "index.html" else "/" + asset.name
             with urllib.request.urlopen(self.url + route, timeout=10) as response:
+                self.assertEqual(response.headers.get_content_type(), types[asset.suffix], route)
                 self.assertEqual(response.read(), asset.read_bytes(), route)
         for _ in range(50):
             if (self.root / "opened").is_file():
@@ -381,7 +383,11 @@ class LocalClusters(InstalledManager):
         dev = self.deploy("dev")
         self.assertEqual(len(json.loads(targets.read_text())), 5)
         self.assertIn("内存数据", dev["instances"][-1]["stop_warning"])
+        self.assertEqual(dev["instances"][-1]["stop_impact"],
+                         {"kind": "stop_oni", "cluster": "dev", "instance": "oni-1"})
         self.assertIsNone(dev["instances"][1]["stop_warning"])
+        self.assertIsNone(dev["instances"][1]["stop_impact"])
+        self.assertEqual(dev["stop_impact"], {"kind": "stop_cluster", "cluster": "dev", "active": 5})
         pids = [i["pid"] for i in dev["instances"]]
         self.assertEqual([i["pid"] for i in self.deploy("dev")["instances"]], pids)
         yama_log = self.call("instance", "logs", "yama-1", "--cluster", "dev")["text"]
@@ -436,6 +442,9 @@ class LocalClusters(InstalledManager):
         self.assertIn("多数派", warning)
         error = self.call("instance", "stop", survivor["id"], "--cluster", "dev", error="confirmation_required")
         self.assertEqual(warning, error["reason"])
+        self.assertEqual(survivor["stop_impact"], error["impact"])
+        self.assertEqual(error["impact"], {"kind": "lose_quorum", "cluster": "dev",
+                                          "instance": survivor["id"], "affected": len(pool["partitions"])})
         self.call("instance", "restart", "oni-1", "--cluster", "dev", error="confirmation_required")
         remaining = peers - {part["leader"]}
         for _ in range(60):
@@ -455,6 +464,7 @@ class LocalClusters(InstalledManager):
         self.assertTrue(self.call("instance", "logs", leader, "--cluster", "dev")["text"])
         warning = self.call("instance", "restart", "yama-1", "--cluster", "dev", error="confirmation_required")
         self.assertIn("Pool", warning["reason"])
+        self.assertEqual(warning["impact"], {"kind": "stop_yama", "cluster": "dev", "instance": "yama-1"})
         fresh = self.call("instance", "restart", "yama-1", "--cluster", "dev", "--confirm", "yama-1")
         self.assertNotEqual(fresh["cluster_id"], dev["cluster_id"])
         self.assertTrue(fresh["initialized"])

@@ -13,7 +13,7 @@ cargo_toml_env_vars(
 )
 
 rust_library(
-    name = "pain_web",
+    name = "rinne",
     srcs = glob(["src/**/*.rs"]),
     compile_data = glob(["assets/**"]),
     edition = crate_edition(),
@@ -24,6 +24,6 @@ rust_library(
 
 rust_test(
     name = "web_test",
-    crate = ":pain_web",
+    crate = ":rinne",
     visibility = ["//pctl:__pkg__"],
 )

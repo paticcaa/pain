@@ -1,4 +1,5 @@
-import { $, copyText, esc, icon, request, toast } from './ui.js';
+import { impactMessage, setLocale, t } from './i18n.js';
+import { $, copyText, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeLogs, showLogs, updateLogInfo } from './logs.js';
@@ -12,6 +13,12 @@ let filters = {query:'', role:'', health:''};
 function selected() {
   const name = location.hash.slice(2);
   return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name) ? name : '';
+}
+
+function drawHeader() {
+  const name = selected();
+  $('#header').innerHTML = header(info, name);
+  document.title = (name || t.management) + ' · Pain';
 }
 
 function applyFilters() {
@@ -65,25 +72,24 @@ async function refresh(manual = false) {
   try {
     if (!info) {
       info = await request('/version');
-      $('#header').innerHTML = header(info);
+      drawHeader();
     }
     const data = await request(name ? base + '/' + name : base);
     if (token !== revision) return;
     current = name ? data : null;
     if (!name) list = data;
-    $('#crumb').innerHTML = name ? icon('right',15) + esc(name) : '';
-    document.title = (name || '集群管理') + ' · Pain';
     draw();
-    if (manual) toast('状态已更新');
+    if (manual) toast(t.refreshed);
   } catch (error) {
     if (token !== revision) return;
     if (error.code === 'not_found' && name) {
-      toast('该集群已移除',true);
+      toast(t.missingCluster,true);
       location.hash = '#/';
     } else {
       previous = null;
-      main.innerHTML = `<section class="panel empty"><h2>无法获取集群状态</h2>
-        <p>${esc(error.message)}</p><button data-action="refresh">重试</button></section>`;
+      main.setAttribute('aria-busy','false');
+      main.innerHTML = `<section class="panel empty"><h2>${t.loadFailed}</h2>
+        <p>${esc(error.message)}</p><button data-action="refresh">${t.retry}</button></section>`;
     }
   } finally {
     if (token === revision) schedule();
@@ -92,27 +98,27 @@ async function refresh(manual = false) {
 
 async function save(path, data) {
   const result = await request(path,data);
-  toast('配置已保存');
+  toast(t.saved);
   location.hash = '#/' + result.name;
   await refresh();
 }
 
-async function operate(path, body, name, label, action) {
-  if (pending.has(name)) throw new Error('当前集群已有操作正在执行');
+async function operate(path, body, name, action, id) {
+  if (pending.has(name)) throw new Error(t.busy);
   pending.add(name);
-  const target = action === 'deploy' ? '#/' + name : location.hash;
-  if (action === 'deploy') location.hash = target;
+  if (action === 'deploy') location.hash = '#/' + name;
   const dialog = $('#modal');
   if (dialog.open) dialog.close();
   try {
     schedule();
     const data = await request(path,body);
     if (action === 'delete' && selected() === name) location.hash = '#/';
-    toast(`${name} · ${label}完成`);
+    toast(`${name}${id ? ' / ' + id : ''} · ${t.completed[action]}`);
     return data;
   } catch (error) {
     if (error.code === 'confirmation_required') {
-      confirmAction(label, error.reason, error.confirm, form => operate(path,form,name,label,action));
+      confirmAction(actionTitle(action,name,id), impactMessage(error.impact,error.reason), error.confirm,
+        form => operate(path,form,name,action,id));
     } else toast(error.message,true);
   } finally {
     pending.delete(name);
@@ -120,16 +126,19 @@ async function operate(path, body, name, label, action) {
   }
 }
 
+function actionTitle(action, name, id) {
+  return t[action] + ' ' + name + (id ? ' / ' + id : '');
+}
+
 function destructive(c, action, id, run) {
-  const op = {stop:'停止',restart:'重启',delete:'删除'}[action];
-  const label = op + ' ' + c.name + (id ? ' / ' + id : '');
+  const label = actionTitle(action,c.name,id);
   if (action === 'delete') {
-    return confirmAction(label, `将永久删除 ${c.directory} 下的配置、数据和日志。此操作无法撤销。`, c.name, run);
+    return confirmAction(label, t.impact.delete_cluster(c), c.name, run);
   }
   const target = id ? c.instances.find(row => row.id === id) : c;
-  if (target.stop_warning) return confirmAction(label, target.stop_warning, id || c.name, run);
-  if (!id) return confirmAction(label, '确认停止该集群？', c.name, run);
-  confirmAction(label, `确认${op}进程 ${id}？操作期间该实例将不可用。`, '', run);
+  if (target.stop_warning) return confirmAction(label, impactMessage(target.stop_impact,target.stop_warning), id || c.name, run);
+  if (!id) return confirmAction(label, t.confirmStop, c.name, run);
+  confirmAction(label, t.confirmInstance(t[action],id), '', run);
 }
 
 async function handleClick(event) {
@@ -146,7 +155,7 @@ async function handleClick(event) {
   const path = base + '/' + name;
   if (action === 'new-pool') return createPool(current, async data => {
     const result = await request(path + '/pools', data);
-    toast(result.name + ' 已就绪');
+    toast(t.poolReady(result.name));
     await refresh();
   });
   if (action === 'pool-info') return poolInfo(await request(path + '/pools/' + id));
@@ -158,7 +167,7 @@ async function handleClick(event) {
   const c = current || list.clusters.find(item => item.name === name);
   if (!c || pending.has(name)) return;
   const url = path + (id ? '/instances/'+id : '') + '/' + action;
-  const run = data => operate(url,data,name,el.title,action);
+  const run = data => operate(url,data,name,action,id);
   if (['stop','restart','delete'].includes(action)) return destructive(c,action,id,run);
   await run({});
 }
@@ -166,6 +175,19 @@ async function handleClick(event) {
 for (const root of [main,$('#header')]) {
   root.addEventListener('click',event => handleClick(event).catch(e => toast(e.message,true)));
 }
+$('#header').addEventListener('change', event => {
+  if (event.target.id !== 'language') return;
+  setLocale(event.target.value);
+  $('#toast').hidden = true;
+  main.querySelectorAll('.menu[open]').forEach(menu => { menu.open = false; });
+  drawHeader();
+  $('#language').focus({preventScroll:true});
+  if (previous) draw();
+  else {
+    main.textContent = t.loading;
+    refresh();
+  }
+});
 main.addEventListener('input', event => {
   if (Object.hasOwn(filters,event.target.id)) {
     filters[event.target.id] = event.target.value;
@@ -183,7 +205,10 @@ window.addEventListener('hashchange', () => {
   filters = {query:'', role:'', health:''};
   main.querySelectorAll('.menu').forEach(menu => { menu.open = false; });
   window.scrollTo(0,0);
+  drawHeader();
   refresh();
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+drawHeader();
+main.textContent = t.loading;
 refresh();

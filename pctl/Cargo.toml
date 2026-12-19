@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
-pain-web = { path = "web" }
+rinne = { path = "web" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
