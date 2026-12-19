@@ -130,6 +130,8 @@ Leader 在每个统计窗口内保留有数量上限的完整路径样本。可�
 
 ## 实现入口
 
+[`pain_common`](../../src/common/BUILD) 包含 `common/cluster/` 下的共享代码。Asura、Deva 和 Manusya 各自在进程内创建一个 [`ServerRuntime`](../../src/common/cluster/server.cc)，负责日志和追踪的初始化与清理。Deva 和 Manusya 共用心跳客户端，成员准入和分片放置由 Asura 决定。
+
 | 模块 | 当前职责 |
 | --- | --- |
 | [pctl 部署](../../pctl/src/lifecycle.rs) | 发布发现地址、先注册再启动、等待心跳、显式初始化 |

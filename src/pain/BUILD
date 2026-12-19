@@ -7,7 +7,7 @@ cc_library(
     linkopts = PAIN_LINKOPTS,
     deps = [
         "//src/base:pain_base",
-        "//src/common:cluster",
+        "//src/common:pain_common",
         "//src/deva:deva_sdk",
         "//protocols/pain/proto:cc_pain_proto",
         "//protocols/pain/proto:cc_pain_errno_proto",

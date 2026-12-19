@@ -8,7 +8,6 @@ cc_library(
     deps = [
         "//protocols/pain/proto:cc_pain_asura_proto",
         "//src/base:pain_base",
-        "//src/common:cluster",
         "//src/common:pain_common",
     ],
 )
