@@ -3,6 +3,7 @@
 #include <braft/route_table.h>
 #include <pain/base/path.h>
 #include <pain/base/plog.h>
+#include <algorithm>
 #include <cerrno>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -49,8 +50,7 @@ Status MockDeva::start() {
 
 Status MockDeva::start(int index) {
     PLOG_INFO(("desc", "start")("index", index));
-    _deva_machine[index] = std::make_unique<DevaMachine>(
-        _data_paths[index].c_str(), _group.c_str(), _node_addrs[index].c_str(), _node_conf.c_str());
+    _deva_machine[index] = std::make_unique<DevaMachine>(_data_paths[index], _group, _node_addrs[index], _node_addrs);
     return _deva_machine[index]->start();
 }
 
@@ -73,21 +73,20 @@ Status MockDeva::wait_for_leader(std::string* addr, int timeout_ms) {
     PLOG_INFO(("desc", "wait_for_leader")("timeout_ms", timeout_ms));
     constexpr int sleep_interval_ms = 500;
     for (int i = 0; i < timeout_ms / sleep_interval_ms; i++) {
-        auto status = braft::rtb::refresh_leader(_group, sleep_interval_ms);
-        if (!status.ok()) {
-            bthread_usleep(sleep_interval_ms * 1000); // NOLINT(readability-magic-numbers)
-            continue;
-        }
+        // braft can announce a leader before on_leader_start runs. Wait for
+        // the same readiness signal that Deva reports to Asura.
         braft::PeerId leader;
-        braft::rtb::select_leader(_group, &leader);
-        if (leader.is_empty()) {
-            bthread_usleep(sleep_interval_ms * 1000); // NOLINT(readability-magic-numbers)
-            continue;
+        if (braft::rtb::refresh_leader(_group, sleep_interval_ms).ok() &&
+            braft::rtb::select_leader(_group, &leader) == 0 &&
+            std::ranges::any_of(_deva_machine, [&leader](const auto& machine) {
+                return machine && machine->reports_leader(leader);
+            })) {
+            *addr = leader.to_string();
+            return Status::OK();
         }
-        *addr = leader.to_string();
-        return Status::OK();
+        bthread_usleep(sleep_interval_ms * 1000); // NOLINT(readability-magic-numbers)
     }
-    return Status(ENODEV, "No leader");
+    return Status(ENODEV, "No ready leader for %s", _group.c_str());
 }
 
 Status MockDeva::snapshot(int index) {

@@ -1,5 +1,5 @@
 //! Durable catalog. Hold the catalog lock only for topology changes, never
-//! while waiting for a cluster to elect a leader. Each cluster has its own lock.
+//! while waiting for cluster readiness. Each cluster has its own lock.
 use crate::error::{Error, Result};
 use crate::model::{
     Cluster, Deployment, Instance, Role, SCHEMA_VERSION, Settings, check_ip, default_ip, now,
@@ -25,7 +25,7 @@ pub fn ensure_directory(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let temp = path.with_extension(format!("new.{}", std::process::id()));
     let mut output = File::options()
         .write(true)

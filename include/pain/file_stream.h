@@ -18,7 +18,7 @@ public:
 
 private:
     FileStreamImpl* _impl = nullptr;
-    friend class FileSystem;
+    friend class Pool;
 };
 
 } // namespace pain

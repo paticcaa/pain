@@ -72,15 +72,3 @@ message SealChunkResponse {}
 message SealAndNewChunkRequest {}
 
 message SealAndNewChunkResponse {}
-
-message ManusyaHeartbeatRequest {
-    ManusyaRegistration manusya_registration = 1;
-}
-
-message ManusyaHeartbeatResponse {}
-
-message ListManusyaRequest {}
-
-message ListManusyaResponse {
-    repeated ManusyaDescriptor manusya_descriptors = 1;
-}

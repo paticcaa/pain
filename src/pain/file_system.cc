@@ -1,139 +1,99 @@
-#include <braft/route_table.h>
-#include <brpc/channel.h>
-#include <pain/base/object_id.h>
-#include <pain/file_stream.h>
-#include <pain/file_stream_impl.h>
 #include <pain/file_system.h>
-#include <pain/proto/asura.pb.h>
-#include <pain/proto/deva.pb.h>
-#include <fmt/format.h>
-#include "deva/sdk/rpc_client.h"
+#include <algorithm>
+#include <chrono>
+#include <thread>
+#include "common/cluster/rpc.h"
 
 namespace pain {
+namespace {
+using namespace std::chrono_literals;
+using proto::asura::AsuraService;
+using Clock = std::chrono::steady_clock;
+constexpr std::chrono::milliseconds RPC_TIMEOUT = 20s;
+constexpr auto READY_TIMEOUT = 60s;
+constexpr auto POLL_INTERVAL = 400ms;
 
-class FileSystemImpl {
-private:
-    friend class FileSystem;
-    std::string _cluster;
-    std::vector<proto::asura::DevaServer> _deva_list;
-};
-
-FileSystem::~FileSystem() {
-    delete _impl;
-    _impl = nullptr;
+Status get_pool(brpc::Channel& channel,
+                const char* name,
+                proto::asura::Pool* routes,
+                std::chrono::milliseconds timeout = RPC_TIMEOUT) {
+    proto::asura::GetPoolRequest request;
+    proto::asura::GetPoolResponse response;
+    brpc::Controller controller;
+    controller.set_timeout_ms(timeout.count());
+    request.set_name(name);
+    auto status = common::call_asura(channel, controller, &AsuraService::GetPool, request, &response);
+    if (status.ok()) {
+        routes->Swap(response.mutable_pool());
+    }
+    return status;
 }
+} // namespace
+
+FileSystem::FileSystem(std::unique_ptr<brpc::Channel> asura) : _asura(std::move(asura)) {}
+FileSystem::~FileSystem() = default;
 
 Status FileSystem::create(const char* uri, FileSystem** fs) {
-    if (fs == nullptr) {
-        return Status(EINVAL, "fs is nullptr");
+    if (uri == nullptr || fs == nullptr) {
+        return Status(EINVAL, "RootServer address and output are required");
+    }
+    auto channel = std::make_unique<brpc::Channel>();
+    auto status = common::connect_asura(channel.get(), uri, RPC_TIMEOUT.count());
+    if (status.ok()) {
+        *fs = new FileSystem(std::move(channel));
+    }
+    return status;
+}
+
+Status FileSystem::create_pool(const char* name, Pool** pool) {
+    return create_pool(name, {}, pool);
+}
+
+Status FileSystem::create_pool(const char* name, const PoolOptions& options, Pool** pool) {
+    if (name == nullptr || *name == '\0' || pool == nullptr) {
+        return Status(EINVAL, "Pool name and output are required");
+    }
+    proto::asura::CreatePoolRequest request;
+    proto::asura::CreatePoolResponse response;
+    brpc::Controller controller;
+    request.set_name(name);
+    if (options.replica_count.has_value()) {
+        request.set_replica_count(*options.replica_count);
+    }
+    request.mutable_split_keys()->Assign(options.split_keys.begin(), options.split_keys.end());
+    auto status = common::call_asura(*_asura, controller, &AsuraService::CreatePool, request, &response);
+    if (!status.ok()) {
+        return status;
     }
 
-    // get deva list
-    ::brpc::ChannelOptions opts;
-    const int default_timeout_ms = 20000;
-    const int default_connect_timeout_ms = 2000;
-    opts.timeout_ms = default_timeout_ms;
-    opts.max_retry = 0;
-    opts.connect_timeout_ms = default_connect_timeout_ms;
-    brpc::Channel channel;
-
-    if (strstr(uri, "://") != nullptr) {
-        if (channel.Init(uri, "rr", &opts) != 0) {
-            return Status(EINVAL, "connect to file system failed");
+    // Placement is immediate, but the replicas start and elect leaders asynchronously.
+    auto& routes = *response.mutable_pool();
+    const auto id = routes.id();
+    const auto deadline = Clock::now() + READY_TIMEOUT;
+    while (!routes.ready()) {
+        std::this_thread::sleep_until(std::min(deadline, Clock::now() + POLL_INTERVAL));
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining <= 0ms) {
+            return Status(ETIMEDOUT, "Timed out waiting for pool %s", name);
         }
-    } else {
-        if (channel.Init(uri, &opts) != 0) {
-            return Status(EINVAL, "connect to file system failed");
+        status = get_pool(*_asura, name, &routes, std::min(remaining, RPC_TIMEOUT));
+        if (!status.ok()) {
+            return status;
+        }
+        if (routes.id() != id) {
+            return Status(ESTALE, "Pool %s was replaced during creation", name);
         }
     }
-
-    proto::asura::AsuraService::Stub stub(&channel);
-    proto::asura::ListDevaRequest request;
-    proto::asura::ListDevaResponse response;
-    brpc::Controller cntl;
-    stub.ListDeva(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    if (response.header().status() != 0) {
-        return Status(response.header().status(), response.header().message());
-    }
-
-    auto fs_impl = new FileSystemImpl();
-    fs_impl->_cluster = uri;
-
-    std::string deva_conf;
-    for (const auto& deva : response.deva_servers()) {
-        fs_impl->_deva_list.push_back(deva);
-        deva_conf += fmt::format("{}:{},", deva.ip(), deva.port());
-    }
-
-    // TODO: we will fetch group name from asura
-    PLOG_INFO(("desc", "update deva configuration")("deva_conf", deva_conf));
-    braft::rtb::update_configuration("default", deva_conf);
-
-    *fs = new FileSystem();
-    (*fs)->_impl = fs_impl;
-    return Status::OK();
+    return Pool::from_routes(std::move(routes), pool);
 }
 
-Status FileSystem::open(const char* path, int flags, FileStream** file_stream) {
-    SPAN("pain", open_file_span);
-    proto::deva::OpenFileRequest request;
-    proto::deva::OpenFileResponse response;
-    request.set_path(path);
-    uint32_t deva_flags = 0;
-    if ((flags & O_CREAT) != 0) {
-        deva_flags |= proto::deva::OpenFlag::OPEN_CREATE;
+Status FileSystem::open_pool(const char* name, Pool** pool) {
+    if (name == nullptr || *name == '\0' || pool == nullptr) {
+        return Status(EINVAL, "Pool name and output are required");
     }
-    if ((flags & O_RDONLY) != 0) {
-        deva_flags |= proto::deva::OpenFlag::OPEN_READ;
-    }
-    if ((flags & O_WRONLY) != 0) {
-        deva_flags |= proto::deva::OpenFlag::OPEN_APPEND;
-    }
-    request.set_flags(deva_flags);
-    auto status = deva::call_rpc("default", &proto::deva::DevaService::Stub::OpenFile, &request, &response);
-    if (!status.ok()) {
-        return Status(status.error_code(), status.error_str());
-    }
-
-    PLOG_DEBUG(("desc", "open file")("file_info", response.file_info().DebugString()));
-
-    auto file_info = response.file_info();
-    auto file_stream_impl = new FileStreamImpl();
-    file_stream_impl->_file_info = file_info;
-    UUID uuid(file_info.file_id().uuid().high(), file_info.file_id().uuid().low());
-    ObjectId id(file_info.file_id().partition_id(), uuid);
-    file_stream_impl->_file_id = id.str();
-
-    auto fs = new FileStream();
-    fs->_impl = file_stream_impl;
-    *file_stream = fs;
-    return Status::OK();
-}
-
-Status FileSystem::remove(const char* path) {
-    proto::deva::RemoveFileRequest request;
-    proto::deva::RemoveFileResponse response;
-    request.set_path(path);
-    auto status = deva::call_rpc("default", &proto::deva::DevaService::Stub::RemoveFile, &request, &response);
-    if (!status.ok()) {
-        return Status(status.error_code(), status.error_str());
-    }
-    return Status::OK();
-}
-
-Status FileSystem::mkdir(const char* path) {
-    proto::deva::MkdirRequest request;
-    proto::deva::MkdirResponse response;
-    request.set_path(path);
-    auto status = deva::call_rpc("default", &proto::deva::DevaService::Stub::Mkdir, &request, &response);
-    if (!status.ok()) {
-        return Status(status.error_code(), status.error_str());
-    }
-    return Status::OK();
+    proto::asura::Pool routes;
+    auto status = get_pool(*_asura, name, &routes);
+    return status.ok() ? Pool::from_routes(std::move(routes), pool) : status;
 }
 
 } // namespace pain

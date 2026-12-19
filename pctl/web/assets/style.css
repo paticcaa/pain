@@ -92,13 +92,12 @@ td .actions a:hover, .cluster-name:hover { color: #0c9277; text-decoration: unde
 .cluster-name i { width: 36px; height: 36px; border-radius: 9px; color: #147c70; background: #e2f5ef; }
 .number { font-weight: 600; }
 .number em { color: var(--quiet); font-style: normal; font-weight: 400; }
-.badge, .tag, .leader { display: inline-flex; gap: 7px; align-items: center; padding: 4px 9px; font-size: 12px; line-height: 1.45; font-weight: 500; border-radius: 6px; white-space: nowrap; letter-spacing: 0; background: #eef2f6; color: #54667c; }
+.badge, .tag { display: inline-flex; gap: 7px; align-items: center; padding: 4px 9px; font-size: 12px; line-height: 1.45; font-weight: 500; border-radius: 6px; white-space: nowrap; letter-spacing: 0; background: #eef2f6; color: #54667c; }
 .badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .running, .circle, .tag { background: var(--mint); color: #0b7c5c; }
-.draft, .deploying, .starting, .stopping, .restarting, .leader { background: #e9f1ff; color: #335fbc; }
+.draft, .deploying, .starting, .stopping, .restarting, .updating { background: #e9f1ff; color: #335fbc; }
 .partial { color: #995912; background: #fff3d6; }
 .unhealthy, .failed, .exited, .unknown { color: var(--red); background: #ffeded; }
-.leader { margin-left: 10px; font-size: 11px; padding: 2px 6px; }
 summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
 .menu { position: relative; }
@@ -140,6 +139,14 @@ summary::-webkit-details-marker { display: none; }
 .footnote { color: var(--quiet); font-size: 12px; margin-top: 16px; gap: 7px; }
 
 /* Forms and transient panels */
+.heartbeat { display: block; font-size: 11px; margin-top: 4px; }
+.pools p { font-size: 14px; padding: 0 24px 20px; line-height: 1.6; }
+.pool-row { display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--line); padding: 13px 24px; font-size: 14px; flex-wrap: wrap; }
+.pool-row b { overflow-wrap: anywhere; }
+.pool-row button { margin-left: auto; }
+.partition-list dt { padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.partition-list dd span { display: block; }
+.dialog-body textarea { font: inherit; display: block; width: 100%; resize: vertical; border-radius: 7px; padding: 9px 12px; margin-top: 7px; border: 1px solid #d2dde4; }
 dialog { color: inherit; width: min(490px, calc(100% - 32px)); max-height: 90dvh; padding: 0; border: 0; border-radius: 13px; box-shadow: 0 30px 96px #142f4250; }
 dialog::backdrop, .shade { background: #0e233e63; }
 dialog form { display: flex; flex-direction: column; max-height: 90dvh; }
@@ -227,6 +234,9 @@ dd { overflow-wrap: anywhere; line-height: 1.45; }
   .page-title { margin-bottom: 19px; flex-wrap: wrap; }
   .primary, .danger { padding: 8px 12px; }
   .panel-head { padding: 14px; }
+  .pool-row { padding: 12px 14px; gap: 8px; }
+  .pool-row .muted { width: 100%; order: 1; }
+  .pools p { padding: 0 14px 14px; }
   .toolbar { margin: 0 14px 14px; }
   .search, .search input { width: 100%; }
   .toolbar select { flex: 1; }
@@ -267,7 +277,6 @@ dd { overflow-wrap: anywhere; line-height: 1.45; }
   .instances td:last-child { grid-area: 3 / 2 / 4 / -1; }
   td .actions { gap: 8px; }
   .instance { gap: 6px; }
-  .leader { margin-left: 3px; }
   .role-dot { width: 26px; height: 26px; }
   .cluster-name { max-width: 100%; }
   .log-switch { padding-inline: 15px; }

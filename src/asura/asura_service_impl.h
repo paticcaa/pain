@@ -1,19 +1,22 @@
 #pragma once
 
-#include "pain/proto/asura.pb.h"
 #include "asura/macro.h"
-#include "common/store.h"
+#include "asura/topology.h"
 
 namespace pain::asura {
 
-class AsuraServiceImpl : public pain::proto::asura::AsuraService {
+class AsuraServiceImpl : public proto::asura::AsuraService {
 public:
-    AsuraServiceImpl(common::StorePtr store) : _store(store) {}
-    ASURA_RPC_ENTRY(RegisterDeva);
-    ASURA_RPC_ENTRY(ListDeva);
+    explicit AsuraServiceImpl(Topology& topology) : _topology(topology) {}
+    ASURA_RPC_ENTRY(RegisterNode);
+    ASURA_RPC_ENTRY(Heartbeat);
+    ASURA_RPC_ENTRY(InitializeCluster);
+    ASURA_RPC_ENTRY(GetCluster);
+    ASURA_RPC_ENTRY(CreatePool);
+    ASURA_RPC_ENTRY(GetPool);
 
 private:
-    common::StorePtr _store;
+    Topology& _topology;
 };
 
 } // namespace pain::asura
