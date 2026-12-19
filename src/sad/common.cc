@@ -18,7 +18,7 @@ Json pb_to_json(const google::protobuf::Message& message) {
     options.pretty_json = true;
     options.always_print_primitive_fields = true;
     std::string out;
-    json2pb::ProtoMessageToJson(message, &out);
+    json2pb::ProtoMessageToJson(message, &out, options);
     auto j = Json::parse(out);
     return j;
 }

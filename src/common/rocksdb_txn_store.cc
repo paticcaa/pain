@@ -2,41 +2,12 @@
 #include <pain/base/plog.h>
 #include <rocksdb/utilities/transaction.h>
 #include <rocksdb/utilities/transaction_db.h>
+#include "common/rocksdb_iterator.h"
 #include "common/rocksdb_util.h"
 
 #define PAIN_COMMON_ROCKSDB_TXN_KEY_VALUE_SEPARATOR "\1"
 
 namespace pain::common {
-
-class RocksdbTxnIterator : public Store::Iterator {
-public:
-    RocksdbTxnIterator(rocksdb::Iterator* iter, std::string_view prefix) :
-        _iter(iter),
-        _prefix(fmt::format("{}" PAIN_COMMON_ROCKSDB_TXN_KEY_VALUE_SEPARATOR, prefix)) {}
-    ~RocksdbTxnIterator() override {
-        delete _iter;
-    }
-
-    bool valid() override {
-        return _iter->Valid() && _iter->key().starts_with(_prefix);
-    }
-
-    std::string_view key() override {
-        return std::string_view(_iter->key().data(), _iter->key().size());
-    }
-
-    std::string_view value() override {
-        return std::string_view(_iter->value().data(), _iter->value().size());
-    }
-
-    void next() override {
-        _iter->Next();
-    }
-
-private:
-    rocksdb::Iterator* _iter;
-    std::string _prefix;
-};
 
 RocksdbTxnStore::RocksdbTxnStore(rocksdb::Transaction* txn) : _txn(txn) {}
 
@@ -87,10 +58,8 @@ Status RocksdbTxnStore::hlen(std::string_view key, size_t* len) {
     return Status::OK();
 }
 
-std::shared_ptr<Store::Iterator> RocksdbTxnStore::hgetall(std::string_view key) {
-    rocksdb::Iterator* iter = _txn->GetIterator(_read_options);
-    iter->Seek(key);
-    return std::make_shared<RocksdbTxnIterator>(iter, key);
+std::shared_ptr<Store::Iterator> RocksdbTxnStore::hgetall(std::string_view key, std::string_view field_prefix) {
+    return std::make_shared<RocksdbIterator>(_txn->GetIterator(_read_options), make_key(key, {}), field_prefix);
 }
 
 bool RocksdbTxnStore::hexists(std::string_view key, std::string_view field) {

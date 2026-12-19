@@ -29,3 +29,16 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_library(
+    name = "cluster",
+    srcs = glob(["cluster/*.h", "cluster/*.cc"]),
+    copts = PAIN_COPTS,
+    linkopts = PAIN_LINKOPTS,
+    deps = [
+        "//src/base:pain_base",
+        "//protocols/pain/proto:cc_pain_asura_proto",
+        "@brpc",
+    ],
+    visibility = ["//visibility:public"],
+)

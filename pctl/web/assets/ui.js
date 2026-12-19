@@ -47,7 +47,7 @@ export function button(action, text, glyph, kind = '', name = '', id = '') {
 const labels = {
   running: '运行中', stopped: '已停止', unhealthy: '异常', exited: '异常退出',
   draft: '待部署', failed: '部署失败', deploying: '部署中', partial: '部分运行',
-  starting: '启动中', stopping: '停止中', restarting: '重启中', unknown: '未知',
+  updating: '更新中', starting: '启动中', stopping: '停止中', restarting: '重启中', unknown: '未知',
 };
 
 export function badge(state) {

@@ -87,6 +87,11 @@ fn router(app: Console) -> Router {
         .route("/api/v1/version", get(api::version))
         .route("/api/v1/clusters", get(api::list).post(api::create))
         .route("/api/v1/clusters/:name", get(api::show))
+        .route(
+            "/api/v1/clusters/:name/pools",
+            get(api::list_pools).post(api::create_pool),
+        )
+        .route("/api/v1/clusters/:name/pools/:pool", get(api::show_pool))
         .route("/api/v1/clusters/:name/:action", post(api::cluster_action))
         .route("/api/v1/clusters/:name/instances/:id/logs", get(api::logs))
         .route(

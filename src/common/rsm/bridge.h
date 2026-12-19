@@ -17,7 +17,7 @@ void bridge(uint32_t op_type,
             const Request& request,
             Response* response,
             std::move_only_function<void(Status)> cb) {
-    auto op = new common::ContainerOp<ContainerType, Request, Response>(
+    OpPtr op = new common::ContainerOp<ContainerType, Request, Response>(
         version, op_type, rsm, request, response, [cb = std::move(cb)](Status status) mutable {
             cb(std::move(status));
         });

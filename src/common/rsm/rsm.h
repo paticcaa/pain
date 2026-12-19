@@ -28,14 +28,6 @@ public:
     void apply(const braft::Task& task);
     void on_apply(braft::Iterator& iter) override;
 
-    struct SnapshotArg {
-        braft::SnapshotWriter* writer;
-        braft::Closure* done;
-        ContainerPtr container;
-    };
-
-    static void* save_snapshot(void* arg);
-
     void on_snapshot_save(braft::SnapshotWriter* writer, braft::Closure* done) override;
 
     int on_snapshot_load(braft::SnapshotReader* reader) override;

@@ -104,22 +104,6 @@ impl Cluster {
         self.endpoint(&self.instances[0])
     }
 
-    pub fn peers(&self) -> Vec<SocketAddrV4> {
-        self.instances
-            .iter()
-            .filter(|i| i.role == Role::Deva)
-            .map(|i| self.endpoint(i))
-            .collect()
-    }
-
-    pub fn peer_list(&self) -> String {
-        self.peers()
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
     pub fn instance(&self, id: &str) -> Result<&Instance> {
         self.instances
             .iter()

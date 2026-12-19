@@ -7,6 +7,7 @@ cc_binary(
     linkopts = PAIN_LINKOPTS,
     deps = [
         "//src/base:pain_base",
+        "//src/common:cluster",
         "//src/manusya:manusya_core",
         "@brpc",
     ],

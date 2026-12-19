@@ -1,57 +1,146 @@
 #include "deva/rsm.h"
 
-#include <braft/raft.h>          // braft::Node braft::StateMachine
-#include <braft/storage.h>       // braft::SnapshotWriter
-#include <braft/util.h>          // braft::AsyncClosureGuard
-#include <brpc/controller.h>     // brpc::Controller
-#include <brpc/server.h>         // brpc::Server
-#include <butil/sys_byteorder.h> // butil::NetToHost32
-#include <fcntl.h>               // open
-#include <gflags/gflags.h>       // DEFINE_*
 #include <pain/base/plog.h>
-#include <sys/types.h> // O_CREAT
+#include <algorithm>
+#include <fmt/ranges.h>
+#include "common/cluster/range.h"
 #include "common/rocksdb_store.h"
 #include "deva/deva.h"
 
-DEFINE_bool(rsm_check_term, true, "Check if the leader changed to another term");
-DEFINE_bool(rsm_disable_cli, false, "Don't allow raft_cli access this node");
-DEFINE_bool(rsm_log_applied_task, false, "Print notice log when a task is applied");
-DEFINE_int32(rsm_election_timeout_ms, 5000, "Start election in such milliseconds if disconnect with the leader");
-DEFINE_int32(rsm_snapshot_interval, 30, "Interval between each snapshot");
-DEFINE_string(rsm_conf, "", "Initial configuration of the replication group");
-DEFINE_string(rsm_data_path, "./data", "Path of data stored on");
-DEFINE_string(rsm_listen_address, "127.0.0.1:8001", "Listen address of deva");
+DEFINE_bool(rsm_disable_cli, false, "Disallow raft_cli access to this node");
+DEFINE_int32(rsm_snapshot_interval, 30, "Interval between snapshots in seconds");
 
 namespace pain::deva {
 
-common::RsmPtr default_rsm() {
-    std::string data_path = FLAGS_rsm_data_path + "/data";
-    butil::EndPoint addr;
-    std::string group = "default";
-    int r = butil::str2endpoint(FLAGS_rsm_listen_address.c_str(), &addr);
-    if (r != 0) {
-        PLOG_ERROR(("desc", "invalid xbs-meta address")("address", FLAGS_rsm_listen_address));
-        BOOST_ASSERT_MSG(false, "invalid xbs-meta address");
-    }
-    braft::NodeOptions node_options;
-    if (node_options.initial_conf.parse_from(FLAGS_rsm_conf) != 0) {
-        LOG(ERROR) << "Fail to parse configuration `" << FLAGS_rsm_conf << '\'';
-        BOOST_ASSERT_MSG(false, "Fail to parse configuration");
-    }
-    node_options.election_timeout_ms = FLAGS_rsm_election_timeout_ms;
-    node_options.node_owns_fsm = false;
-    node_options.snapshot_interval_s = FLAGS_rsm_snapshot_interval;
-    std::string prefix = "local://" + FLAGS_rsm_data_path;
-    node_options.log_uri = fmt::format("{}/{}/log", prefix, group);
-    node_options.raft_meta_uri = fmt::format("{}/{}/raft_meta", prefix, group);
-    node_options.snapshot_uri = fmt::format("{}/{}/snapshot", prefix, group);
-    node_options.disable_cli = FLAGS_rsm_disable_cli;
+PartitionManager::PartitionManager(std::string address, std::string data_path, int election_timeout_ms) :
+    _address(std::move(address)),
+    _data_path(std::move(data_path)),
+    _election_timeout_ms(election_timeout_ms),
+    _worker([this](std::stop_token stop) {
+        run(stop);
+    }) {}
 
-    std::string rocksdb_path = fmt::format("{}/{}/db", prefix, group);
+PartitionManager::~PartitionManager() {
+    stop();
+}
+
+void PartitionManager::assign(const proto::Partition& partition) {
+    std::lock_guard lock(_mutex);
+    if (!_replicas.contains(partition.id()) && _pending.try_emplace(partition.id(), partition).second) {
+        _queued.notify_one();
+    }
+}
+
+void PartitionManager::run(std::stop_token stop) {
+    std::unique_lock lock(_mutex);
+    while (_queued.wait(lock, stop, [this] {
+        return !_pending.empty();
+    }) && !stop.stop_requested()) {
+        // Leave the ID pending during I/O so repeated heartbeats cannot enqueue it twice.
+        auto partition = _pending.begin()->second;
+        lock.unlock();
+        auto status = start_replica(partition);
+        if (!status.ok()) {
+            PLOG_ERROR(("desc", "failed to start partition")("group", partition.group())("error", status.error_str()));
+        }
+        lock.lock();
+        _pending.erase(partition.id());
+    }
+}
+
+Status PartitionManager::start_replica(const proto::Partition& partition) {
+    const auto& group = partition.group();
+    if (partition.id() == 0 || group.empty() ||
+        group.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
+            std::string::npos ||
+        (!partition.end_key().empty() && partition.start_key() >= partition.end_key())) {
+        return Status(EINVAL, "Invalid partition assignment");
+    }
+    butil::EndPoint address;
+    braft::NodeOptions options;
+    if (butil::str2endpoint(_address.c_str(), &address) != 0 ||
+        options.initial_conf.parse_from(fmt::format("{}", fmt::join(partition.peers(), ","))) != 0 ||
+        !options.initial_conf.contains(braft::PeerId(address)) ||
+        options.initial_conf.size() != static_cast<size_t>(partition.peers_size())) {
+        return Status(EINVAL, "Invalid Raft configuration for MS %s", _address.c_str());
+    }
+
+    const auto base = fmt::format("{}/{}", _data_path, group);
+    options.election_timeout_ms = _election_timeout_ms;
+    options.node_owns_fsm = false;
+    options.snapshot_interval_s = FLAGS_rsm_snapshot_interval;
+    options.log_uri = "local://" + base + "/log";
+    options.raft_meta_uri = "local://" + base + "/raft_meta";
+    options.snapshot_uri = "local://" + base + "/snapshot";
+    options.disable_cli = FLAGS_rsm_disable_cli;
     common::RocksdbStorePtr store;
-    auto status = common::RocksdbStore::open(rocksdb_path.c_str(), &store);
-    BOOST_ASSERT_MSG(status.ok(), "Fail to open rocksdb store");
-    return new common::Rsm(addr, group, node_options, new Deva(store));
+    auto status = common::RocksdbStore::open((base + "/db").c_str(), &store);
+    if (!status.ok()) {
+        return status;
+    }
+    boost::intrusive_ptr<Deva> deva = new Deva(store);
+    status = deva->load();
+    if (!status.ok()) {
+        return status;
+    }
+    common::RsmPtr rsm = new common::Rsm(address, group, options, deva);
+    if (rsm->start() != 0) {
+        return Status(EIO, "Failed to start Raft group %s", group.c_str());
+    }
+    std::lock_guard lock(_mutex);
+    _replicas.emplace(partition.id(), Replica{partition, std::move(rsm)});
+    return Status::OK();
+}
+
+void PartitionManager::report(proto::asura::HeartbeatRequest* request) const {
+    std::lock_guard lock(_mutex);
+    for (const auto& [id, replica] : _replicas) {
+        auto* report = request->add_replicas();
+        report->set_partition_id(id);
+        report->set_leader(replica.rsm->is_leader());
+    }
+}
+
+Status PartitionManager::lookup(uint32_t id, std::string_view path, common::RsmPtr* rsm) const {
+    std::string normalized;
+    auto status = cluster::normalize(path, &normalized);
+    if (!status.ok() || normalized != path) {
+        return Status(EINVAL, "Expected a canonical absolute path");
+    }
+    std::lock_guard lock(_mutex);
+    auto it = _replicas.find(id);
+    if (it == _replicas.end()) {
+        return Status(ENOENT, "Partition %u is not hosted on this MS", id);
+    }
+    const auto& replica = it->second;
+    const auto& part = replica.partition;
+    if (!cluster::contains(part, path)) {
+        return Status(EINVAL, "Path outside partition %u", id);
+    }
+    if (!replica.rsm->is_leader()) {
+        return Status(EREMCHG, "Partition leader changed");
+    }
+    *rsm = replica.rsm;
+    return Status::OK();
+}
+
+void PartitionManager::stop() {
+    if (_worker.joinable()) {
+        _worker.request_stop();
+        _worker.join();
+    }
+    std::map<uint32_t, Replica> replicas;
+    {
+        std::lock_guard lock(_mutex);
+        _pending.clear();
+        replicas.swap(_replicas);
+    }
+    for (auto& [id, replica] : replicas) {
+        replica.rsm->shutdown();
+    }
+    for (auto& [id, replica] : replicas) {
+        replica.rsm->join();
+    }
 }
 
 } // namespace pain::deva

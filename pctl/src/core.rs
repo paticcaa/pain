@@ -3,10 +3,10 @@
 use crate::error::{Error, Result};
 use crate::model::{Instance, Release, Role};
 use crate::store::{Entry, read_json};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::BufReader;
 use std::net::SocketAddrV4;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -14,7 +14,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MANIFEST: &str = "pain-core.json";
-const MANAGEMENT_API: u32 = 1;
+const MANAGEMENT_API: u32 = 2;
+const DISCOVERY: &str = "asura.servers";
+const IDENTITY: &str = "identity.pb";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
     read_json(&dir.join(MANIFEST))
@@ -80,34 +82,35 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
             entry.config.tracing
         ),
     ];
-    if instance.role == Role::Deva {
-        args.push(format!("--rsm_conf={}", entry.config.peer_list()));
+    if instance.role != Role::Asura {
+        args.push(format!(
+            "--rs_address=file://{}",
+            entry.dir.join(DISCOVERY).display()
+        ));
+        args.push(format!("--identity_file={IDENTITY}"));
     }
     args
 }
 
-fn sad(entry: &Entry, args: &[&str]) -> Result<Value> {
+fn asura(entry: &Entry, args: &[&str]) -> Result<Value> {
     let mut cmd = Command::new(entry.bin().join("sad"));
     cmd.args(["--log-level", "error"]);
     if !entry.config.tracing {
         cmd.arg("--no-trace-export");
     }
     let mut child = cmd
+        .arg("asura")
         .args(args)
+        .args(["--host", &entry.config.asura().to_string()])
         .current_dir(&entry.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let stdout = child.stdout.take().expect("piped stdout");
-    let output = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
-    });
-    let deadline = Instant::now() + Duration::from_secs(if args[0] == "deva" { 4 } else { 12 });
+    // Drain the pipe while sad runs. A complete topology can span many pools.
+    let output = std::thread::spawn(move || serde_json::from_reader(BufReader::new(stdout)));
+    let deadline = Instant::now() + Duration::from_secs(12);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -115,113 +118,224 @@ fn sad(entry: &Entry, args: &[&str]) -> Result<Value> {
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::Failed(format!("sad {} timed out", args[1])));
+            return Err(Error::Failed(format!("sad {} timed out", args[0])));
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    let bytes = output
+    let data: Value = output
         .join()
-        .map_err(|_| Error::Failed("Could not read sad output".into()))??;
-    let data: Value = serde_json::from_slice(&bytes).map_err(|_| {
-        Error::Failed(format!(
-            "sad {} returned invalid JSON ({status}). Check sad.log",
-            args[1]
-        ))
-    })?;
+        .map_err(|_| Error::Failed("Could not read sad output".into()))?
+        .map_err(|_| {
+            Error::Failed(format!(
+                "sad {} returned invalid JSON ({status}). Check sad.log",
+                args[0]
+            ))
+        })?;
     if !status.success() || data["header"]["status"].as_i64() != Some(0) {
         let message = data["header"]["message"]
             .as_str()
             .unwrap_or("invalid response");
-        return Err(Error::Failed(format!("sad {}: {message}", args[1])));
+        let detail = format!("sad {}: {message}", args[0]);
+        return Err(
+            match data["header"]["status"]
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+            {
+                Some(libc::ENOENT) => Error::NotFound(detail),
+                Some(libc::EINVAL) => Error::Invalid(detail),
+                Some(libc::EEXIST | libc::ENOSPC | libc::EAGAIN) => Error::Conflict(detail),
+                _ => Error::Failed(detail),
+            },
+        );
     }
     Ok(data)
 }
 
-pub fn leader(entry: &Entry) -> Result<SocketAddrV4> {
-    let data = sad(
-        entry,
-        &["deva", "leader", "--peers", &entry.config.peer_list()],
-    )?;
-    data["leader"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .filter(|addr| entry.config.peers().contains(addr))
-        .ok_or_else(|| Error::Failed("No known Deva leader".into()))
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Node {
+    pub id: String,
+    pub endpoint: SocketAddrV4,
+    pub role: String,
 }
 
-pub fn wait_for_leader(entry: &Entry) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match leader(entry) {
-            Ok(_) => return Ok(()),
-            Err(e) if Instant::now() >= deadline => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(400)),
-        }
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Membership {
+    pub node: Node,
+    pub online: bool,
+    pub last_heartbeat_ms: u64,
+    pub replica_count: u32,
+    pub leader_count: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Partition {
+    pub id: u32,
+    pub group: String,
+    pub start_key: String,
+    pub end_key: String,
+    pub peers: Vec<SocketAddrV4>,
+    pub leader: String,
+    pub active_peers: Vec<SocketAddrV4>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pool {
+    pub name: String,
+    pub id: String,
+    pub replica_count: u32,
+    pub partitions: Vec<Partition>,
+    pub ready: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Topology {
+    pub cluster_id: String,
+    pub initialized: bool,
+    pub nodes: Vec<Membership>,
+    pub pools: Vec<Pool>,
+}
+
+impl Topology {
+    pub fn member(&self, entry: &Entry, instance: &Instance) -> Option<&Membership> {
+        let role = member_role(instance.role)?;
+        let endpoint = entry.config.endpoint(instance);
+        self.nodes
+            .iter()
+            .find(|m| m.node.endpoint == endpoint && m.node.role.eq_ignore_ascii_case(role))
+    }
+
+    pub fn online(&self, entry: &Entry, instance: &Instance) -> bool {
+        instance.role == Role::Asura || self.member(entry, instance).is_some_and(|m| m.online)
+    }
+
+    pub fn joined(&self, entry: &Entry, instance: &Instance) -> bool {
+        let endpoint = entry.config.endpoint(instance);
+        self.online(entry, instance)
+            && (instance.role != Role::Deva
+                || self.pools.iter().flat_map(|p| &p.partitions).all(|part| {
+                    !part.peers.contains(&endpoint) || part.active_peers.contains(&endpoint)
+                }))
+    }
+
+    pub fn ready(&self, entry: &Entry) -> bool {
+        self.initialized
+            && entry.config.instances.iter().all(|i| self.joined(entry, i))
+            && self.pools.iter().all(|p| p.ready)
     }
 }
 
-fn registered(entry: &Entry) -> Result<HashSet<SocketAddrV4>> {
-    let data = sad(
-        entry,
-        &[
-            "asura",
-            "list-deva",
-            "--host",
-            &entry.config.asura().to_string(),
-        ],
-    )?;
-    let mut addresses = HashSet::new();
-    if let Some(servers) = data.get("deva_servers") {
-        for server in servers
-            .as_array()
-            .ok_or_else(|| Error::Failed("Invalid deva_servers".into()))?
-        {
-            let ip = server["ip"].as_str().and_then(|s| s.parse().ok());
-            let port = server["port"].as_u64().and_then(|p| p.try_into().ok());
-            let addr = ip
-                .zip(port)
-                .map(|(ip, port)| SocketAddrV4::new(ip, port))
-                .ok_or_else(|| Error::Failed("Invalid registered Deva endpoint".into()))?;
-            if !addresses.insert(addr) {
-                return Err(Error::Conflict(format!(
-                    "Duplicate Deva registration: {addr}"
-                )));
-            }
-        }
+fn member_role(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Asura => None,
+        Role::Deva => Some("ms"),
+        Role::Manusya => Some("cs"),
     }
-    Ok(addresses)
 }
 
-pub fn reconcile(entry: &Entry) -> Result<()> {
-    // register-deva generates a new UUID on every call. Always re-read before
-    // retrying so a lost response cannot result in duplicate registrations.
-    let known = registered(entry)?;
-    let expected: HashSet<_> = entry.config.peers().into_iter().collect();
-    for missing in expected.difference(&known) {
-        let data = sad(
-            entry,
-            &[
-                "asura",
-                "register-deva",
-                "--host",
-                &entry.config.asura().to_string(),
-                "--ip",
-                &missing.ip().to_string(),
-                "--port",
-                &missing.port().to_string(),
-            ],
-        )?;
-        let result = &data["results"][0];
-        if !result.is_object() || result["code"].as_i64().unwrap_or(0) != 0 {
-            return Err(Error::Failed(format!(
-                "Failed to register {missing}: {result}"
+pub fn topology(entry: &Entry) -> Result<Topology> {
+    check_release(&entry.bin())?;
+    Ok(serde_json::from_value(asura(entry, &["get-cluster"])?)?)
+}
+
+pub fn publish(entry: &Entry) -> Result<()> {
+    crate::store::atomic_write(
+        &entry.dir.join(DISCOVERY),
+        format!("{}\n", entry.config.asura()).as_bytes(),
+        0o600,
+    )
+}
+
+pub fn register_members(entry: &Entry) -> Result<String> {
+    let cluster = topology(entry)?;
+    for instance in &entry.config.instances {
+        let Some(role) = member_role(instance.role) else {
+            continue;
+        };
+        let identity = entry.work(instance).join(IDENTITY);
+        if cluster.member(entry, instance).is_some() && !identity.is_file() {
+            return Err(Error::Conflict(format!(
+                "Missing identity for registered {}",
+                instance.id
             )));
         }
+        asura(
+            entry,
+            &[
+                "register-node",
+                "--cluster-id",
+                &cluster.cluster_id,
+                "--role",
+                role,
+                "--endpoint",
+                &entry.config.endpoint(instance).to_string(),
+                "--identity-file",
+                identity
+                    .to_str()
+                    .ok_or_else(|| Error::Invalid("Invalid identity path".into()))?,
+            ],
+        )?;
     }
-    if registered(entry)? != expected {
-        return Err(Error::Conflict(
-            "Asura's registrations differ from the configured Deva peers".into(),
-        ));
-    }
+    Ok(cluster.cluster_id)
+}
+
+pub fn initialize(entry: &Entry, cluster_id: &str) -> Result<()> {
+    asura(entry, &["initialize-cluster", "--cluster-id", cluster_id])?;
     Ok(())
+}
+
+fn wait<T>(
+    description: &str,
+    mut query: impl FnMut() -> Result<T>,
+    ready: impl Fn(&T) -> bool,
+) -> Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let result = query()?;
+        if ready(&result) {
+            return Ok(result);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Failed(format!(
+                "Timed out waiting for {description}"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+pub fn wait_for(entry: &Entry, description: &str, ready: impl Fn(&Topology) -> bool) -> Result<()> {
+    wait(description, || topology(entry), ready).map(|_| ())
+}
+
+pub fn get_pool(entry: &Entry, name: &str) -> Result<Pool> {
+    check_release(&entry.bin())?;
+    let mut response = asura(entry, &["get-pool", "--name", name])?;
+    Ok(serde_json::from_value(response["pool"].take())?)
+}
+
+pub fn create_pool(
+    entry: &Entry,
+    name: &str,
+    replicas: Option<u32>,
+    split_keys: &[String],
+) -> Result<Pool> {
+    check_release(&entry.bin())?;
+    let mut args = vec!["create-pool", "--name", name];
+    let count = replicas.map(|n| n.to_string());
+    if let Some(ref count) = count {
+        args.extend(["--replicas", count]);
+    }
+    for key in split_keys {
+        args.extend(["--split-key", key]);
+    }
+    let mut response = asura(entry, &args)?;
+    let pool: Pool = serde_json::from_value(response["pool"].take())?;
+    if pool.ready {
+        return Ok(pool);
+    }
+    wait(
+        &format!("pool {name} leaders"),
+        || get_pool(entry, name),
+        |p| p.id == pool.id && p.ready,
+    )
 }

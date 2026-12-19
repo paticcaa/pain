@@ -1,0 +1,13 @@
+diff --git a/src/braft/node.cpp b/src/braft/node.cpp
+--- a/src/braft/node.cpp
++++ b/src/braft/node.cpp
+@@ -553,9 +553,3 @@ int NodeImpl::init(const NodeOptions& options) {
+-    // init stable meta and check term
+-    if (init_meta_storage() != 0) {
+-        LOG(ERROR) << "node " << _group_id << ":" << _server_id
+-                   << " init_meta_storage failed";
+-        return -1;
+-    }
+     // first start, we can vote directly
+     if (_current_term == 1 && _voted_id.is_empty()) {
+         _follower_lease.reset();

@@ -17,8 +17,9 @@ pctl web start --open
 
 1. 打开 **集群管理**，点击 **创建集群**，输入名称，例如 `dev`。
 2. 点击 **保存配置**。默认拓扑为 1 个 Asura、3 个 Deva、1 个 Manusya。此时只有待部署配置，可以编辑、复制或删除。
-3. 确认地址和端口后，点击 **部署并启动**。详情页会显示安装、启动、选主、注册和健康检查的进度。刷新或关闭浏览器不会取消已经提交的操作。
-4. 当状态显示 **运行中**，核对 5 个进程和 Raft Leader，复制 **接入地址** 提供给 SDK。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
+3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Asura，注册所有 Deva 和 Manusya，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
+4. 当状态显示 **运行中**，核对 5 个进程和 4 个成员的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
+5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对各范围的副本和 Leader。把集群的 **接入地址** 和 Pool 名称交给 SDK。
 
 **访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用登录。所有能访问控制台的人都可以读取日志、启停进程、删除集群。请仅在受信网络开放端口。主机和来源检查用于限制跨站浏览器请求，不能代替身份认证。
 
@@ -33,6 +34,9 @@ pctl web start --open
 pctl cluster create dev
 pctl cluster show dev
 pctl cluster deploy dev
+pctl pool create streams --cluster dev
+pctl pool list --cluster dev
+pctl pool show streams --cluster dev
 pctl cluster list
 pctl instance list --cluster dev
 pctl instance logs deva-2 --cluster dev --tail 80
@@ -45,10 +49,10 @@ pctl instance restart asura-1 --cluster dev
 | 操作 | 规则 |
 | --- | --- |
 | 创建、编辑 | 名称为 1 至 48 个 ASCII 字母、数字、下划线或短横线，以字母或数字开头。只能编辑尚未安装核心程序的配置。 |
-| 高级配置 | `--host` 指定本机私有或回环 IPv4。`--devas` 为 1 到 31，建议用奇数。`--manusyas` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
+| 高级配置 | `--host` 指定本机私有或回环 IPv4。`--devas` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Deva。`--manusyas` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
 | 端口 | 自动分配从 Asura 8201、Deva 8001、Manusya 8101 开始。可重复传入 `--port deva-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
 | 复制 | `pctl cluster copy dev test` 生成待部署配置，保留地址、实例数量和追踪选项，重新分配端口。新集群不会继承源集群的数据、日志或核心副本。 |
-| 部署和恢复 | `cluster deploy` 可重复执行。保留已启动的实例，检查并补齐缺失的 Deva 注册。`cluster start` 用于恢复已部署集群。程序不会自动重启异常退出的进程。 |
+| 部署和恢复 | `cluster deploy` 可重复执行。保留已启动的实例，复用原有 MS 和 CS 身份，恢复已创建的分片。`cluster start` 用于恢复已部署集群。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
 例如，部署第二个集群之前可修改它的规格。
@@ -59,9 +63,24 @@ pctl cluster edit test --devas 3 --manusyas 2 --port deva-1=8501
 pctl cluster deploy test
 ```
 
+### Pool 创建与恢复
+
+每个 Pool 拥有独立的路径空间。名称遵循集群名的字符和长度规则。默认创建 12 个按路径字典序排列的分片，每个分片是一个独立的 Raft 组，每组有 3 个不同的 MS 副本。没有足够的在线 MS 时建池会失败。单 MS 测试环境可以显式选择单副本，该配置无法容忍节点故障。
+
+```bash
+# 使用 3 个连续范围，边界分别是 /db/t100/ 和 /db/t200/
+pctl pool create tables --cluster dev --split-key /db/t100/ --split-key /db/t200/
+# 单副本测试池
+pctl pool create scratch --cluster dev --replicas 1
+```
+
+`--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。详见[集群与 Pool 设计](cluster-and-pools.md)。
+
+Asura 保存放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
+
 ### 停止与删除
 
-停止 Deva 后，如果健康副本数无法保持多数派，CLI 会要求确认实例名。停止或重启活动的 Manusya 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
+停止 Deva 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Manusya 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
 
 停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**仅在确定要清除目标集群的全部数据和日志时执行删除。**
 
@@ -75,16 +94,63 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-SDK 使用 Asura 的接入地址查询 Deva 列表。内网客户端需要能够到达接入地址及返回的各个 Deva 地址。使用 `PCTL_CLUSTER` 可让仓库示例脚本读取所选集群实际分配的端口。
+SDK 使用 Asura 的接入地址和 Pool 名称查询分片路由。内网客户端需要能够到达接入地址及返回的各个 Deva 地址。下面的示例先创建再打开同一条 Stream，父路径无需单独创建。
 
 ```bash
 ./z.py build pain_demo
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal --nocreate
 ```
 
-在其他主机运行客户端时，将控制台给出的地址传给 `pain::FileSystem::create` 或示例程序的 `--filesystem`。当前 SDK 在进程内使用名为 `default` 的 Raft 路由组。并行访问不同集群时请使用独立客户端进程。示例可验证 SDK 的服务发现和打开文件流程，当前核心的文件流读写仍在开发中。
+在其他主机运行客户端时，将地址和 Pool 名称传给 `pain::FileSystem::create(uri, "streams", &fs)` 或示例的 `--filesystem` 和 `--pool`。省略 Pool 的旧调用方式选择名称为 `default` 的已有 Pool。SDK 不会自动建池。示例只验证元数据创建和打开，文件流读写仍在开发中。
 
-业务命令仍由 `sad` 提供。`pctl` 调用 `sad deva leader` 查询 Leader，使用 `sad asura list-deva` 和 `sad asura register-deva` 核对注册。部署时按 `IP:端口` 去重并复查结果，避免因重试创建多份注册。
+### 服务发现和成员身份
+
+Asura 是 RS，Deva 是 MS，Manusya 是 CS。pctl 将 Asura 地址写入集群目录的 `asura.servers`。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/asura.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--rs_address=consul://pain-dev-asura`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+
+手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和本地 MS 参与相同的分片放置和多数派计算。pctl 只管理本地配置中的进程。集群停机时需要单独停止外部进程。
+
+每个节点使用独立的 `identity.pb`，其中包含集群 ID、节点 ID、角色、监听地址和凭据。注册工具以仅属主可读写的权限保存文件，重复注册会核对并复用它。妥善保管此文件和 Asura 的数据目录。禁止在不同实例间共用身份。当前管理 RPC 没有管理员鉴权，请把服务端口限制在可信网络内。
+
+MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--heartbeat_interval_ms` 和 RS 参数 `--heartbeat_timeout_ms` 可调整周期与超时。重启 RS 后会从 RocksDB 读取集群身份、成员和 Pool 放置方案，等待新的心跳确认在线状态和分片 Leader。
+
+### 手动管理独立实例
+
+使用 pctl 时，部署命令会完成注册和初始化。手动部署时，将 `output/bin` 的绝对路径加入两个终端的 `PATH`，在同一个空目录中操作。每个进程使用独立的子目录。
+
+先在第一个终端启动 RS，保持进程运行。
+
+```bash
+mkdir -p rs
+(cd rs && exec asura --asura_listen_address=127.0.0.1:8201 --base_tracer_otlp_http_exporter_enable=false)
+```
+
+等 RS 开始监听后，在第二个终端注册一个 MS 和一个 CS，再启动这两个节点。
+
+```bash
+rs=127.0.0.1:8201
+rootserver() {
+    sad --log-level error --no-trace-export asura "$@" --host "$rs"
+}
+cluster_id=$(rootserver get-cluster | python3 -c 'import json,sys; print(json.load(sys.stdin)["cluster_id"])')
+mkdir -p ms cs
+rootserver register-node --cluster-id "$cluster_id" --role ms --endpoint 127.0.0.1:8001 --identity-file ms/identity.pb
+rootserver register-node --cluster-id "$cluster_id" --role cs --endpoint 127.0.0.1:8101 --identity-file cs/identity.pb
+
+(cd ms && exec deva --rs_address="$rs" --rsm_listen_address=127.0.0.1:8001 --base_tracer_otlp_http_exporter_enable=false) &
+(cd cs && exec manusya --rs_address="$rs" --manusya_listen_address=127.0.0.1:8101 --base_tracer_otlp_http_exporter_enable=false) &
+rootserver get-cluster
+```
+
+检查 `get-cluster` 的 `nodes`，等两个成员的 `online` 均为 `true` 后，在同一终端初始化集群并创建单副本测试池。
+
+```bash
+rootserver initialize-cluster --cluster-id "$cluster_id"
+rootserver create-pool --name streams --replicas 1
+rootserver get-pool --name streams
+```
+
+`sad asura create-pool` 返回的是已保存的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error deva leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
 
 ## 版本与目录
 
@@ -96,7 +162,7 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh
 
 `./z.py build pain_web` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 1`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示可用于**新部署**的核心版本。首次部署先校验核心包的 `management_api` 和四个可执行文件，再将副本安装到集群的 `bin/`。当前支持 `management_api = 2`。旧版固定 Raft 组的数据和成员记录没有自动迁移，请保留原有目录和匹配的管理程序，在新集群验证新版。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 `--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`asura`、`deva`、`manusya` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，每个集群都需要独立的程序副本和数据空间。
 
@@ -107,12 +173,13 @@ $PCTL_HOME/
   clusters/dev/
     cluster.toml         版本化拓扑
     deployment.json      最近一次操作、步骤和错误
+    asura.servers        本集群的 RS 发现地址
     bin/                 固定的核心发行版
     asura-1/             每个实例独立的 PID 记录、日志和数据
-    deva-1/
+    deva-1/              identity.pb 和 data/<group>/ 下的分片日志、快照与元数据
     deva-2/
     deva-3/
-    manusya-1/
+    manusya-1/           identity.pb 和实例日志
 ```
 
 控制台只通过白名单内的 `pctl --json` 命令操作集群。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
@@ -125,7 +192,7 @@ $PCTL_HOME/
 {"api_version":1,"ok":true,"data":{"clusters":[],"unavailable":[]}}
 ```
 
-`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`leader`、`leader_error`、`instances` 和 `deployment`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。`stop_warning` 说明当前操作可能造成的影响。
+`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。`stop_warning` 说明当前操作可能造成的影响。
 
 失败时进程返回非零退出码，读取 `error.code` 与 `error.message`。`confirmation_required` 还包含 `reason` 和 `confirm`，只有获得用户对相应目标和风险的授权后才能传入 `--confirm`。`conflict` 可能表示端口被占用、操作并发或版本不兼容。先读最新状态和具体错误，避免并发重试。将日志当作诊断数据处理。
 

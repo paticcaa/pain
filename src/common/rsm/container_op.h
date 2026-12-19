@@ -14,22 +14,18 @@ class OpClosure : public braft::Closure {
 public:
     OpClosure(OpPtr op, std::shared_ptr<opentelemetry::trace::Span> span) : _op(op), _span(span) {}
 
+    void apply(int64_t index) {
+        opentelemetry::trace::Scope scope(_span);
+        status() = _op->on_apply(index);
+    }
+
     void Run() override {
         opentelemetry::trace::Scope scope(_span);
         std::unique_ptr<OpClosure> guard(this);
-        if (status().ok()) {
-            _op->on_apply(_index);
-            return;
-        }
         _op->on_finish(status());
     }
 
-    void set_index(int64_t index) {
-        _index = index;
-    }
-
 private:
-    int64_t _index = 0;
     OpPtr _op;
     std::shared_ptr<opentelemetry::trace::Span> _span;
 };
@@ -74,16 +70,15 @@ public:
             task.expected_term = -1;
             _rsm->apply(task);
         } else {
-            on_apply(0);
+            on_finish(on_apply(0));
         }
     }
 
-    void on_apply(int64_t index) override {
+    Status on_apply(int64_t index) override {
         PLOG_DEBUG(("desc", "on apply op")("type", _type)("index", index));
         auto container = _rsm->container();
         auto c = static_cast<ContainerType*>(container.get());
-        auto status = c->process(_version, &_request, _response, index);
-        on_finish(std::move(status));
+        return c->process(_version, &_request, _response, index);
     }
 
     void encode(IOBuf* buf) override {

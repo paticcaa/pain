@@ -6,7 +6,10 @@
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "list://192.168.10.1:8001,192.168.10.2:8001,192.168.10.3:8001", "filesystem");
+DEFINE_string(filesystem, "127.0.0.1:8201", "RootServer endpoint or discovery URI");
+DEFINE_string(pool, "default", "Existing pool name");
+DEFINE_string(path, "/hello.txt", "Absolute stream path");
+DEFINE_bool(create, true, "Create a new stream, or use --nocreate to open an existing one");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -18,35 +21,19 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), &fs);
+    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), FLAGS_pool.c_str(), &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileSystem> fs_guard(fs);
     pain::FileStream* file = nullptr;
-    srand(time(nullptr));
-    int32_t random_index = rand() % 10; // NOLINT
-    std::string file_name = fmt::format("/hello-{}.txt", random_index);
-    std::cout << "open file: " << file_name << std::endl;
-    status = fs->open(file_name.c_str(), O_CREAT | O_WRONLY, &file);
+    status = fs->open(FLAGS_path.c_str(), FLAGS_create ? O_CREAT | O_WRONLY : O_RDONLY, &file);
     if (!status.ok()) {
         std::cerr << "open file failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
-    pain::proto::FileService::Stub stub(file);
-    pain::Controller cntl;
-    pain::proto::AppendRequest request;
-    pain::proto::AppendResponse response;
-    cntl.request_attachment().append("hello world");
-    stub.Append(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        file->close();
-        std::cerr << "append failed: " << cntl.ErrorText() << std::endl;
-        return 1;
-    }
-    std::cout << "append success, offset: " << response.offset() << std::endl;
-    file->close();
+    std::cout << "opened " << FLAGS_pool << " " << FLAGS_path << std::endl;
     return 0;
 }

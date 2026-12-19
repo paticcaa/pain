@@ -46,33 +46,18 @@ butil::Status call_rpc(const char* group,
 
     SPAN("deva", span);
 
-    braft::PeerId leader;
-
-    while (true) {
+    // A redirect is safe to retry. Never replay an ambiguous transport failure.
+    constexpr int kAttempts = 3;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
         braft::PeerId leader;
-        {
-            SPAN("deva", select_leader_span, "select-leader");
-            // Select leader of the target group from RouteTable
-            if (braft::rtb::select_leader(group, &leader) != 0) {
-                // Leader is unknown in RouteTable. Ask RouteTable to refresh leader
-                // by sending RPCs.
-                SPAN("deva", refresh_leader_span, "refresh-leader");
-                butil::Status st = braft::rtb::refresh_leader(group, connect_timeout_ms);
-                if (!st.ok()) {
-                    // Not sure about the leader, sleep for a while and the ask again.
-                    PLOG_WARN(("desc", "Fail to refresh leader")("error", st.error_str()));
-                    refresh_leader_span->SetStatus(opentelemetry::trace::StatusCode::kError, st.error_str());
-                    refresh_leader_span->End();
-                    return st;
-                }
-                refresh_leader_span->SetStatus(opentelemetry::trace::StatusCode::kOk);
-                refresh_leader_span->End();
-
-                continue;
+        if (braft::rtb::select_leader(group, &leader) != 0) {
+            auto status = braft::rtb::refresh_leader(group, connect_timeout_ms);
+            if (!status.ok()) {
+                return status;
             }
-
-            select_leader_span->SetStatus(opentelemetry::trace::StatusCode::kOk);
-            select_leader_span->End();
+            if (braft::rtb::select_leader(group, &leader) != 0) {
+                return butil::Status(EAGAIN, "No leader for %s", group);
+            }
         }
 
         ::brpc::Channel channel;
@@ -87,7 +72,6 @@ butil::Status call_rpc(const char* group,
         ::brpc::Controller cntl;
         cntl.set_timeout_ms(timeout_ms);
 
-        std::string span_name = "issue-rpc";
         opentelemetry::trace::StartSpanOptions options;
         options.kind = opentelemetry::trace::SpanKind::kClient;
         SPAN("deva", span, "pain-rpc-call")
@@ -102,32 +86,20 @@ butil::Status call_rpc(const char* group,
         if (cntl.Failed()) {
             response->Clear();
             PLOG_ERROR(("desc", "call rpc failed")("error", cntl.ErrorText()));
-            braft::rtb::update_leader("deva", braft::PeerId());
+            braft::rtb::update_leader(group, braft::PeerId());
             span->SetStatus(opentelemetry::trace::StatusCode::kError, cntl.ErrorText());
             span->End();
             return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
         }
 
-        if (response->header().status() != EREMCHG) {
-            break;
+        const auto& header = response->header();
+        if (header.status() != EREMCHG) {
+            return butil::Status(header.status(), header.message());
         }
-
-        if (response->header().message().empty()) {
-            braft::rtb::update_leader("deva", braft::PeerId());
-            const int64_t sleep_ms = 60000;
-            PLOG_WARN(("desc", "redirect to unknown leader")("sleep_ms", sleep_ms));
-            usleep(sleep_ms);
-            continue;
-        }
-
-        auto& redirect = response->header().message();
-        braft::rtb::update_leader("deva", braft::PeerId(redirect));
-        span->AddEvent("redirect to " + redirect);
-        PLOG_INFO(("desc", "redirect to leader")("leader", redirect));
+        braft::rtb::update_leader(group, braft::PeerId());
+        response->Clear();
     }
-
-    PLOG_DEBUG(("desc", "rpc response")("response", response->DebugString()));
-    return butil::Status::OK();
+    return butil::Status(EAGAIN, "Leader unstable for %s", group);
 }
 
 } // namespace pain::deva

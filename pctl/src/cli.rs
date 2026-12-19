@@ -33,6 +33,9 @@ enum Command {
     /// Manage named clusters. Creation only saves a draft.
     #[command(subcommand)]
     Cluster(ClusterCommand),
+    /// Create and inspect pools in an initialized cluster.
+    #[command(subcommand)]
+    Pool(PoolCommand),
     /// Inspect or control a single process.
     #[command(subcommand)]
     Instance(InstanceCommand),
@@ -77,6 +80,31 @@ enum ClusterCommand {
         name: String,
         #[arg(long)]
         confirm: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PoolCommand {
+    List {
+        #[arg(long)]
+        cluster: String,
+    },
+    Show {
+        name: String,
+        #[arg(long)]
+        cluster: String,
+    },
+    /// Wait for every initial partition to elect a leader.
+    Create {
+        name: String,
+        #[arg(long)]
+        cluster: String,
+        /// Number of distinct MS replicas per partition (default 3).
+        #[arg(long)]
+        replicas: Option<u32>,
+        /// Repeat in strictly increasing order. Omit for 12 initial partitions.
+        #[arg(long = "split-key")]
+        split_keys: Vec<String>,
     },
 }
 
@@ -205,6 +233,38 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
     }
 }
 
+fn pool(store: &Store, command: PoolCommand) -> Result<Value> {
+    match command {
+        PoolCommand::List { cluster } => {
+            let entry = store.get(&cluster)?;
+            lifecycle::require_asura(&entry)?;
+            Ok(json!({"pools": core::topology(&entry)?.pools}))
+        }
+        PoolCommand::Show { name, cluster } => {
+            crate::model::validate_name(&name)?;
+            let entry = store.get(&cluster)?;
+            lifecycle::require_asura(&entry)?;
+            Ok(json!(core::get_pool(&entry, &name)?))
+        }
+        PoolCommand::Create {
+            name,
+            cluster,
+            replicas,
+            split_keys,
+        } => {
+            crate::model::validate_name(&name)?;
+            let (entry, _guard) = store.exclusive(&cluster)?;
+            lifecycle::require_asura(&entry)?;
+            Ok(json!(core::create_pool(
+                &entry,
+                &name,
+                replicas,
+                &split_keys
+            )?))
+        }
+    }
+}
+
 fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
     use InstanceCommand::*;
     let run = |target: Target, action, confirm: Option<String>| {
@@ -256,6 +316,7 @@ fn execute(cli: Cli) -> Result<Value> {
             }))
         }
         Command::Cluster(cmd) => cluster(&store, cmd),
+        Command::Pool(cmd) => pool(&store, cmd),
         Command::Instance(cmd) => instance(&store, cmd),
         Command::Web(cmd) => web::run(&store, cmd),
     }
@@ -296,8 +357,8 @@ fn human(data: &Value) {
             field(data, "endpoint")
         );
         println!(
-            "{:<18} {:<23} {:<9} {:<12} UPTIME",
-            "INSTANCE", "ADDRESS", "PID", "HEALTH"
+            "{:<18} {:<23} {:<9} {:<12} {:<10} HEARTBEAT   REPLICAS   LEADERS",
+            "INSTANCE", "ADDRESS", "PID", "HEALTH", "UPTIME"
         );
         for row in rows {
             let pid = row["pid"]
@@ -308,23 +369,101 @@ fn human(data: &Value) {
                 .as_u64()
                 .map(|n| format!("{n}s"))
                 .unwrap_or_else(|| "-".into());
-            let leader = if row["endpoint"] == data["leader"] {
-                "  Leader"
-            } else {
-                ""
+            let member = &row["membership"];
+            let heartbeat = match member["online"].as_bool() {
+                Some(true) => "online",
+                Some(false) => "offline",
+                None => "-",
             };
             println!(
-                "{:<18} {:<23} {:<9} {:<12} {}{}",
+                "{:<18} {:<23} {:<9} {:<12} {:<10} {heartbeat:<11} {:<10} {}",
                 field(row, "id"),
                 field(row, "endpoint"),
                 pid,
                 field(row, "health"),
                 uptime,
-                leader
+                member["replica_count"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                member["leader_count"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".into())
             );
         }
-        if let Some(err) = data["error"].as_str() {
-            eprintln!("{err}");
+        if let Some(members) = data["external_members"].as_array() {
+            for member in members {
+                println!(
+                    "{:<18} {:<23} {:<9} {:<12} {:<10} {:<11} {:<10} {}",
+                    format!("external {}", field(&member["node"], "role")),
+                    field(&member["node"], "endpoint"),
+                    "-",
+                    "-",
+                    "-",
+                    if member["online"] == true {
+                        "online"
+                    } else {
+                        "offline"
+                    },
+                    member["replica_count"],
+                    member["leader_count"]
+                );
+            }
+        }
+        if let Some(id) = data["cluster_id"].as_str() {
+            println!(
+                "Cluster {id}   initialized={}   pools={}",
+                data["initialized"], data["pool_count"]
+            );
+        }
+        for key in ["error", "topology_error"] {
+            if let Some(err) = data[key].as_str() {
+                eprintln!("{err}");
+            }
+        }
+    } else if let Some(pools) = data["pools"].as_array() {
+        println!(
+            "{:<24} {:<8} {:<12} REPLICAS",
+            "POOL", "READY", "PARTITIONS"
+        );
+        for pool in pools {
+            println!(
+                "{:<24} {:<8} {:<12} {}",
+                field(pool, "name"),
+                pool["ready"],
+                pool["partitions"].as_array().map_or(0, Vec::len),
+                pool["replica_count"]
+            );
+        }
+    } else if let Some(parts) = data["partitions"].as_array() {
+        println!(
+            "{}   {}   ready={}   partitions={}   replicas={}",
+            field(data, "name"),
+            field(data, "id"),
+            data["ready"],
+            parts.len(),
+            data["replica_count"]
+        );
+        println!(
+            "{:<8} {:<24} {:<23} {:<8} PEERS",
+            "ID", "RANGE", "LEADER", "ACTIVE"
+        );
+        for part in parts {
+            let value = |key: &str, default: &'static str| {
+                part[key]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(default)
+            };
+            let range = format!("[{}, {})", value("start_key", "−∞"), value("end_key", "+∞"));
+            let active = part["active_peers"].as_array().map_or(0, Vec::len);
+            println!(
+                "{:<8} {range:<24} {:<23} {active:<8} {}",
+                part["id"],
+                value("leader", "-"),
+                part["peers"]
+            );
         }
     } else if let Some(url) = data["url"].as_str() {
         println!(

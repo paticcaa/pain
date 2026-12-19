@@ -7,6 +7,7 @@ cc_binary(
     linkopts = PAIN_LINKOPTS,
     deps = [
         "//src/base:pain_base",
+        "//src/common:cluster",
         "//src/deva:deva_core",
         "@brpc",
         "@braft",
@@ -22,6 +23,7 @@ cc_library(
     deps = [
         "//src/base:pain_base",
         "//src/common:pain_common",
+        "//src/common:cluster",
         "//protocols/pain/proto:cc_pain_deva_proto",
         "@brpc",
         "@braft",

@@ -49,8 +49,7 @@ Status MockDeva::start() {
 
 Status MockDeva::start(int index) {
     PLOG_INFO(("desc", "start")("index", index));
-    _deva_machine[index] = std::make_unique<DevaMachine>(
-        _data_paths[index].c_str(), _group.c_str(), _node_addrs[index].c_str(), _node_conf.c_str());
+    _deva_machine[index] = std::make_unique<DevaMachine>(_data_paths[index], _group, _node_addrs[index], _node_addrs);
     return _deva_machine[index]->start();
 }
 

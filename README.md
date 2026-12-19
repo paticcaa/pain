@@ -123,8 +123,13 @@ After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console starts empty. Choose **创建集群**, enter a name, save
 the configuration and select **部署并启动**. The default cluster runs one
 Asura, three Devas and one Manusya as local processes. No SSH setup is needed.
-The process view shows health, PID, uptime, Raft leader and logs, and supports
-starting, stopping and restarting individual instances.
+Asura is the RootServer (RS). It registers Deva metadata servers (MS) and
+Manusya chunk servers (CS) before they start. Both report directly to Asura.
+Deployment finishes after their first heartbeats and cluster initialization.
+The cluster starts with zero pools. Choose **创建 Pool** to create a path
+namespace. The default is 12 independent Raft groups with three replicas each.
+The console shows each member's heartbeat, replica count and leader count.
+**查看分片** shows ranges, peers and the elected leader of each group.
 
 **Access and data** — By default the console listens on a private IPv4 address
 on port 8080, falling back to loopback. There is no login. Anyone who can
@@ -142,12 +147,20 @@ To manage a cluster directly from the shell, use a unique name.
 export PATH="$PWD/output/bin:$PATH"
 pctl cluster create dev
 pctl cluster deploy dev
+pctl pool create streams --cluster dev
+pctl pool list --cluster dev
+pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
 pctl instance logs deva-2 --cluster dev --tail 80
 pctl instance restart deva-2 --cluster dev
 pctl web status
 ```
+
+Pool creation waits for all partitions to become ready. For a single-MS test
+cluster, pass `--replicas 1`. To choose initial range boundaries, repeat
+`--split-key` in increasing order. Retrying with the same name and settings
+reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 
 Clusters have separate ports and working directories under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
@@ -178,7 +191,19 @@ Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 ### C++ Integration Example
 
 Use the Asura address shown as **接入地址** in the console or as `data.endpoint`
-in `pctl --json cluster show dev`. Replace the example address below with it.
+in `pctl --json cluster show dev`. The SDK also accepts brpc discovery URIs
+such as `file:///path/to/asura.servers` and `consul://pain-dev-asura`.
+Select a pool before opening a path. The SDK looks up the range that contains
+the normalized path. Parent paths need no separate creation.
+
+The example verifies metadata creation and reopening. Stream data I/O and
+automatic range splitting are still under development.
+
+```bash
+./z.py build pain_demo
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pool streams --path /db/t042/wal --nocreate
+```
 
 ```c++
 #include <gflags/gflags.h>
@@ -201,7 +226,7 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), &fs);
+    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), "streams", &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;
@@ -214,19 +239,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
-    pain::proto::FileService::Stub stub(file);
-    pain::Controller cntl;
-    pain::proto::AppendRequest request;
-    pain::proto::AppendResponse response;
-    cntl.request_attachment().append("hello world");
-    stub.Append(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        file->close();
-        std::cerr << "append failed: " << cntl.ErrorText() << std::endl;
-        return 1;
-    }
-    std::cout << "append success, offset: " << response.offset() << std::endl;
-    file->close();
+    std::cout << "opened /hello.txt" << std::endl;
     return 0;
 }
 ```

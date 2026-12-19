@@ -71,13 +71,17 @@ class PrivateNetwork(unittest.TestCase):
         self.assertEqual(deployed["running"], 5)
         self.assertEqual(request("/dev")["state"], "running")
         self.assertEqual(deployed["endpoint"].split(":")[0], host)
+        self.assertTrue(deployed["initialized"])
+        self.assertEqual(deployed["pools"], [])
+        pool = pctl("pool", "create", "default", "--cluster", "dev")
+        self.assertTrue(pool["ready"])
         with tempfile.TemporaryDirectory() as tmp:
             client = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
                                      "--filesystem", deployed["endpoint"],
                                      "--base_tracer_otlp_http_exporter_enable=false"],
                                     cwd=tmp, timeout=45, text=True, capture_output=True)
             self.assertEqual(client.returncode, 0, (client.stdout, client.stderr))
-            self.assertIn("open file:", client.stdout)
+            self.assertIn("opened default /hello.txt", client.stdout)
 
 
 if __name__ == "__main__":

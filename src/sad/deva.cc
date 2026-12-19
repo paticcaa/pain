@@ -60,12 +60,13 @@ Status execute(argparse::ArgumentParser& parser) {
 
 REGISTER_DEVA_CMD(leader, [](argparse::ArgumentParser& parser) {
     parser.add_description("discover the leader of a Deva group");
+    parser.add_argument("--group").required();
     parser.add_argument("--peers").required().help("comma-separated list of Deva IP:port addresses");
 });
 COMMAND(leader) {
     SPAN(span);
     constexpr int timeout_ms = 500;
-    const std::string group = "default";
+    const auto group = args.get<std::string>("--group");
     if (braft::rtb::update_configuration(group, args.get<std::string>("--peers")) != 0) {
         return Status(EINVAL, "Invalid Deva peer list");
     }
@@ -83,6 +84,7 @@ COMMAND(leader) {
 }
 
 REGISTER_DEVA_CMD(open, [](argparse::ArgumentParser& parser) {
+    parser.add_argument("--partition-id").required().scan<'u', uint32_t>();
     parser.add_argument("--path").required();
     parser.add_argument("-c", "--create").default_value(false).implicit_value(true);
 });
@@ -108,6 +110,7 @@ COMMAND(open) {
 
     using pain::proto::deva::OpenFlag;
     request.set_path(path);
+    request.set_partition_id(args.get<uint32_t>("--partition-id"));
     if (create) {
         request.set_flags(OpenFlag::OPEN_CREATE | OpenFlag::OPEN_APPEND);
     }
@@ -117,6 +120,9 @@ COMMAND(open) {
         return Status(cntl.ErrorCode(), cntl.ErrorText());
     }
 
+    if (response.header().status() != 0) {
+        return Status(response.header().status(), response.header().message());
+    }
     print(cntl, &response);
     return Status::OK();
 }
