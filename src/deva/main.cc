@@ -28,14 +28,15 @@ int main(int argc, char* argv[]) {
     static pain::SpdlogSink s_spdlog_sink;
     logging::SetLogSink(&s_spdlog_sink);
 
-    brpc::Server server;
-
-    auto rsm = pain::deva::default_rsm();
-    pain::deva::DevaServiceImpl deva_service_impl(rsm);
+    // The raft node and its store log during destruction.
     pain::init_tracer("deva");
     auto stop_tracer = pain::make_scope_exit([]() {
         pain::cleanup_tracer();
     });
+
+    auto rsm = pain::deva::default_rsm();
+    pain::deva::DevaServiceImpl deva_service_impl(rsm);
+    brpc::Server server;
 
     if (server.AddService(&deva_service_impl, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
         LOG(ERROR) << "Fail to add service";
@@ -54,7 +55,12 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    rsm->start();
+    if (rsm->start() != 0) {
+        LOG(ERROR) << "Fail to start Deva raft node";
+        server.Stop(0);
+        server.Join();
+        return -1;
+    }
     server.RunUntilAskedToQuit();
     rsm->shutdown();
     server.Stop(0);

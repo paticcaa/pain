@@ -51,8 +51,7 @@ common::RsmPtr default_rsm() {
     common::RocksdbStorePtr store;
     auto status = common::RocksdbStore::open(rocksdb_path.c_str(), &store);
     BOOST_ASSERT_MSG(status.ok(), "Fail to open rocksdb store");
-    static common::RsmPtr s_rsm = new common::Rsm(addr, group, node_options, new Deva(store));
-    return s_rsm;
+    return new common::Rsm(addr, group, node_options, new Deva(store));
 }
 
 } // namespace pain::deva
