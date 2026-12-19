@@ -1,3 +1,4 @@
+#include <braft/route_table.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
 #include <butil/guid.h>
@@ -55,6 +56,30 @@ Status execute(argparse::ArgumentParser& parser) {
     }
     std::cerr << parser;
     std::exit(1);
+}
+
+REGISTER_DEVA_CMD(leader, [](argparse::ArgumentParser& parser) {
+    parser.add_description("discover the leader of a Deva group");
+    parser.add_argument("--peers").required().help("comma-separated list of Deva IP:port addresses");
+});
+COMMAND(leader) {
+    SPAN(span);
+    constexpr int timeout_ms = 500;
+    const std::string group = "default";
+    if (braft::rtb::update_configuration(group, args.get<std::string>("--peers")) != 0) {
+        return Status(EINVAL, "Invalid Deva peer list");
+    }
+    auto status = braft::rtb::refresh_leader(group, timeout_ms);
+    if (!status.ok()) {
+        return status;
+    }
+    braft::PeerId leader;
+    if (braft::rtb::select_leader(group, &leader) != 0 || leader.is_empty()) {
+        return Status(EAGAIN, "No Deva leader");
+    }
+    Json out = {{"header", {{"status", 0}}}, {"leader", butil::endpoint2str(leader.addr).c_str()}};
+    fmt::print("{}\n", out.dump(2));
+    return Status::OK();
 }
 
 REGISTER_DEVA_CMD(open, [](argparse::ArgumentParser& parser) {

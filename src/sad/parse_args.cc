@@ -13,6 +13,10 @@ void init(int argc, char *argv[]) {
       .default_value(std::string("debug"))
       .required()
       .help("specify the log level");
+  program().add_argument("--no-trace-export")
+      .default_value(false)
+      .implicit_value(true)
+      .help("disable export to the local OTLP collector");
 
   try {
     program().parse_args(argc, argv);
