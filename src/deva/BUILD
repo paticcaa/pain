@@ -1,8 +1,13 @@
 load('//:copts.bzl', 'PAIN_COPTS', 'PAIN_LINKOPTS', 'PAIN_TEST_COPTS')
 
+LSAN_SRCS = select({
+    "//:debug_build": ["lsan_suppressions.cc"],
+    "//conditions:default": [],
+})
+
 cc_binary(
     name = "deva",
-    srcs = ["main.cc"],
+    srcs = ["main.cc"] + LSAN_SRCS,
     copts = PAIN_COPTS,
     linkopts = PAIN_LINKOPTS,
     deps = [
@@ -17,7 +22,7 @@ cc_binary(
 
 cc_library(
     name = "deva_core",
-    srcs = glob(["*.cc", "*.h"], exclude = ["main.cc"]),
+    srcs = glob(["*.cc", "*.h"], exclude = ["main.cc", "lsan_suppressions.cc"]),
     copts = PAIN_COPTS,
     linkopts = PAIN_LINKOPTS,
     deps = [
@@ -60,7 +65,7 @@ cc_library(
 
 cc_test(
     name = "test_deva",
-    srcs = glob(["test/*.cc"]),
+    srcs = glob(["test/*.cc"]) + LSAN_SRCS,
     copts = PAIN_TEST_COPTS,
     linkopts = PAIN_LINKOPTS,
     linkstatic = True,
