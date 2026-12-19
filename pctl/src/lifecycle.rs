@@ -4,6 +4,7 @@ use crate::model::{Deployment, Health, Instance, Role, Status, Transition, check
 use crate::process;
 use crate::store::{Entry, Store, available, lock};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
@@ -101,6 +102,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
             Some("stop") => "stopping",
             Some("start") => "starting",
             Some("restart") => "restarting",
+            None if deployment.installed => "updating",
             _ => "deploying",
         }
     } else if failed {
@@ -116,49 +118,41 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     } else {
         "unhealthy"
     };
-    let mut leader = None;
-    let mut leader_error = None;
-    if !busy
+    let mut topology = None;
+    let mut topology_error = None;
+    if (!busy || deployment.action.is_none())
         && states
             .iter()
-            .any(|s| s.instance.role == Role::Deva && s.health == Health::Running)
+            .any(|s| s.instance.role == Role::Asura && s.health == Health::Running)
     {
-        match core::leader(entry) {
-            Ok(addr)
-                if states
-                    .iter()
-                    .any(|s| s.endpoint == addr && s.health == Health::Running) =>
-            {
-                leader = Some(addr)
-            }
-            other => {
-                leader_error = Some(
-                    other
-                        .err()
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "Leader unavailable".into()),
-                );
-                if state == "running" {
-                    state = "unhealthy";
-                }
-            }
+        match core::topology(entry) {
+            Ok(snapshot) => topology = Some(snapshot),
+            Err(err) => topology_error = Some(err.to_string()),
+        }
+        if state == "running" && !topology.as_ref().is_some_and(|t| t.ready(entry)) {
+            state = "unhealthy";
         }
     }
+    let topology = topology.as_ref();
     let mut data = json!({
         "name": config.name, "host": config.host, "endpoint": config.asura(),
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
         "installed": deployment.installed, "editable": !entry.bin().exists() && !busy,
-        "stop_warning": stop_warning(entry, &states, None),
+        "stop_warning": stop_warning(entry, &states, None, topology),
+        "cluster_id": topology.map(|t| &t.cluster_id),
+        "initialized": topology.map(|t| t.initialized),
+        "pool_count": topology.map(|t| t.pools.len()),
+        "topology_error": topology_error,
         "core": pinned, "directory": entry.dir,
         "error": if interrupted {Some("Previous operation interrupted".into())} else {deployment.error.clone()},
     });
     if details {
         data["config"] = json!(config);
-        data["leader"] = json!(leader);
-        data["leader_error"] = json!(leader_error);
+        data["pools"] = json!(topology.map(|t| &t.pools));
         data["deployment"] = json!(deployment);
         data["instances"] = json!(states);
+        let mut managed = HashSet::new();
         for (row, i) in data["instances"]
             .as_array_mut()
             .unwrap()
@@ -174,8 +168,19 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
             }
             row["args"] = json!(core::args(entry, i));
             row["directory"] = json!(entry.work(i));
-            row["stop_warning"] = json!(stop_warning(entry, &states, Some(i)));
+            let member = topology.and_then(|t| t.member(entry, i));
+            if let Some(m) = member {
+                managed.insert(m.node.endpoint);
+            }
+            row["membership"] = json!(member);
+            row["stop_warning"] = json!(stop_warning(entry, &states, Some(i), topology));
         }
+        data["external_members"] = json!(topology.map(|t| {
+            t.nodes
+                .iter()
+                .filter(|m| !managed.contains(&m.node.endpoint))
+                .collect::<Vec<_>>()
+        }));
     }
     Ok(data)
 }
@@ -203,13 +208,18 @@ fn stop(entry: &Entry, i: &Instance) -> Result<()> {
 
 // Clients can preview the impact. Always evaluate it again under the cluster
 // lock before a mutation, because the set of healthy peers may have changed.
-fn stop_warning(entry: &Entry, states: &[Status], target: Option<&Instance>) -> Option<String> {
+fn stop_warning(
+    entry: &Entry,
+    states: &[Status],
+    target: Option<&Instance>,
+    topology: Option<&core::Topology>,
+) -> Option<String> {
     let config = &entry.config;
     let Some(i) = target else {
         let active = states.iter().filter(|s| s.pid.is_some()).count();
         return (active > 0).then(|| {
             format!(
-                "将停止集群 {} 的 {active} 个活动进程。Manusya 的内存数据将丢失。",
+                "将停止集群 {} 的 {active} 个活动进程。Asura 的成员和 Pool 路由、Manusya 的内存数据将丢失。",
                 config.name
             )
         });
@@ -226,21 +236,48 @@ fn stop_warning(entry: &Entry, states: &[Status], target: Option<&Instance>) -> 
             config.name, i.id
         )),
         Role::Deva => {
-            let peers = config.peers().len();
-            let remaining = states
+            let Some(topology) = topology else {
+                return Some(format!(
+                    "无法从 Asura 确认 {} 的分片多数派，停止 {} 可能影响可用性。",
+                    config.name, i.id
+                ));
+            };
+            let endpoint = config.endpoint(i);
+            // RS knows about external replicas as well. Exclude the target and
+            // any local failures that the heartbeat timeout has not caught yet.
+            let unavailable: HashSet<_> = states
                 .iter()
                 .filter(|s| {
                     s.instance.role == Role::Deva
-                        && s.instance.id != i.id
-                        && s.health == Health::Running
+                        && (s.health != Health::Running || s.endpoint == endpoint)
+                })
+                .map(|s| s.endpoint)
+                .collect();
+            let affected = topology
+                .pools
+                .iter()
+                .flat_map(|p| &p.partitions)
+                .filter(|part| {
+                    part.peers.contains(&endpoint)
+                        && part
+                            .active_peers
+                            .iter()
+                            .filter(|peer| !unavailable.contains(peer))
+                            .count()
+                            <= part.peers.len() / 2
                 })
                 .count();
-            (remaining <= peers / 2).then(|| format!(
-                "停止 {} 的 {} 后，健康 Deva 将剩余 {remaining}/{peers}，无法维持 Raft 多数派。",
-                config.name, i.id
-            ))
+            (affected > 0).then(|| {
+                format!(
+                    "停止 {} 的 {} 后，{affected} 个分片将无法维持 Raft 多数派。",
+                    config.name, i.id
+                )
+            })
         }
-        Role::Asura => None,
+        Role::Asura => Some(format!(
+            "停止或重启 {} 的 {} 会丢失成员和全部 Pool 路由。重新启动后需重新创建 Pool，旧数据无法通过新 Pool 访问。",
+            config.name, i.id
+        )),
     }
 }
 
@@ -298,17 +335,7 @@ impl Operation<'_> {
         for i in &entry.config.instances {
             fs::create_dir_all(entry.work(i))?;
         }
-        for role in [Role::Asura, Role::Deva, Role::Manusya] {
-            for i in entry.config.instances.iter().filter(|i| i.role == role) {
-                self.transition(i, true)?;
-            }
-            if role == Role::Deva {
-                self.step("等待 Raft 选主")?;
-                core::wait_for_leader(entry)?;
-                self.step("向 Asura 注册 Deva")?;
-                core::reconcile(entry)?;
-            }
-        }
+        self.start_instances(None)?;
         self.step("检查实例健康状态")?;
         if let Some(bad) = statuses(entry).iter().find(|s| s.health != Health::Running) {
             return Err(Error::Failed(format!(
@@ -316,8 +343,40 @@ impl Operation<'_> {
                 bad.instance.id
             )));
         }
-        core::leader(entry)?;
         self.progress.installed = true;
+        Ok(())
+    }
+
+    fn start_instances(&mut self, target: Option<&Instance>) -> Result<()> {
+        let entry = self.entry;
+        let rs = &entry.config.instances[0];
+        let members = &entry.config.instances[1..];
+        let requested = |i: &Instance| target.is_none_or(|t| t.id == i.id);
+        if requested(rs) {
+            self.transition(rs, true)?;
+            self.step("发布 Asura 服务发现地址")?;
+            core::publish(entry)?;
+        }
+        // A newly started RS has no members. Register before starting any MS or CS.
+        self.step("向 Asura 注册 MS 和 CS")?;
+        for i in members.iter().filter(|i| requested(rs) || requested(i)) {
+            core::register_member(entry, i)?;
+        }
+        for i in members.iter().filter(|i| requested(i)) {
+            self.transition(i, true)?;
+        }
+
+        self.step("等待 MS 和 CS 心跳")?;
+        let states = statuses(entry);
+        let active: Vec<_> = states.iter().filter(|s| s.pid.is_some()).collect();
+        core::wait_for(entry, "member heartbeats", |t| {
+            active.iter().all(|s| t.joined(entry, &s.instance))
+        })?;
+        if active.len() == states.len() {
+            self.step("完成集群初始化")?;
+            core::initialize(entry)?;
+            core::wait_for(entry, "cluster and pool leaders", |t| t.ready(entry))?;
+        }
         Ok(())
     }
 
@@ -327,10 +386,7 @@ impl Operation<'_> {
                 self.transition(i, false)?;
             }
             if action == Action::Start || action == Action::Restart {
-                self.transition(i, true)?;
-                if i.role == Role::Asura {
-                    core::reconcile(self.entry)?;
-                }
+                self.start_instances(Some(i))?;
             }
         } else if action == Action::Stop {
             for i in self.entry.config.instances.iter().rev() {
@@ -358,8 +414,11 @@ pub fn run(
     if !previous.installed && action != Action::Deploy && !cleaning_up {
         return Err(Error::Conflict("Deploy this cluster first".into()));
     }
-    if target.is_some() && matches!(action, Action::Start | Action::Restart) {
+    if let Some(i) = target.filter(|_| matches!(action, Action::Start | Action::Restart)) {
         core::check_release(&entry.bin())?;
+        if i.role != Role::Asura {
+            require_asura(&entry)?;
+        }
     }
     if matches!(action, Action::Stop | Action::Restart) {
         let states = statuses(&entry);
@@ -372,7 +431,15 @@ pub fn run(
                 bad.instance.id
             )));
         }
-        if let Some(warning) = stop_warning(&entry, &states, target) {
+        let topology = target
+            .filter(|i| i.role == Role::Deva)
+            .filter(|_| {
+                states
+                    .iter()
+                    .any(|s| s.instance.role == Role::Asura && s.health == Health::Running)
+            })
+            .and_then(|_| core::topology(&entry).ok());
+        if let Some(warning) = stop_warning(&entry, &states, target, topology.as_ref()) {
             confirm(
                 confirmation,
                 target.map_or(name, |i| i.id.as_str()),
@@ -406,6 +473,15 @@ pub fn run(
     result?;
     drop(guard);
     view(&entry, true)
+}
+
+pub fn require_asura(entry: &Entry) -> Result<()> {
+    if !entry.deployment()?.installed
+        || status(entry, &entry.config.instances[0]).health != Health::Running
+    {
+        return Err(Error::Conflict("Deploy and start the cluster first".into()));
+    }
+    Ok(())
 }
 
 pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<Value> {

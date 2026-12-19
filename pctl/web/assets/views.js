@@ -103,7 +103,7 @@ function refreshControls() {
 
 function progress(c) {
   const steps = c.deployment.steps;
-  if ((!c.busy && c.installed && !c.error) || (!steps.length && !c.error)) return '';
+  if (c.state === 'updating' || (!c.busy && c.installed && !c.error) || (!steps.length && !c.error)) return '';
   return `<section class="panel progress"><h2>${c.busy?'操作进度':c.error?'操作未完成':'操作记录'}</h2>
     <ol>${steps.map((s,i) => {
       const last = i === steps.length - 1;
@@ -133,6 +133,36 @@ function filters() {
   </div>`;
 }
 
+function membership(member) {
+  if (!member) return '';
+  const counts = member.node.role === 'MS' ? ` · ${member.replica_count} 副本 · ${member.leader_count} Leader` : '';
+  const last = member.last_heartbeat_ms ? new Date(member.last_heartbeat_ms).toLocaleString() : '尚无心跳';
+  return `<small class="heartbeat" title="${esc(last)}">${member.online ? '心跳正常' : '心跳离线'}${counts}</small>`;
+}
+
+function externalMembers(members) {
+  if (!members?.length) return '';
+  return `<section class="panel">
+    <div class="panel-head"><h2>外部成员 <span class="count">${members.length}</span></h2>
+      <small>这些成员已在 RS 注册，进程由外部管理。</small></div>
+    ${members.map(m => `<div class="pool-row"><b>${esc(m.node.role)}</b>
+      <code>${esc(m.node.endpoint)}</code>${membership(m)}</div>`).join('')}
+  </section>`;
+}
+
+function pools(c) {
+  if (!c.initialized || !c.pools) return '';
+  return `<section class="panel pools">
+    <div class="panel-head"><h2>Pool <span class="count">${c.pools.length}</span></h2>
+      ${c.busy ? '' : button('new-pool','创建 Pool','plus','primary',c.name)}</div>
+    ${c.pools.length ? c.pools.map(pool => `<div class="pool-row">
+      <b>${esc(pool.name)}</b><span class="badge ${pool.ready ? 'running' : 'starting'}"><i></i>${pool.ready ? '已就绪' : '未就绪'}</span>
+      <span class="muted">${pool.partitions.length} 个分片 · 每片 ${pool.replica_count} 副本</span>
+      ${button('pool-info','查看分片','right','link',c.name,pool.name)}
+    </div>`).join('') : '<p class="muted">集群已初始化。创建第一个 Pool 后即可通过文件路径访问。</p>'}
+  </section>`;
+}
+
 function instance(c, row) {
   const active = Boolean(row.pid);
   const draft = c.state === 'draft';
@@ -146,27 +176,26 @@ function instance(c, row) {
   return `<tr data-role="${row.role}" data-state="${row.health}" data-key="${row.id} ${row.endpoint}">
     <td><button class="instance" data-action="${draft?'args':'logs'}" data-name="${c.name}" data-id="${row.id}">
       <span class="role-dot ${row.role}">${row.role[0].toUpperCase()}</span>${esc(row.id)}</button>
-      ${c.leader === row.endpoint ? '<span class="leader">Leader</span>' : ''}</td>
-    <td><code>${esc(row.endpoint)}</code></td>
+      </td>
+    <td><code>${esc(row.endpoint)}</code>${membership(row.membership)}</td>
     <td>${row.pid || '—'}</td><td title="${esc(row.error)}">${badge(draft?'draft':row.transition || row.health)}</td>
     <td class="muted">${duration(row.uptime_seconds)}</td><td><div class="actions">${actions}</div></td></tr>`;
 }
 
 export function detail(c) {
-  const leader = c.instances.find(i => i.endpoint === c.leader)?.id;
   const draft = !c.installed && c.state === 'draft';
   return `<a class="back" href="#/">${icon('back',15)} 全部集群</a>
     <div class="page-title"><div>
       <h1>${esc(c.name)} ${badge(c.state)}</h1>
       <div class="metadata"><span>接入地址 <code>${esc(c.endpoint)}</code>${button('endpoint','复制地址','copy','icon-only ghost')}</span>
         ${c.core ? `<span>Pain v${esc(c.core.version)}</span>` : ''}
-        ${c.installed && c.active ? `<span>Raft Leader <b>${esc(leader || '暂不可用')}</b></span>` : ''}
+        ${c.cluster_id ? `<span title="${esc(c.cluster_id)}">${c.initialized ? '已初始化' : '等待初始化'}</span>` : ''}
       </div>
     </div>
     <div class="actions">${c.editable ? button('edit','编辑配置','edit','',c.name) : ''}${controls(c,true)}</div></div>
     ${c.installed ? metrics(c) : ''}
     ${progress(c)}
-    ${c.leader_error && !c.busy ? `<p class="alert">${esc(c.leader_error)}</p>` : ''}
+    ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}
     <section class="panel instances">
       <div class="panel-head"><h2>${draft?'实例配置':'进程管理'} <span class="count">${c.total}</span></h2>
       ${draft ? '<span class="muted">已预留端口，尚未启动进程</span>' : refreshControls()}</div>
@@ -176,5 +205,7 @@ export function detail(c) {
       <tbody>${c.instances.map(row => instance(c,row)).join('')}</tbody></table></div>
       <p hidden id="no-match">没有符合条件的进程</p>
     </section>
-    <div class="footnote">${icon('info',15)}Manusya 使用内存存储，停止或重启后内存数据会丢失。</div>`;
+    ${externalMembers(c.external_members)}
+    ${pools(c)}
+    <div class="footnote">${icon('info',15)}Asura 重启后需要重新建池，旧 Pool 的数据无法通过新 Pool 访问。Manusya 停止或重启后会丢失内存数据。</div>`;
 }

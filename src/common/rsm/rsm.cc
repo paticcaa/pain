@@ -53,7 +53,7 @@ bool Rsm::is_leader() const {
     if (_node == nullptr) {
         return false;
     }
-    return _node->is_leader();
+    return _leader_term.load(butil::memory_order_acquire) > 0 && _node->is_leader();
 }
 
 void Rsm::shutdown() {
@@ -76,65 +76,38 @@ void Rsm::apply(const braft::Task& task) {
 
 void Rsm::on_apply(braft::Iterator& iter) {
     for (; iter.valid(); iter.next()) {
-        braft::AsyncClosureGuard closure_guard(iter.done());
-        butil::IOBuf data;
-        off_t offset = 0;
+        // Apply every entry in log order. Only the RPC completion runs asynchronously.
         if (iter.done() != nullptr) {
-            // Run at closure_guard destructed
-            auto c = static_cast<OpClosure*>(iter.done());
-            c->set_index(iter.index());
+            auto* closure = static_cast<OpClosure*>(iter.done());
+            braft::AsyncClosureGuard finish(closure);
+            closure->apply(iter.index());
         } else {
             butil::IOBuf saved_log = iter.data();
-            // clang-format off
             auto op = decode(&saved_log, [rsm = RsmPtr(this)](int32_t version, uint32_t op_type, IOBuf* buf) {
                 return decode(version, op_type, buf, rsm);
             });
-            // clang-format on
             op->on_apply(iter.index());
         }
-
-        LOG(INFO) << "Write " << data.size() << " bytes"
-                  << " from offset=" << offset << " at log_index=" << iter.index();
     }
-}
-
-struct SnapshotArg {
-    braft::SnapshotWriter* writer;
-    braft::Closure* done;
-};
-
-void* Rsm::save_snapshot(void* arg) {
-    PLOG_INFO(("desc", "save_snapshot"));
-    SnapshotArg* sa = (SnapshotArg*)arg;
-    std::unique_ptr<SnapshotArg> arg_guard(sa);
-    brpc::ClosureGuard done_guard(sa->done);
-    std::string snapshot_path = sa->writer->get_path();
-    std::vector<std::string> files;
-    auto status = sa->container->save_snapshot(snapshot_path, &files);
-    if (!status.ok()) {
-        sa->done->status() = status;
-        LOG(ERROR) << "Fail to save snapshot to " << snapshot_path;
-        return nullptr;
-    }
-    for (const auto& file : files) {
-        PLOG_INFO(("desc", "add_file to snapshot")("file", file));
-        sa->writer->add_file(file);
-    }
-    PLOG_INFO(("desc", "save_snapshot done"));
-    return nullptr;
 }
 
 void Rsm::on_snapshot_save(braft::SnapshotWriter* writer, braft::Closure* done) {
-    PLOG_INFO(("desc", "on_snapshot_save"));
-    SnapshotArg* arg = new SnapshotArg;
-    arg->writer = writer;
-    arg->done = done;
-    arg->container = _container;
-    bthread_t tid = 0;
-    bthread_start_urgent(&tid, nullptr, save_snapshot, arg);
+    // Freeze this group at braft's snapshot index until the checkpoint exists.
+    brpc::ClosureGuard guard(done);
+    std::vector<std::string> files;
+    auto status = _container->save_snapshot(writer->get_path(), &files);
+    if (!status.ok()) {
+        done->status() = status;
+        return;
+    }
+    for (const auto& file : files) {
+        if (writer->add_file(file) != 0) {
+            done->status().set_error(EIO, "Cannot add snapshot file %s", file.c_str());
+            return;
+        }
+    }
 }
 
-// NOLINTNEXTLINE
 int Rsm::on_snapshot_load(braft::SnapshotReader* reader) {
     PLOG_INFO(("desc", "on_snapshot_load"));
     CHECK(!is_leader()) << "Leader is not supposed to load snapshot";

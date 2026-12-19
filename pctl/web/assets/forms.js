@@ -1,7 +1,7 @@
 import { $, button, esc, icon } from './ui.js';
 
 const dialog = $('#modal');
-const nameField = `<label>集群名称<input name="name" autofocus required autocomplete="off" maxlength="48"
+const nameField = (label = '集群名称') => `<label>${label}<input name="name" autofocus required autocomplete="off" maxlength="48"
     pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" placeholder="例如 dev 或 staging"></label>
     <small>使用字母、数字、下划线或短横线，首字符为字母或数字。</small>`;
 
@@ -38,7 +38,7 @@ export function configure(cluster, info, submit) {
   const count = (role, n) => items.filter(i => i.role === role).length || n;
   const edit = Boolean(cluster);
   const form = open(edit ? '编辑集群 · ' + cluster.name : '创建集群', `
-    ${edit ? '' : nameField}
+    ${edit ? '' : nameField()}
     <section class="template">
       <div class="line"><strong>单机多进程</strong><span class="tag">本机</span></div>
       <p id="summary"></p>
@@ -49,7 +49,7 @@ export function configure(cluster, info, submit) {
       <div class="pair"><label>Deva 数量<input type="number" name="devas" min="1" max="31" required value="${count('deva',3)}"></label>
         <label>Manusya 数量<input type="number" name="manusyas" min="1" max="64" required value="${count('manusya',1)}"></label></div>
       <label class="check"><input type="checkbox" name="tracing" ${(cluster?.config.tracing ?? info.monitoring) ? 'checked' : ''}>将追踪数据发送至本机 Jaeger</label>
-      <p class="caption">端口分配</p><small>留空时自动分配空闲端口。建议使用奇数个 Deva。</small>
+      <p class="caption">端口分配</p><small>留空时自动分配空闲端口。默认三副本 Pool 需要至少 3 个 Deva。</small>
       <div id="ports" class="pair"></div>
     </details>`, '保存配置', async data => {
     const request = {
@@ -93,7 +93,7 @@ export function configure(cluster, info, submit) {
 }
 
 export function copyCluster(name, submit) {
-  open('复制集群配置', `<p>复制 <b>${esc(name)}</b> 的进程规格到新集群。将重新分配端口和工作目录，数据和日志保持独立。</p>${nameField}`,
+  open('复制集群配置', `<p>复制 <b>${esc(name)}</b> 的进程规格到新集群。将重新分配端口和工作目录，数据和日志保持独立。</p>${nameField()}`,
     '创建副本', submit);
 }
 
@@ -127,5 +127,39 @@ export function systemInfo(info) {
      <dt>已安装的核心版本</dt><dd>${esc(info.core?.version || info.core_error?.message || '未安装')}</dd>
      <dt>数据目录</dt><dd>${esc(info.home)}</dd>
     </dl><p class="warning">${icon('alert',20)}<span>当前未启用登录认证。可访问本页面的人员均可查看日志、启停及删除集群。</span></p>`,
+    '知道了', () => {});
+}
+
+export function createPool(cluster, submit) {
+  const members = cluster.instances.map(row => row.membership).concat(cluster.external_members || []);
+  const available = members.filter(m => m?.online && m.node.role === 'MS').length;
+  const form = open('创建 Pool · ' + cluster.name, `
+    ${nameField('Pool 名称')}
+    <label class="caption">每个分片的副本数<input name="replicas" type="number" required min="1" max="${available}" value="3"></label>
+    <small>当前有 ${available} 个在线 MS。每个副本放在不同的 MS 上。</small>
+    <details><summary>${icon('down')} 自定义路径分界键</summary>
+      <label>分界键<textarea name="keys" rows="4" placeholder="/db/t100/&#10;/db/t200/"></textarea></label>
+      <small>每行一个绝对路径前缀，按字典序递增。留空时创建 12 个分片。</small>
+    </details>
+    <section class="template"><div class="line"><strong id="pool-plan"></strong><span class="tag">Raft</span></div>
+    <small>所有分片选出 Leader 后，SDK 即可通过路径访问这个 Pool。</small></section>`,
+    '创建 Pool', data => submit({name:data.name, replicas:Number(data.replicas), split_keys:keys()}));
+  const keys = () => form.elements.keys.value.split('\n').map(s => s.trim()).filter(Boolean);
+  function summary() {
+    const count = keys().length;
+    const partitions = count ? count + 1 : 12;
+    $('#pool-plan', form).textContent = `${partitions} 个分片 · ${partitions * Number(form.elements.replicas.value)} 个副本`;
+  }
+  form.oninput = summary;
+  summary();
+}
+
+export function poolInfo(pool) {
+  open('分片分布 · ' + pool.name, `
+    <p>${pool.partitions.length} 个分片，每片 ${pool.replica_count} 副本</p>
+    <dl class="partition-list">${pool.partitions.map(p => `
+      <dt>#${p.id}　<code>[${esc(p.start_key || '−∞')}, ${esc(p.end_key || '+∞')})</code></dt>
+      <dd>${p.peers.map(peer => `<span>${esc(peer)}${peer === p.leader ? ' · Leader' : ''}
+        ${p.active_peers.includes(peer) ? '' : ' · 未上报'}</span>`).join('')}</dd>`).join('')}</dl>`,
     '知道了', () => {});
 }

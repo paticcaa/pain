@@ -35,6 +35,7 @@ export CXX="${CXX:-$(command -v g++)}"
 | --- | --- | --- |
 | 基础组件 | `test_pain_base` | `//src/base:test_pain_base` |
 | 公共存储组件 | `test_pain_common` | `//src/common:test_pain_common` |
+| 集群成员、心跳和 Pool 放置 | `test_asura` | `//src/asura:test_asura` |
 | 元数据服务 | `test_deva` | `//src/deva:test_deva` |
 | 数据存储组件 | `test_manusya` | `//src/manusya:test_manusya` |
 | 运维 CLI 和 Web | `test_pctl` | `//pctl:test_pctl`（CLI、进程管理和 Web） |
@@ -46,7 +47,7 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py test test_pain_base test_deva
 ```
 
-选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。当前没有 `test_asura` 目标。遇到 `Unknown target` 时核对 `./z.py show`。
+选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。遇到 `Unknown target` 时核对 `./z.py show`。
 
 仅验证独立管理包时，先运行 `./z.py install pctl`，再运行 `./z.py test test_pctl_package`。它在临时目录和回环地址验证无核心时的控制台、静态资源和运行中替换程序。
 

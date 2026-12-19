@@ -1,16 +1,6 @@
-#include <brpc/channel.h>
-#include <brpc/controller.h>
-#include <butil/guid.h>
-#include <butil/status.h>
-#include <json2pb/pb_to_json.h>
-#include <fstream>
-#include <fmt/format.h>
-#include <argparse/argparse.hpp>
-
 #include <pain/base/tracer.h>
-#include <pain/base/types.h>
-#include <pain/base/uuid.h>
-#include "pain/proto/asura.pb.h"
+#include <argparse/argparse.hpp>
+#include "common/cluster/rpc.h"
 #include "sad/common.h"
 #include "sad/macro.h"
 
@@ -53,76 +43,81 @@ Status execute(argparse::ArgumentParser& parser) {
     std::exit(1);
 }
 
-REGISTER_ASURA_CMD(register_deva, [](argparse::ArgumentParser& parser) {
-    parser.add_description("add deva");
-    parser.add_argument("--ip").required();
-    // NOLINTNEXTLINE
-    parser.add_argument("--port").required().scan<'i', uint32_t>().required();
-});
-COMMAND(register_deva) {
-    SPAN(span);
-    auto host = args.get<std::string>("--host");
-    auto ip = args.get<std::string>("--ip");
-    auto port = args.get<uint32_t>("--port");
+using namespace proto::asura;
 
+template <typename Request, typename Response>
+Status
+execute_rpc(argparse::ArgumentParser& args, common::AsuraMethod<Request, Response> method, const Request& request) {
     brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;             // NOLINT(readability-magic-numbers)
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+    constexpr int timeout_ms = 10000;
+    auto status = common::connect_asura(&channel, args.get<std::string>("--host"), timeout_ms);
+    if (!status.ok()) {
+        return status;
     }
-
-    brpc::Controller cntl;
-    pain::proto::asura::RegisterDevaRequest request;
-    pain::proto::asura::RegisterDevaResponse response;
-    pain::proto::asura::AsuraService::Stub stub(&channel);
-    pain::inject_tracer(&cntl);
-
-    auto id = pain::UUID::generate();
-    auto deva_server = request.add_deva_servers();
-    deva_server->mutable_id()->set_low(id.low());
-    deva_server->mutable_id()->set_high(id.high());
-    deva_server->set_ip(ip);
-    deva_server->set_port(port);
-    stub.RegisterDeva(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
+    brpc::Controller controller;
+    pain::inject_tracer(&controller);
+    Response response;
+    status = common::call_asura(channel, controller, method, request, &response);
+    if (status.ok()) {
+        print(controller, &response);
     }
-    print(cntl, &response);
-    return Status::OK();
+    return status;
 }
 
-REGISTER_ASURA_CMD(list_deva, [](argparse::ArgumentParser& parser) {
-    parser.add_description("list deva");
+REGISTER_ASURA_CMD(get_cluster, [](argparse::ArgumentParser& parser) {
+    parser.add_description("Show cluster membership, heartbeat status and pool placement");
 });
-COMMAND(list_deva) {
-    SPAN(span);
-    auto host = args.get<std::string>("--host");
+COMMAND(get_cluster) {
+    return execute_rpc(args, &AsuraService::GetCluster, GetClusterRequest{});
+}
 
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;             // NOLINT(readability-magic-numbers)
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+REGISTER_ASURA_CMD(register_node, [](argparse::ArgumentParser& parser) {
+    parser.add_description("Register an MS or CS before starting it");
+    parser.add_argument("--role").required().choices("ms", "cs");
+    parser.add_argument("--endpoint").required();
+});
+COMMAND(register_node) {
+    RegisterNodeRequest request;
+    request.mutable_node()->set_role(args.get<std::string>("--role") == "ms" ? MS : CS);
+    request.mutable_node()->set_endpoint(args.get<std::string>("--endpoint"));
+    return execute_rpc(args, &AsuraService::RegisterNode, request);
+}
+
+REGISTER_ASURA_CMD(initialize_cluster, [](argparse::ArgumentParser& parser) {
+    parser.add_description("Initialize a cluster after the registered MS and CS have joined");
+});
+COMMAND(initialize_cluster) {
+    return execute_rpc(args, &AsuraService::InitializeCluster, InitializeClusterRequest{});
+}
+
+REGISTER_ASURA_CMD(create_pool, [](argparse::ArgumentParser& parser) {
+    parser.add_description("Record a pool placement plan");
+    parser.add_argument("--name").required();
+    parser.add_argument("--replicas").scan<'u', uint32_t>();
+    parser.add_argument("--split-key").append().help("Repeat for each increasing path boundary");
+});
+COMMAND(create_pool) {
+    CreatePoolRequest request;
+    request.set_name(args.get<std::string>("--name"));
+    if (args.is_used("--replicas")) {
+        request.set_replica_count(args.get<uint32_t>("--replicas"));
     }
-
-    brpc::Controller cntl;
-    pain::proto::asura::ListDevaRequest request;
-    pain::proto::asura::ListDevaResponse response;
-    pain::proto::asura::AsuraService::Stub stub(&channel);
-    pain::inject_tracer(&cntl);
-
-    stub.ListDeva(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
+    if (args.is_used("--split-key")) {
+        for (const auto& key : args.get<std::vector<std::string>>("--split-key")) {
+            request.add_split_keys(key);
+        }
     }
+    return execute_rpc(args, &AsuraService::CreatePool, request);
+}
 
-    print(cntl, &response);
-    return Status::OK();
+REGISTER_ASURA_CMD(get_pool, [](argparse::ArgumentParser& parser) {
+    parser.add_description("Query pool readiness, ranges, peers and leaders");
+    parser.add_argument("--name").required();
+});
+COMMAND(get_pool) {
+    GetPoolRequest request;
+    request.set_name(args.get<std::string>("--name"));
+    return execute_rpc(args, &AsuraService::GetPool, request);
 }
 
 } // namespace pain::sad::asura

@@ -123,14 +123,24 @@ After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console starts empty. Choose **创建集群**, enter a name, save
 the configuration and select **部署并启动**. The default cluster runs one
 Asura, three Devas and one Manusya as local processes. No SSH setup is needed.
-The process view shows health, PID, uptime, Raft leader and logs, and supports
-starting, stopping and restarting individual instances.
+Asura is the RootServer (RS). Before starting the Deva metadata servers (MS)
+and Manusya chunk servers (CS), pctl registers their roles and listen addresses
+with Asura. Both types of server send heartbeats directly to Asura.
+Deployment finishes after their first heartbeats and cluster initialization.
+The cluster starts with zero pools. Choose **创建 Pool** to create a path
+namespace. The default is 12 independent Raft groups with three replicas each.
+The console shows each member's heartbeat, replica count and leader count.
+**查看分片** shows ranges, peers and the elected leader of each group.
 
 **Access and data** — By default the console listens on a private IPv4 address
 on port 8080, falling back to loopback. There is no login. Anyone who can
 reach it can read logs, control processes and delete clusters. Use a trusted
 network or specify `--listen 127.0.0.1:8080`. Set the cluster host separately
 in its advanced settings. Stopping a Manusya loses its in-memory data.
+
+**Asura keeps cluster state in memory.** When Asura restarts, pctl registers
+the configured members again. The cluster starts without pools. Creating a
+pool with the same name creates new Raft groups and cannot recover old data.
 
 ### CLI and automation
 
@@ -142,12 +152,20 @@ To manage a cluster directly from the shell, use a unique name.
 export PATH="$PWD/output/bin:$PATH"
 pctl cluster create dev
 pctl cluster deploy dev
+pctl pool create streams --cluster dev
+pctl pool list --cluster dev
+pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
 pctl instance logs deva-2 --cluster dev --tail 80
 pctl instance restart deva-2 --cluster dev
 pctl web status
 ```
+
+Pool creation waits for all partitions to become ready. For a single-MS test
+cluster, pass `--replicas 1`. To choose initial range boundaries, repeat
+`--split-key` in increasing order. Retrying with the same name and settings
+reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 
 Clusters have separate ports and working directories under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
@@ -174,6 +192,26 @@ The console links to Jaeger on port 16686 and Prometheus on port 9090.
 Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 
 ## Software Development Kit (SDK)
+
+### Pool setup and SDK demo
+
+The demo uses the `streams` pool created in the [CLI walkthrough](#cli-and-automation).
+The first command after the build creates a stream and calls `Append`. The
+second opens the same path read-only. Parent paths need no separate creation.
+The SDK accepts an Asura endpoint or a discovery URI
+such as `file:///path/to/asura.servers` or `consul://pain-dev-asura`.
+
+```bash
+./z.py build pain_demo
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
+```
+
+One `FileSystem` connects to one cluster. Use `fs->create_pool("streams", &pool)`
+to create a pool and wait for its partitions to become ready. The example
+below uses `fs->open_pool("streams", &pool)` to open the existing pool. Each
+pool has its own paths. Chunk writes are still under
+development, so a successful call does not yet indicate durable storage.
 
 ### C++ Integration Example
 
@@ -207,8 +245,15 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     std::unique_ptr<pain::FileSystem> fs_guard(fs);
+    pain::Pool* pool = nullptr;
+    status = fs->open_pool("streams", &pool);
+    if (!status.ok()) {
+        std::cerr << "open pool failed: " << status.error_str() << std::endl;
+        return 1;
+    }
+    std::unique_ptr<pain::Pool> pool_guard(pool);
     pain::FileStream* file = nullptr;
-    status = fs->open("/hello.txt", O_CREAT | O_WRONLY, &file);
+    status = pool->open("/hello.txt", O_CREAT | O_WRONLY, &file);
     if (!status.ok()) {
         std::cerr << "open file failed: " << status.error_str() << std::endl;
         return 1;

@@ -10,24 +10,6 @@
 
 namespace pain::common {
 
-// enum class OpType : uint32_t {
-//     kInvalid = 0,
-//     // DevaOp: 1 ~ 100
-//     DEFINE_DEVA_OP(1, CreateFile, true),
-//     DEFINE_DEVA_OP(2, CreateDir, true),
-//     DEFINE_DEVA_OP(3, RemoveFile, true),
-//     DEFINE_DEVA_OP(4, SealFile, true),
-//     DEFINE_DEVA_OP(5, CreateChunk, true),
-//     DEFINE_DEVA_OP(6, CheckInChunk, true),
-//     DEFINE_DEVA_OP(7, SealChunk, true),
-//     DEFINE_DEVA_OP(8, SealAndNewChunk, true),
-//     DEFINE_DEVA_OP(9, ReadDir, false),
-//     DEFINE_DEVA_OP(10, GetFileInfo, false),
-//     DEFINE_DEVA_OP(20, ManusyaHeartbeat, false),
-//     DEFINE_DEVA_OP(21, ListManusya, false),
-//     DEFINE_DEVA_OP(100, MaxDevaOp, true),
-// };
-
 inline constexpr bool need_apply(uint32_t type) {
     return (type & 1) == 1;
 }
@@ -50,7 +32,7 @@ public:
     virtual ~Op() = default;
     virtual uint32_t type() const = 0;
     virtual void apply() = 0;
-    virtual void on_apply(int64_t index) = 0;
+    virtual Status on_apply(int64_t index) = 0;
     virtual void on_finish(Status status) = 0;
     virtual void encode(IOBuf* buf) = 0;
     virtual void decode(IOBuf* buf) = 0;

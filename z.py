@@ -40,11 +40,12 @@ def get_modules():
         'deva': '//src/deva:deva',
         'asura': '//src/asura:asura',
         'manusya': '//src/manusya:manusya',
-        'pain': '//src/pain:pain',
+        'pain': '//src/pain:pain_core',
         'pain_demo': '//src/examples/pain_demo:pain_demo',
         'sad': '//src/sad:sad',
         'test_pain_base': '//src/base:test_pain_base',
         'test_pain_common': '//src/common:test_pain_common',
+        'test_asura': '//src/asura:test_asura',
         'test_deva': '//src/deva:test_deva',
         'test_manusya': '//src/manusya:test_manusya',
     }

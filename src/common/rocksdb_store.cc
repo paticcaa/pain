@@ -9,6 +9,7 @@
 #include <rocksdb/utilities/transaction_db.h>
 #include <string>
 #include <boost/assert.hpp>
+#include "common/rocksdb_iterator.h"
 #include "common/rocksdb_txn_store.h"
 #include "common/rocksdb_util.h"
 
@@ -291,40 +292,8 @@ Status RocksdbStore::hlen(std::string_view key, size_t* len) {
     return Status::OK();
 }
 
-class RocksdbStoreIterator : public Store::Iterator {
-public:
-    RocksdbStoreIterator(rocksdb::Iterator* iter, std::string_view prefix) :
-        _iter(iter),
-        _prefix(fmt::format("{}" PAIN_COMMON_ROCKSDB_STORE_KEY_VALUE_SEPARATOR, prefix)) {}
-    ~RocksdbStoreIterator() override {
-        delete _iter;
-    }
-
-    bool valid() override {
-        return _iter->Valid() && _iter->key().starts_with(_prefix);
-    }
-
-    std::string_view key() override {
-        return std::string_view(_iter->key().data(), _iter->key().size());
-    }
-
-    std::string_view value() override {
-        return std::string_view(_iter->value().data(), _iter->value().size());
-    }
-
-    void next() override {
-        _iter->Next();
-    }
-
-private:
-    rocksdb::Iterator* _iter;
-    std::string _prefix;
-};
-
-std::shared_ptr<RocksdbStore::Iterator> RocksdbStore::hgetall(std::string_view key) {
-    rocksdb::Iterator* iter = _db->NewIterator(_read_options);
-    iter->Seek(key);
-    return std::make_shared<RocksdbStoreIterator>(iter, key);
+std::shared_ptr<Store::Iterator> RocksdbStore::hgetall(std::string_view key, std::string_view field_prefix) {
+    return std::make_shared<RocksdbIterator>(_db->NewIterator(_read_options), make_key(key, {}), field_prefix);
 }
 
 bool RocksdbStore::hexists(std::string_view key, std::string_view field) {

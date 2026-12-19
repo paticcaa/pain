@@ -154,6 +154,69 @@ pub async fn cluster_action(
     app.call(args).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolForm {
+    name: String,
+    replicas: Option<u32>,
+    #[serde(default)]
+    split_keys: Vec<String>,
+}
+
+pub async fn create_pool(
+    State(app): State<Console>,
+    Path(cluster): Path<String>,
+    Json(form): Json<PoolForm>,
+) -> Reply {
+    if !ident(&cluster) || !ident(&form.name) {
+        return invalid();
+    }
+    let mut args = vec![
+        "pool".into(),
+        "create".into(),
+        form.name,
+        "--cluster".into(),
+        cluster,
+    ];
+    if let Some(count) = form.replicas {
+        args.push(format!("--replicas={count}"));
+    }
+    for key in form.split_keys {
+        args.push(format!("--split-key={key}"));
+    }
+    app.call(args).await
+}
+
+pub async fn list_pools(State(app): State<Console>, Path(cluster): Path<String>) -> Reply {
+    if !ident(&cluster) {
+        return invalid();
+    }
+    app.call(vec![
+        "pool".into(),
+        "list".into(),
+        "--cluster".into(),
+        cluster,
+    ])
+    .await
+}
+
+pub async fn show_pool(
+    State(app): State<Console>,
+    Path((cluster, name)): Path<(String, String)>,
+) -> Reply {
+    if !ident(&cluster) || !ident(&name) {
+        return invalid();
+    }
+    app.call(vec![
+        "pool".into(),
+        "show".into(),
+        name,
+        "--cluster".into(),
+        cluster,
+    ])
+    .await
+}
+
 pub async fn instance_action(
     State(app): State<Console>,
     Path((name, id, action)): Path<(String, String, String)>,

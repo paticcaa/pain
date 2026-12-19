@@ -32,8 +32,6 @@ enum class OpType : uint32_t {
     DEFINE_RSM_OP(8, SealAndNewChunk, true),
     DEFINE_RSM_OP(9, ReadDir, false),
     DEFINE_RSM_OP(10, GetFileInfo, false),
-    DEFINE_RSM_OP(20, ManusyaHeartbeat, false),
-    DEFINE_RSM_OP(21, ListManusya, false),
     DEFINE_RSM_OP(100, MaxDevaOp, true),
 };
 

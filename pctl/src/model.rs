@@ -67,14 +67,6 @@ impl Role {
             Self::Manusya => "manusya",
         }
     }
-
-    pub fn listen_flag(self) -> &'static str {
-        match self {
-            Self::Asura => "asura_listen_address",
-            Self::Deva => "rsm_listen_address",
-            Self::Manusya => "manusya_listen_address",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,22 +94,6 @@ impl Cluster {
 
     pub fn asura(&self) -> SocketAddrV4 {
         self.endpoint(&self.instances[0])
-    }
-
-    pub fn peers(&self) -> Vec<SocketAddrV4> {
-        self.instances
-            .iter()
-            .filter(|i| i.role == Role::Deva)
-            .map(|i| self.endpoint(i))
-            .collect()
-    }
-
-    pub fn peer_list(&self) -> String {
-        self.peers()
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
     }
 
     pub fn instance(&self, id: &str) -> Result<&Instance> {

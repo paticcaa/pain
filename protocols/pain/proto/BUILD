@@ -7,7 +7,7 @@ proto_library(
 
 proto_library(
     name = "pain_deva_proto",
-    srcs = ["deva.proto", "deva_group.proto", "deva_store.proto"],
+    srcs = ["deva.proto", "deva_store.proto"],
     deps = [":pain_common_proto"],
     strip_import_prefix = "/protocols",
 )

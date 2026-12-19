@@ -24,7 +24,7 @@ public:
     Status hget(std::string_view key, std::string_view field, std::string* value) override;
     Status hdel(std::string_view key, std::string_view field) override;
     Status hlen(std::string_view key, size_t* len) override;
-    std::shared_ptr<Iterator> hgetall(std::string_view key) override;
+    std::shared_ptr<Iterator> hgetall(std::string_view key, std::string_view field_prefix = {}) override;
     bool hexists(std::string_view key, std::string_view field) override;
 
     std::shared_ptr<TxnStore> begin_txn() override;

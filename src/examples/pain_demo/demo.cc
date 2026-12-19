@@ -6,7 +6,10 @@
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "list://192.168.10.1:8001,192.168.10.2:8001,192.168.10.3:8001", "filesystem");
+DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "RootServer endpoint or discovery URI");
+DEFINE_string(pain_demo_pool, "default", "Existing pool name");
+DEFINE_string(pain_demo_path, "/hello.txt", "Absolute stream path");
+DEFINE_bool(pain_demo_create, true, "Create a stream and call Append, or open an existing stream read-only");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -18,23 +21,31 @@ int main(int argc, char* argv[]) {
     };
 
     pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_filesystem.c_str(), &fs);
+    auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), &fs);
     if (!status.ok()) {
         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileSystem> fs_guard(fs);
+    pain::Pool* pool = nullptr;
+    status = fs->open_pool(FLAGS_pain_demo_pool.c_str(), &pool);
+    if (!status.ok()) {
+        std::cerr << "open pool failed: " << status.error_str() << std::endl;
+        return 1;
+    }
+    std::unique_ptr<pain::Pool> pool_guard(pool);
     pain::FileStream* file = nullptr;
-    srand(time(nullptr));
-    int32_t random_index = rand() % 10; // NOLINT
-    std::string file_name = fmt::format("/hello-{}.txt", random_index);
-    std::cout << "open file: " << file_name << std::endl;
-    status = fs->open(file_name.c_str(), O_CREAT | O_WRONLY, &file);
+    status = pool->open(FLAGS_pain_demo_path.c_str(), FLAGS_pain_demo_create ? O_CREAT | O_WRONLY : O_RDONLY, &file);
     if (!status.ok()) {
         std::cerr << "open file failed: " << status.error_str() << std::endl;
         return 1;
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
+    std::cout << "opened " << FLAGS_pain_demo_pool << " " << FLAGS_pain_demo_path << std::endl;
+    if (!FLAGS_pain_demo_create) {
+        return 0;
+    }
+
     pain::proto::FileService::Stub stub(file);
     pain::Controller cntl;
     pain::proto::AppendRequest request;

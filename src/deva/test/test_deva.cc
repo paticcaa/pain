@@ -11,6 +11,7 @@ class TestDeva : public ::testing::Test {
 public:
     pain::Status mkdir(const std::string& path, pain::proto::deva::MkdirResponse* response) {
         pain::proto::deva::MkdirRequest request;
+        request.set_partition_id(1);
         request.set_path(path);
         return pain::deva::call_rpc(
             _mock_deva.group().c_str(), &pain::proto::deva::DevaService::Mkdir, &request, response);
@@ -19,6 +20,7 @@ public:
     pain::Status
     open(const std::string& path, pain::proto::deva::OpenFlag flags, pain::proto::deva::OpenFileResponse* response) {
         pain::proto::deva::OpenFileRequest request;
+        request.set_partition_id(1);
         request.set_path(path);
         request.set_flags(flags);
         return pain::deva::call_rpc(
@@ -27,29 +29,10 @@ public:
 
     pain::Status readdir(const std::string& path, pain::proto::deva::ReadDirResponse* response) {
         pain::proto::deva::ReadDirRequest request;
+        request.set_partition_id(1);
         request.set_path(path);
         return pain::deva::call_rpc(
             _mock_deva.group().c_str(), &pain::proto::deva::DevaService::ReadDir, &request, response);
-    }
-
-    pain::Status manusya_heartbeat(const pain::UUID& uuid,
-                                   const char* ip,
-                                   int32_t port,
-                                   pain::proto::deva::ManusyaHeartbeatResponse* response) {
-        pain::proto::deva::ManusyaHeartbeatRequest request;
-        auto manusya_id = request.mutable_manusya_registration()->mutable_manusya_id();
-        manusya_id->mutable_uuid()->set_high(uuid.high());
-        manusya_id->mutable_uuid()->set_low(uuid.low());
-        manusya_id->set_ip(ip);
-        manusya_id->set_port(port);
-        return pain::deva::call_rpc(
-            _mock_deva.group().c_str(), &pain::proto::deva::DevaService::ManusyaHeartbeat, &request, response);
-    }
-
-    pain::Status list_manusya(pain::proto::deva::ListManusyaResponse* response) {
-        pain::proto::deva::ListManusyaRequest request;
-        return pain::deva::call_rpc(
-            _mock_deva.group().c_str(), &pain::proto::deva::DevaService::ListManusya, &request, response);
     }
 
     void TearDown() override {
@@ -184,12 +167,12 @@ TEST_F(TestDeva, ReadDir) {
     std::cout << "readdir response: " << readdir_response.DebugString() << std::endl;
     ASSERT_EQ(readdir_response.entries_size(), 20);
     for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
-        EXPECT_EQ(readdir_response.entries(i).name(), fmt::format("test_file_{}.txt", i));
-        EXPECT_EQ(readdir_response.entries(i).type(), pain::proto::FileType::FILE_TYPE_FILE);
+        EXPECT_EQ(readdir_response.entries(i + 10).name(), fmt::format("test_file_{}.txt", i));
+        EXPECT_EQ(readdir_response.entries(i + 10).type(), pain::proto::FileType::FILE_TYPE_FILE);
     }
     for (int i = 0; i < 10; i++) { // NOLINT(readability-magic-numbers)
-        EXPECT_EQ(readdir_response.entries(i + 10).name(), fmt::format("test_dir_{}", i));
-        EXPECT_EQ(readdir_response.entries(i + 10).type(), pain::proto::FileType::FILE_TYPE_DIRECTORY);
+        EXPECT_EQ(readdir_response.entries(i).name(), fmt::format("test_dir_{}", i));
+        EXPECT_EQ(readdir_response.entries(i).type(), pain::proto::FileType::FILE_TYPE_DIRECTORY);
     }
 }
 
@@ -249,45 +232,37 @@ TEST_F(TestDeva, Snapshot) {
     EXPECT_EQ(readdir_response.entries(0).type(), pain::proto::FileType::FILE_TYPE_FILE);
 }
 
-TEST_F(TestDeva, ListManusya) {
-    _mock_deva.start();
-    SCOPE_EXIT {
-        _mock_deva.stop();
-    };
+TEST_F(TestDeva, DirectCreationAndReplay) {
+    ASSERT_TRUE(_mock_deva.start().ok());
     std::string leader;
-    auto status = _mock_deva.wait_for_leader(&leader);
-    ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
-    std::cout << "leader: " << leader << std::endl;
+    ASSERT_TRUE(_mock_deva.wait_for_leader(&leader).ok());
+    const auto path = "/db/t042/wal";
+    pain::proto::deva::OpenFileResponse created;
+    ASSERT_TRUE(open(path, pain::proto::deva::OPEN_CREATE, &created).ok());
+    EXPECT_EQ(created.file_info().file_id().partition_id(), 1);
+    pain::proto::deva::OpenFileResponse duplicate;
+    EXPECT_EQ(open(path, pain::proto::deva::OPEN_CREATE, &duplicate).error_code(), EEXIST);
+    _mock_deva.stop();
+    ASSERT_TRUE(_mock_deva.start().ok());
+    ASSERT_TRUE(_mock_deva.wait_for_leader(&leader).ok());
+    pain::proto::deva::OpenFileResponse opened;
+    ASSERT_TRUE(open(path, pain::proto::deva::OPEN_READ, &opened).ok());
+    EXPECT_EQ(opened.file_info().SerializeAsString(), created.file_info().SerializeAsString());
+    pain::proto::deva::OpenFileResponse missing;
+    EXPECT_EQ(open("/db", pain::proto::deva::OPEN_READ, &missing).error_code(), ENOENT);
+}
 
-    {
-        pain::proto::deva::ListManusyaResponse response;
-        status = list_manusya(&response);
-        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
-        std::cout << "list_manusya response: " << response.DebugString() << std::endl;
-    }
-
-    {
-        // heartbeat
-        pain::proto::deva::ManusyaHeartbeatResponse response;
-        pain::UUID uuid(1, 2);
-        status = manusya_heartbeat(uuid, "127.0.0.1", 12345, &response); // NOLINT(readability-magic-numbers)
-        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
-        std::cout << "manusya_heartbeat response: " << response.DebugString() << std::endl;
-    }
-
-    {
-        pain::proto::deva::ListManusyaResponse response;
-        status = list_manusya(&response);
-        ASSERT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
-        std::cout << "list_manusya response: " << response.DebugString() << std::endl;
-        pain::UUID uuid(1, 2);
-        ASSERT_EQ(response.manusya_descriptors_size(), 1);
-        EXPECT_EQ(response.manusya_descriptors(0).manusya_id().uuid().high(), uuid.high());
-        EXPECT_EQ(response.manusya_descriptors(0).manusya_id().uuid().low(), uuid.low());
-        EXPECT_EQ(response.manusya_descriptors(0).manusya_id().ip(), "127.0.0.1");
-        EXPECT_EQ(response.manusya_descriptors(0).manusya_id().port(), 12345);
-        EXPECT_TRUE(response.manusya_descriptors(0).is_alive());
-    }
+TEST_F(TestDeva, RejectUnassignedPartition) {
+    ASSERT_TRUE(_mock_deva.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_deva.wait_for_leader(&leader).ok());
+    pain::proto::deva::OpenFileRequest request;
+    request.set_path("/test");
+    request.set_partition_id(2);
+    pain::proto::deva::OpenFileResponse response;
+    auto status = pain::deva::call_rpc(
+        _mock_deva.group().c_str(), &pain::proto::deva::DevaService::OpenFile, &request, &response);
+    EXPECT_EQ(status.error_code(), ENOENT);
 }
 
 } // namespace

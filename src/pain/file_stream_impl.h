@@ -23,7 +23,7 @@ public:
     FILE_STREAM_METHOD(Read);
 
 private:
-    friend class FileSystem;
+    friend class Pool;
     ~FileStreamImpl() override = default;
     proto::FileInfo _file_info;
     std::string _file_id;

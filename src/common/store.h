@@ -18,6 +18,7 @@ public:
         virtual ~Iterator() = default;
         virtual bool valid() = 0;
         virtual std::string_view key() = 0;
+        virtual std::string_view field() = 0;
         virtual std::string_view value() = 0;
         virtual void next() = 0;
     };
@@ -27,7 +28,7 @@ public:
     virtual Status hget(std::string_view key, std::string_view field, std::string* value) = 0;
     virtual Status hdel(std::string_view key, std::string_view field) = 0;
     virtual Status hlen(std::string_view key, size_t* len) = 0;
-    virtual std::shared_ptr<Iterator> hgetall(std::string_view key) = 0;
+    virtual std::shared_ptr<Iterator> hgetall(std::string_view key, std::string_view field_prefix = {}) = 0;
     virtual bool hexists(std::string_view key, std::string_view field) = 0;
 
     virtual Status close() = 0;

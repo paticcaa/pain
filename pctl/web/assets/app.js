@@ -1,6 +1,6 @@
 import { $, copyText, esc, icon, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
-import { configure, confirmAction, copyCluster, instanceInfo, systemInfo } from './forms.js';
+import { configure, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeLogs, showLogs, updateLogInfo } from './logs.js';
 
 const main = $('#main');
@@ -144,6 +144,12 @@ async function handleClick(event) {
   if (action === 'args') return instanceInfo(current.instances.find(row => row.id === id));
   if (action === 'logs') return showLogs(name,current.instances.find(row => row.id === id));
   const path = base + '/' + name;
+  if (action === 'new-pool') return createPool(current, async data => {
+    const result = await request(path + '/pools', data);
+    toast(result.name + ' 已就绪');
+    await refresh();
+  });
+  if (action === 'pool-info') return poolInfo(await request(path + '/pools/' + id));
   if (action === 'edit') {
     const cluster = await request(path);
     return configure(cluster,info,data => save(path+'/edit',data));
