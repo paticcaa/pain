@@ -3,7 +3,7 @@
 # This script is used to test the Manusya program
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source $SCRIPT_DIR/env.sh
+source "$SCRIPT_DIR/env.sh" || exit 1
 
 SAD=${SCRIPT_DIR}/../bazel-bin/src/sad/sad
 

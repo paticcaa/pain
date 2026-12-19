@@ -1,0 +1,267 @@
+//! Exercise the actual CLI contract without a Pain install, SSH or Docker.
+use serde_json::Value;
+use std::fs::{self, File};
+use std::net::TcpListener;
+use std::process::Command;
+use tempfile::TempDir;
+
+struct Catalog(TempDir);
+
+impl Catalog {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn run(&self, args: &[&str], success: bool) -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_pctl"))
+            .arg("--json")
+            .args(args)
+            .env("PCTL_HOME", self.0.path())
+            .env("PCTL_CORE_DIR", self.0.path().join("core"))
+            .output()
+            .unwrap();
+        let response: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("Invalid response to {args:?}: {output:?}"));
+        assert_eq!(response["api_version"], 1);
+        assert_eq!(response["ok"], success, "{args:?}: {response}");
+        assert_eq!(output.status.success(), success);
+        assert!(output.stderr.is_empty(), "unexpected stderr: {output:?}");
+        response
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        self.run(args, true)["data"].take()
+    }
+
+    fn fails(&self, args: &[&str], code: &str) -> Value {
+        let mut result = self.run(args, false);
+        assert_eq!(result["error"]["code"], code, "{args:?}: {result}");
+        result["error"].take()
+    }
+
+    fn draft(&self) -> Value {
+        self.ok(&["cluster", "create", "dev", "--host", "127.0.0.1"])
+    }
+}
+
+#[test]
+fn invalid_input_returns_structured_errors_without_creating_clusters() {
+    let cat = Catalog::new();
+    assert!(cat.ok(&["version"])["core"].is_null());
+    cat.fails(&["cluster", "show", "missing"], "not_found");
+    cat.fails(&["cluster", "edit", "missing"], "not_found");
+    cat.fails(
+        &["cluster", "create", "dev", "--unknown"],
+        "invalid_argument",
+    );
+    for name in [
+        "",
+        ".",
+        "../data",
+        "-x",
+        "_x",
+        "dev/a",
+        "a b",
+        "dev;ls",
+        &"a".repeat(49),
+    ] {
+        cat.fails(&["cluster", "create", name], "invalid_argument");
+    }
+    for (arg, value) in [
+        ("--host", "0.0.0.0"),
+        ("--host", "192.0.2.1"),
+        ("--devas", "0"),
+        ("--manusyas", "65"),
+        ("--port", "deva-4=8010"),
+        ("--port", "bad"),
+    ] {
+        cat.fails(
+            &["cluster", "create", "dev", arg, value],
+            "invalid_argument",
+        );
+    }
+    cat.fails(
+        &[
+            "cluster", "create", "dev", "--port", "deva-1=0", "--port", "deva-1=0",
+        ],
+        "invalid_argument",
+    );
+    assert_eq!(
+        cat.ok(&["cluster", "list"])["clusters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
+    let cat = Catalog::new();
+    let first = cat.draft();
+    assert_eq!(first["state"], "draft");
+    assert_eq!(first["active"], 0);
+    assert_eq!(first["total"], 5);
+    cat.fails(&["cluster", "create", "dev"], "conflict");
+    cat.fails(&["cluster", "start", "dev"], "conflict");
+    cat.fails(&["cluster", "stop", "dev"], "conflict");
+    cat.fails(&["cluster", "copy", "dev", "dev"], "conflict");
+    let edited = cat.ok(&[
+        "cluster",
+        "edit",
+        "dev",
+        "--devas",
+        "1",
+        "--manusyas",
+        "2",
+        "--tracing",
+        "true",
+    ]);
+    assert_eq!(edited["total"], 4);
+    assert_eq!(edited["endpoint"], first["endpoint"]);
+    let copy = cat.ok(&["cluster", "copy", "dev", "test_1"]);
+    assert_eq!(copy["total"], edited["total"]);
+    assert_eq!(copy["config"]["tracing"], true);
+    assert_ne!(copy["directory"], edited["directory"]);
+    for row in copy["instances"].as_array().unwrap() {
+        assert!(row["pid"].is_null());
+        assert!(
+            edited["instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["port"] != row["port"])
+        );
+    }
+    let reserved = format!("asura-1={}", copy["instances"][0]["port"]);
+    cat.fails(&["cluster", "edit", "dev", "--port", &reserved], "conflict");
+    assert_eq!(
+        cat.ok(&["cluster", "show", "dev"])["config"],
+        edited["config"]
+    );
+}
+
+#[test]
+fn conflicting_ports_and_locks_preserve_the_previous_draft() {
+    let cat = Catalog::new();
+    let old = cat.draft();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let spec = format!("deva-1={}", listener.local_addr().unwrap().port());
+    cat.fails(&["cluster", "edit", "dev", "--port", &spec], "conflict");
+    let same = format!("deva-1={}", old["instances"][0]["port"]);
+    cat.fails(&["cluster", "edit", "dev", "--port", &same], "conflict");
+    let lock = File::open(cat.0.path().join("clusters/dev")).unwrap();
+    lock.try_lock().unwrap();
+    cat.fails(&["cluster", "edit", "dev", "--devas", "1"], "conflict");
+    cat.fails(&["cluster", "deploy", "dev"], "conflict");
+    cat.fails(
+        &["cluster", "delete", "dev", "--confirm", "dev"],
+        "conflict",
+    );
+    assert_eq!(cat.ok(&["cluster", "show", "dev"])["busy"], true);
+    drop(lock);
+    assert_eq!(cat.ok(&["cluster", "show", "dev"])["config"], old["config"]);
+}
+
+#[test]
+fn missing_or_incompatible_core_fails_before_any_process_starts() {
+    let cat = Catalog::new();
+    cat.draft();
+    cat.fails(&["cluster", "deploy", "dev"], "operation_failed");
+    fs::create_dir(cat.0.path().join("core")).unwrap();
+    fs::write(
+        cat.0.path().join("core/pain-core.json"),
+        r#"{"version":"future","management_api":42}"#,
+    )
+    .unwrap();
+    cat.fails(&["cluster", "deploy", "dev"], "conflict");
+    let failed = cat.ok(&["cluster", "show", "dev"]);
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["editable"], true);
+    assert_eq!(failed["active"], 0);
+    assert!(failed["error"].as_str().unwrap().contains("42"));
+    assert!(!cat.0.path().join("clusters/dev/bin").exists());
+    let repaired = cat.ok(&["cluster", "edit", "dev", "--devas", "1"]);
+    assert_eq!(repaired["state"], "draft");
+    assert!(repaired["error"].is_null());
+}
+
+#[test]
+fn delete_requires_an_exact_confirmation_and_only_removes_the_target() {
+    let cat = Catalog::new();
+    cat.draft();
+    cat.ok(&["cluster", "copy", "dev", "prod"]);
+    let warning = cat.fails(&["cluster", "delete", "dev"], "confirmation_required");
+    assert_eq!(warning["confirm"], "dev");
+    cat.fails(
+        &["cluster", "delete", "dev", "--confirm", "prod"],
+        "confirmation_required",
+    );
+    assert_eq!(
+        cat.ok(&["cluster", "delete", "dev", "--confirm", "dev"])["deleted"],
+        "dev"
+    );
+    cat.fails(&["cluster", "show", "dev"], "not_found");
+    assert_eq!(cat.ok(&["cluster", "list"])["clusters"][0]["name"], "prod");
+}
+
+#[test]
+fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
+    let cat = Catalog::new();
+    cat.draft();
+    cat.ok(&["cluster", "copy", "dev", "future"]);
+    let config = cat.0.path().join("clusters/future/cluster.toml");
+    let content = fs::read_to_string(&config)
+        .unwrap()
+        .replace("schema = 1", "schema = 99");
+    fs::write(config, content).unwrap();
+    let list = cat.ok(&["cluster", "list"]);
+    assert_eq!(list["clusters"][0]["name"], "dev");
+    assert_eq!(list["unavailable"][0]["name"], "future");
+    cat.fails(
+        &["cluster", "delete", "future", "--confirm", "future"],
+        "invalid_argument",
+    );
+    std::os::unix::fs::symlink(cat.0.path(), cat.0.path().join("clusters/dev/deva-1")).unwrap();
+    cat.fails(
+        &["instance", "logs", "deva-1", "--cluster", "dev"],
+        "invalid_argument",
+    );
+    cat.fails(
+        &["cluster", "delete", "dev", "--confirm", "dev"],
+        "invalid_argument",
+    );
+    assert!(cat.0.path().join("clusters/dev/cluster.toml").exists());
+}
+
+#[test]
+fn instance_logs_only_expose_permitted_files() {
+    let cat = Catalog::new();
+    cat.draft();
+    let logs = ["instance", "logs", "deva-1", "--cluster", "dev"];
+    assert_eq!(cat.ok(&logs)["text"], "");
+    let dir = cat.0.path().join("clusters/dev/deva-1");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("deva.log"), "first\nsecond\nthird\n").unwrap();
+    fs::write(dir.join("stdout.log"), "hello").unwrap();
+    assert_eq!(
+        cat.ok(&[logs.as_slice(), &["--tail", "2"]].concat())["text"],
+        "second\nthird"
+    );
+    assert_eq!(
+        cat.ok(&[logs.as_slice(), &["--source", "stdout"]].concat())["text"],
+        "hello"
+    );
+    cat.fails(
+        &[logs.as_slice(), &["--tail", "0"]].concat(),
+        "invalid_argument",
+    );
+    cat.fails(
+        &[logs.as_slice(), &["--source", "../cluster.toml"]].concat(),
+        "invalid_argument",
+    );
+    cat.fails(
+        &["instance", "logs", "../dev", "--cluster", "dev"],
+        "not_found",
+    );
+}

@@ -10,6 +10,9 @@ bazel-out
 bazel-pain
 bazel-testlogs
 *.lock
+!pctl/Cargo.lock
+/pctl/target/
+__pycache__/
 test_rocksdb
 test_rocksdb_cpt
 *.log

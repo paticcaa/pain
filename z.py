@@ -4,10 +4,19 @@ import subprocess
 import logging
 import os
 import json
+import shutil
+from pathlib import Path
 
 # 配置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-logger = logging.getLogger("pain") 
+logger = logging.getLogger("pain")
+
+PCTL_SUITES = {
+    "test_pctl_integration": ["python3", "pctl/tests/integration.py"],
+    "test_pctl_network": ["python3", "pctl/tests/network.py"],
+    "test_pctl_browser": ["node", "pctl/tests/browser.cjs"],
+    "test_pctl_monitoring": ["python3", "pctl/tests/monitoring.py"],
+}
 
 
 def run_in_shell(cmd, stdout=None, stderr=None):
@@ -29,6 +38,7 @@ def get_modules():
         'asura': '//src/asura:asura',
         'manusya': '//src/manusya:manusya',
         'pain': '//src/pain:pain',
+        'pain_demo': '//src/examples/pain_demo:pain_demo',
         'sad': '//src/sad:sad',
         'test_pain_base': '//src/base:test_pain_base',
         'test_pain_common': '//src/common:test_pain_common',
@@ -47,25 +57,53 @@ def get_targets(names):
             if target in modules:
                 targets.append(modules[target])
             else:
-                print('Unknown target: {}'.format(target))
+                raise SystemExit('Unknown target: {}'.format(target))
 
     return targets
 
 def show_targets(args):
     modules = get_modules()
+    modules.update(pctl="pctl/Cargo.toml", test_pctl="pctl/Cargo.toml")
+    modules.update({name: command[-1] for name, command in PCTL_SUITES.items()})
     print(json.dumps(modules, indent=4))
 
+def run_cargo(action):
+    cmd = ["cargo", action, "--manifest-path", "pctl/Cargo.toml", "--workspace", "--locked"]
+    if action == "build":
+        cmd.append("--release")
+    if action == "clippy":
+        cmd.extend(["--all-targets", "--", "-D", "warnings"])
+    print("> " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
+
+def split_targets(args, action):
+    rust = "pctl" if action == "build" else "test_pctl"
+    if not args.rest or rust in args.rest:
+        run_cargo(action)
+    names = [name for name in args.rest if name != rust]
+    return get_targets(names) if names or not args.rest else []
+
 def build_project(args):
-    targets = get_targets(args.rest)
+    targets = split_targets(args, "build")
+    if not targets:
+        return
 
     cmd = ['bazel', 'build', '-s', '--verbose_failures', '--disk_cache={}'.format(args.cache_dir)] + targets
-    print('> ' + ' '.join(cmd))
-    run_in_shell(' '.join(cmd))
+    print('> ' + ' '.join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
     if args.install:
         print('Unimplemented')
 
 def test_project(args):
-    targets = get_targets(args.rest)
+    for target, command in PCTL_SUITES.items():
+        if target in args.rest:
+            subprocess.run(command, check=True)
+            args.rest.remove(target)
+            if not args.rest:
+                return
+    targets = split_targets(args, "test")
+    if not targets:
+        return
     cmd = [
         'bazel',
         'test',
@@ -75,8 +113,8 @@ def test_project(args):
         '--cache_test_results=no',
         '--disk_cache={}'.format(args.cache_dir)
     ] + targets
-    print('> ' + ' '.join(cmd))
-    run_in_shell(' '.join(cmd))
+    print('> ' + ' '.join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
 
 def clang_format(path):
     run_in_shell(r"find {} -regex '.*\.\(cc\|h\|proto\)' | xargs -n1 -P $(nproc) clang-format -i --style=file --fallback-style=none".format(path))
@@ -106,6 +144,10 @@ def lint(dir, include_files, exclude_files):
         return {"error_count": error_count, "error_lines": error_lines}
 
 def lint_project(args):
+    if args.rest == ["pctl"]:
+        subprocess.run(["cargo", "fmt", "--manifest-path", "pctl/Cargo.toml", "--all", "--check"], check=True)
+        run_cargo("clippy")
+        return
     include_files = [
         '*.cc',
         '*.h',
@@ -150,29 +192,28 @@ def line_project(args):
     run_in_shell('find include src -iname "*.h" -o -iname "*.cc" -o -iname "*.c" | xargs wc -l')
 
 def install_project(args):
-    run_in_shell('bazel run --disk_cache={} //:install'.format(args.cache_dir))
+    dest = Path("output/bin")
+    if args.component in ("all", "core"):
+        subprocess.run(["bazel", "run", "--disk_cache=" + args.cache_dir, "//:install"], check=True)
+    if args.component in ("all", "pctl"):
+        run_cargo("build")
+        dest.mkdir(parents=True, exist_ok=True)
+        # Replace atomically so a running console can keep its own executable.
+        staging = dest / ".pctl.new"
+        target = Path(os.getenv("CARGO_TARGET_DIR", "pctl/target"))
+        shutil.copy2(target / "release/pctl", staging)
+        staging.replace(dest / "pctl")
 
 
 def deploy_project(args):
-    if args.action == 'start':
-        if args.clean:
-            run_in_shell('ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t clean')
-        tag = f"start-{args.module}" if args.module else "start"
-        run_in_shell(f'ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t {tag}')
-    elif args.action == 'stop':
-        tag = f"stop-{args.module}" if args.module else "stop"
-        run_in_shell(f'ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t {tag}')
-        if args.clean:
-            run_in_shell('ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t clean')
-    elif args.action == 'restart':
-        tag = f"stop-{args.module}" if args.module else "stop"
-        run_in_shell(f'ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t {tag}')
-        if args.clean:
-            run_in_shell('ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t clean')
-        tag = f"start-{args.module}" if args.module else "start"
-        run_in_shell(f'ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t {tag}')
-    else:
-        print('Unimplemented')
+    command = ["./output/bin/pctl", "web", args.action]
+    if args.open:
+        if args.action != "start":
+            raise SystemExit("--open requires deploy -a start")
+        command.append("--open")
+    if not Path(command[0]).is_file():
+        raise SystemExit("Run ./z.py install pctl to install the console first.")
+    raise SystemExit(subprocess.run(command).returncode)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Description of your program')
@@ -198,14 +239,13 @@ if __name__ == "__main__":
     install_parser = subparsers.add_parser('install', aliases=['i'])
     install_parser.set_defaults(func=install_project)
     install_parser.add_argument('--cache-dir', default=os.getenv("PAIN_BAZEL_CACHE_DIR", '/mnt/bazel_cache'))
-    install_parser.add_argument('rest', nargs=argparse.REMAINDER)
+    install_parser.add_argument('component', nargs='?', choices=['core', 'pctl', 'all'], default='all')
 
     deploy_parser = subparsers.add_parser('deploy', aliases=['d'])
     deploy_parser.set_defaults(func=deploy_project)
-    deploy_parser.add_argument('-a', '--action', choices=['start', 'stop', 'restart'], required=True)
-    deploy_parser.add_argument('-c', '--clean', action='store_true')
-    deploy_parser.add_argument('-m', '--module', choices=['deva', 'asura', 'manusya', 'sad', 'jaeger'])
-    deploy_parser.add_argument('rest', nargs=argparse.REMAINDER)
+    deploy_parser.add_argument('-a', '--action', choices=['start', 'stop', 'status'], default='start',
+                               help='Manage the pctl web console. Use pctl cluster for named clusters.')
+    deploy_parser.add_argument('--open', action='store_true')
 
     lint_parser = subparsers.add_parser('lint', aliases=['l'])
     lint_parser.set_defaults(func=lint_project)

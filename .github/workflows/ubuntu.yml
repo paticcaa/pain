@@ -3,13 +3,25 @@ name: Linux
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '**.txt', '**.py', '**.sh', '**.yml']
+    paths-ignore: ['**.md', '**.txt']
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', '**.txt', '**.py', '**.sh', '**.yml']
+    paths-ignore: ['**.md', '**.txt']
 env:
   proc_num: $(nproc)
 jobs:
+  pctl:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the management package without building the core
+        run: |
+          ./z.py lint pctl
+          ./z.py test test_pctl
+          ./z.py install pctl
+          ./output/bin/pctl --json version
+          docker compose -f deploy/monitoring/compose.yml config --quiet
+
   build:
     strategy:
       matrix:
@@ -57,6 +69,17 @@ jobs:
           CXX: g++-13
         run: |
           bazel test --disk_cache=bazel-disk -c ${{matrix.mode}} --verbose_failures=true --test_output=errors --jobs=${{env.proc_num}} //src/...
+
+      - name: Exercise real clusters and snapshot recovery
+        if: matrix.mode == 'dbg'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+          PAIN_BAZEL_CACHE_DIR: bazel-disk
+        run: |
+          ./z.py install
+          ./z.py build pain_demo
+          ./z.py test test_pctl_integration
 
       - uses: actions/cache/save@v4
         if: always()
