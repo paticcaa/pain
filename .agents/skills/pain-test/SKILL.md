@@ -27,7 +27,7 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py test
 ```
 
-当前它映射到 `//src/...`，先构建所需目标，再运行其中全部 `cc_test`。脚本设置 `--cache_test_results=no`，所以测试会实际重跑，同时仍可复用编译缓存。
+当前会运行 Rust 工作区测试及 `//src/...` 中的全部 `cc_test`。Rust 需要 Cargo 和 Rust 1.89+，按输出中的 `test result` 统计各测试程序。Bazel 设置 `--cache_test_results=no`，所以测试会实际重跑，同时仍可复用编译缓存。
 
 当前模块入口如下；新增测试后核对 `BUILD` 与 `z.py show`，不要把这张表当成永久完整列表。
 
@@ -37,6 +37,7 @@ export CXX="${CXX:-$(command -v g++)}"
 | 公共存储组件 | `test_pain_common` | `//src/common:test_pain_common` |
 | 元数据服务 | `test_deva` | `//src/deva:test_deva` |
 | 数据存储组件 | `test_manusya` | `//src/manusya:test_manusya` |
+| 运维 CLI 和 Web | `test_pctl` | Rust 工作区，检查 Cargo 输出 |
 
 运行指定模块或多个模块：
 
@@ -45,7 +46,14 @@ export CXX="${CXX:-$(command -v g++)}"
 ./z.py test test_pain_base test_deva
 ```
 
-选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。当前没有 `test_asura` 目标。脚本对未知名称只打印 `Unknown target` 并跳过，因此检查实际执行的目标列表与数量；请求的目标被跳过时不算验证完成。
+选择测试时使用 `test_*` 名称，不能用 `deva` 等可执行程序名称代替。当前没有 `test_asura` 目标。遇到 `Unknown target` 时核对 `./z.py show`。
+
+真实进程测试需单独选择，先按 [pain-build](../pain-build/SKILL.md) 运行 `./z.py install`。它们使用临时目录和回环地址，按顺序运行，避免与 Deva 的固定测试端口冲突。详见[部署说明](../../../docs/cn/deployment.md)。
+
+- `test_pctl_integration` 运行本机多集群和 SDK 回归，先执行 `./z.py build pain_demo`。
+- `test_pctl_network` 还需要 Linux Docker 网桥与 Ubuntu 24.04 运行环境，从容器外核对默认内网地址和 SDK 接入。
+- `test_pctl_browser` 需要 Playwright 和 Chromium。
+- `test_pctl_monitoring` 需要 Docker Compose 和空闲的 4318、16686、9090 端口。
 
 ### 缓存和参数限制
 

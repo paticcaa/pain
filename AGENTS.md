@@ -7,6 +7,7 @@
 - 技能采用通用的 `SKILL.md` 格式，包含 `name`、`description` 元数据与执行说明；使用仓库相对路径，不依赖某个 agent 的专用工具或用户目录。
 - 编译、构建验证或排查编译错误前，读取 [pain-build](.agents/skills/pain-build/SKILL.md)，通过 `./z.py` 执行构建。
 - 运行单元测试、回归验证或排查测试失败前，读取 [pain-test](.agents/skills/pain-test/SKILL.md)，通过 `./z.py` 执行测试。
+- 使用 `pctl` 管理集群、进程或 Web 控制台时，参考 [pain-pctl](.agents/skills/pain-pctl/SKILL.md) 中的 JSON 接口、操作影响和验证流程。
 - 不自动发现 `.agents/skills/` 的 agent 可直接读取上述文件，按其中流程执行。
 
 ## Git 提交

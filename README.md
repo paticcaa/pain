@@ -13,8 +13,9 @@ The following tools and dependencies are required for building and running Pain:
 
 - **Bazel 8.8.2** - Build system (version pinned in `.bazelversion`)
 - **Python 3** - Script execution and automation
-- **Ansible** - Deployment automation
-- **Docker** - Container runtime
+- **Linux** with `/proc` and pidfd support for local process management
+- **Rust 1.89+ and Cargo** for `pctl` and the embedded Web console
+- **Docker Compose** only for the optional monitoring services
 
 ### Installation Instructions
 
@@ -23,11 +24,9 @@ The following tools and dependencies are required for building and running Pain:
 # Please refer to https://bazel.build/install
 # Use the version pinned in .bazelversion; Bazelisk selects it automatically.
 
-# Install Ansible automation tool
-sudo apt install ansible
-
-# Install Prometheus monitoring roles
-ansible-galaxy collection install prometheus.prometheus
+# Install Rust with the stable toolchain from https://rustup.rs/
+rustc --version
+cargo --version
 
 # Install development tools and system packages
 
@@ -38,7 +37,7 @@ sudo apt install -y p7zip clang-format-16 ccache clang-tidy patchelf meson nasm 
 sudo apt install -y python3 python3-pip python3-dev python3-pyelftools
 
 ## system tool
-sudo apt install -y unzip openssh-server
+sudo apt install -y unzip
 
 ## development library
 sudo apt install -y libcunit1-dev libaio-dev libssl-dev libjson-c-dev libcmocka-dev uuid-dev libiscsi-dev liblz4-dev libkeyutils-dev libncurses5-dev libncursesw5-dev libfuse3-dev libibverbs-dev librdmacm-dev libelf-dev libnuma-dev
@@ -72,8 +71,8 @@ export PAIN_BAZEL_CACHE_DIR=/mnt/bazel_cache
 # Install the system
 ./z.py install  # or ./z.py i
 
-# Deploy Pain to ~/deployment directory
-./z.py deploy -a start
+# Start the management console and try to open it in a browser
+./output/bin/pctl web start --open
 ```
 
 ### Additional Development Commands
@@ -102,50 +101,66 @@ For comprehensive command information, execute `./z.py -h`.
 
 ## Deployment
 
-Pain provides an automated Ansible-based deployment solution for establishing minimal cluster configurations.
+After `./z.py install`, start `./output/bin/pctl web start --open` and use the
+printed URL. The console starts empty. Choose **创建集群**, enter a name, save
+the configuration and select **部署并启动**. The default cluster runs one
+Asura, three Devas and one Manusya as local processes. No SSH setup is needed.
+The process view shows health, PID, uptime, Raft leader and logs, and supports
+starting, stopping and restarting individual instances.
 
-### Deployment Prerequisites
+**Access and data** — By default the console listens on a private IPv4 address
+on port 8080, falling back to loopback. There is no login. Anyone who can
+reach it can read logs, control processes and delete clusters. Use a trusted
+network or specify `--listen 127.0.0.1:8080`. Set the cluster host separately
+in its advanced settings. Stopping a Manusya loses its in-memory data.
 
-```bash
-# Configure SSH key authentication
-cat ~/.ssh/id_rsa.pub >> ~/.ssh/authorized_keys
+### CLI and automation
 
-# Install Prometheus monitoring collection
-ansible-galaxy collection install prometheus.prometheus
-```
-
-### Cluster Deployment Commands
-
-```bash
-# Deploy core components (deva/manusya)
-ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t start
-
-# Deploy Jaeger distributed tracing
-ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t start-jaeger
-
-# Deploy Prometheus monitoring
-ansible-playbook -i ./deploy/hosts ./deploy/deploy.yml -t start-prometheus
-```
-
-## Observability and Tracing
-
-Pain integrates with OpenTelemetry for comprehensive distributed tracing capabilities. Jaeger can be deployed using the following Docker command:
+The console calls `pctl --json`. The same operations are available to scripts
+and to agents using the [pain-pctl skill](.agents/skills/pain-pctl/SKILL.md).
+To manage a cluster directly from the shell, use a unique name.
 
 ```bash
-docker run --rm \
-  -e COLLECTOR_ZIPKIN_HOST_PORT=:9411 \
-  -p 16686:16686 \
-  -p 4317:4317 \
-  -p 4318:4318 \
-  -p 9411:9411 \
-  jaegertracing/all-in-one:latest
+export PATH="$PWD/output/bin:$PATH"
+pctl cluster create dev
+pctl cluster deploy dev
+pctl cluster list
+pctl --json cluster show dev
+pctl instance logs deva-2 --cluster dev --tail 80
+pctl instance restart deva-2 --cluster dev
+pctl web status
 ```
+
+Clusters have separate ports and working directories under
+`${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
+the console. `./z.py deploy -a start|status|stop` manages that same console.
+Install the management package with `./z.py install pctl` or the core with
+`./z.py install core`. Each cluster keeps the core binaries from its first
+deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
+version compatibility, stop and delete confirmations, and recovery.
+
+### Optional monitoring
+
+Use the same private IP as the console for `PCTL_MONITOR_HOST` if the
+monitoring UIs should be reachable on the LAN. The example binds to loopback.
+Stop an existing console before changing its options. Enable trace export in
+the cluster's advanced settings or specify `--tracing true` when creating it.
+
+```bash
+./output/bin/pctl web start --listen 127.0.0.1:8080 --monitoring
+docker compose -f deploy/monitoring/compose.yml up -d
+```
+
+Prometheus discovers deployed processes from `monitoring/targets.json`.
+The console links to Jaeger on port 16686 and Prometheus on port 9090.
+Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 
 ## Software Development Kit (SDK)
 
 ### C++ Integration Example
 
-The following example demonstrates basic file operations using the Pain SDK:
+Use the Asura address shown as **接入地址** in the console or as `data.endpoint`
+in `pctl --json cluster show dev`. Replace the example address below with it.
 
 ```c++
 #include <gflags/gflags.h>
@@ -156,7 +171,7 @@ The following example demonstrates basic file operations using the Pain SDK:
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(filesystem, "list://192.168.10.1:8001,192.168.10.2:8001,192.168.10.3:8001", "filesystem");
+DEFINE_string(filesystem, "127.0.0.1:8201", "Asura address");
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);

@@ -27,7 +27,7 @@ export CXX="${CXX:-$(command -v g++)}"
 
 ## 执行编译
 
-未指定模块时执行全量构建；当前脚本将它映射到 `//src/...`，包含测试程序的编译，但不会运行测试：
+未指定模块时执行全量构建，包含 Rust 工作区的 release 包和 Bazel 的 `//src/...`。会编译 C++ 测试程序，但不会运行测试。
 
 ```bash
 ./z.py build
@@ -38,9 +38,12 @@ export CXX="${CXX:-$(command -v g++)}"
 ```bash
 ./z.py show
 ./z.py build deva
+./z.py build pctl
 ```
 
-不要猜测模块名称，也不要传入原始 Bazel label。当前 `get_targets()` 对未知名称只打印 `Unknown target` 后跳过；因此必须检查实际构建目标，不能仅凭退出码判定成功。
+`pctl` 包含 Web 控制台，需要 Rust 1.89+ 和 Cargo。单独构建管理工具无需 Bazel，单独构建 C++ 目标无需 Rust。安装使用 `./z.py install pctl`、`./z.py install core` 或 `./z.py install`，产物位于 `output/bin/`，仅在任务需要时安装。
+
+不要猜测模块名称，也不要传入原始 Bazel label。遇到 `Unknown target` 时先核对 `./z.py show`。
 
 ### 缓存与参数
 
