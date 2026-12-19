@@ -15,6 +15,11 @@
 - 使用 `pctl` 管理集群、进程或 Web 控制台时，参考 [pain-pctl](.agents/skills/pain-pctl/SKILL.md) 中的 JSON 接口、操作影响和验证流程。
 - 不自动发现 `.agents/skills/` 的 agent 可直接读取上述文件，按其中流程执行。
 
+## Git 工作树
+
+- 创建 worktree 时，无论是否已有分支名，都要给工作树单独取一个能体现任务的简短名称（如 `cluster-bootstrap`），并确认名称已保存。
+- 如果工具自动创建了未命名的工作树，在开始工作时就补上名称。
+
 ## Git 提交
 
 - 提交前阅读 [提交规范](docs/cn/contributing.md#提交规范)；[英文版本](docs/en/contributing.md#submission-standards) 保持同步。
