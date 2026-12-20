@@ -27,11 +27,14 @@ jobs:
           git diff --exit-code -- pctl/Cargo.lock
           docker compose -f deploy/monitoring/compose.yml config --quiet
 
-  build:
+  asan:
+    name: debug+asan
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-build
+        with:
+          packages: full
       - name: Format
         run: |
           ./z.py format
@@ -42,30 +45,40 @@ jobs:
           ./z.py build
       - name: Test with AddressSanitizer
         run: ./z.py test
+
+  sdk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build
+        with:
+          packages: sdk
       - name: Install the SDK from a local port and test a standalone consumer
         run: ./z.py test test_sdk
 
-  test:
-    needs: build
-    strategy:
-      matrix:
-        preset: [cov, relwithdbg]
+  cov:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-build
       - name: Collect GCC coverage
-        if: matrix.preset == 'cov'
         run: ./z.py test --preset cov
       - uses: coverallsapp/github-action@v2
-        if: matrix.preset == 'cov'
         with:
           github-token: ${{ github.token }}
           file: build/cov/coverage.lcov
-      - name: Test optimized binaries, real clusters and snapshot recovery
-        if: matrix.preset == 'relwithdbg'
+
+  relwithdbg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build
+      - name: Test optimized binaries
         run: |
+          ./z.py config --preset relwithdbg -DVCPKG_INSTALL_OPTIONS=--clean-after-build
           ./z.py test --preset relwithdbg
+      - name: Check real clusters and snapshot recovery
+        run: |
           ./z.py install
           ./z.py build --preset relwithdbg pain_demo
           ./z.py test --preset relwithdbg test_pctl_integration
