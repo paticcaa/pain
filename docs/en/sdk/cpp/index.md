@@ -15,14 +15,31 @@ Install the [prerequisites](https://github.com/paticcaa/pain#system-requirements
 ./z.py build pain pain_demo
 ```
 
-Inside the same Bazel workspace, depend on `//src/pain:pain_core` and include `<pain/pain.h>`. See the [example target](https://github.com/paticcaa/pain/blob/main/src/examples/pain_demo/BUILD). Public interfaces depend on generated Protobuf headers and brpc types. Copying the `include/pain` directory alone is insufficient.
+Add `pain` to your vcpkg manifest and include `<pain/pain.h>`. The SDK is available as a [local overlay port](https://github.com/paticcaa/pain#software-development-kit-sdk). The exported target supplies C++23, brpc, Protobuf and required link dependencies. The port installs the generated protocol headers.
+
+```cmake
+find_package(pain CONFIG REQUIRED)
+target_link_libraries(client PRIVATE pain::pain)
+```
+
+`pain::pain` publicly links `pain::base`, so `pain_demo` can use logging and tracing by linking only `pain::pain`. Applications using just the base utilities can link `pain::base` directly. Both targets enable C++23 and AVX2. Run `./z.py test test_sdk` to verify the [standalone consumer](https://github.com/paticcaa/pain/tree/main/tests/sdk).
+
+## Optional tracing
+
+The SDK leaves the application's OpenTelemetry configuration untouched by default. If the application already manages a tracer provider and propagator, keep using them. To let Pain manage tracing, initialize once before creating spans or starting worker threads. Clean up after all requests, spans and workers have finished.
+
+Include `<pain/base/tracer.h>` for `pain::init_tracer` and `pain::cleanup_tracer`. The example also uses `<pain/base/scope_exit.h>` and `<pain/base/plog.h>` to log and clean up on scope exit.
+
+<!-- pain_demo:tracing -->
+
+The OTLP HTTP endpoint defaults to `http://localhost:4318/v1/traces`. To change it, set `FLAGS_pain_base_tracer_otlp_http_exporter_url` before initialization. Skip both calls if tracing is unnecessary.
 
 ## Set the endpoint
 
 On the manager, read `data.endpoint` from `pctl --json cluster show dev` or copy the endpoint from the Rinne cluster view. Substitute that address below. Use a new path in a ready pool.
 
 ```bash
-bazel-bin/src/examples/pain_demo/pain_demo \
+build/debug+asan/bin/pain_demo \
   --pain_demo_filesystem=127.0.0.1:8201 \
   --pain_demo_pool=streams \
   --pain_demo_path=/db/t042/wal
@@ -34,4 +51,4 @@ To open the same path again, add `--pain_demo_create=false`. You can omit parent
 
 The [example](https://github.com/paticcaa/pain/blob/main/src/examples/pain_demo/demo.cc) acquires a [FileSystem](api.md#filesystem), [Pool](api.md#pool) and [FileStream](api.md#filestream) in order. Each successfully returned pointer moves into a `std::unique_ptr` so earlier handles are released even if a later operation fails.
 
-<!-- pain_demo -->
+<!-- pain_demo:open-stream -->

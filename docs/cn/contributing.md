@@ -42,21 +42,14 @@
 
 ### 3. 代码质量检查
 
-项目使用 clang-tidy 进行代码质量检查。请确保您的代码通过所有 lint 检查：
+运行 `./z.py lint` 时，脚本会准备所选预设的编译数据库和生成的协议头文件，再用 clang-tidy 检查 C++ 源码及其引用的项目头文件。Rust 工作区单独使用 rustfmt 和 Clippy。
 
 ```bash
-# 生成编译数据库（lint 检查依赖此文件）
-./tools/compile_commands.sh all
-
-# 运行 lint 检查
 ./z.py lint
+./z.py lint pctl
 ```
 
-如果 lint 检查发现问题，系统会明确指出问题位置和类型。建议您：
-
-- 仔细阅读错误信息
-- 根据建议修复代码问题
-- 重新运行 lint 检查直到通过
+需要在编辑器中使用 clangd 时，运行 `./tools/compile_commands.sh` 将默认预设的编译数据库链接到仓库根目录。
 
 ## 开发工具推荐
 
@@ -83,7 +76,7 @@
 - SDK 按语言组织。原生 C++ 对应 `sdk/cpp/`。C、Python 和 Rust 在有可用接口和示例后再加入官网。
 - 直接在 `include/pain/*.h` 的公开声明上方写英文 `///` 注释。每个重载都要用 `@param` 描述具名参数，非空返回值用 `@return`。注明句柄归属和调用条件。内部入口用独立的 `/// @internal` 标记，私有和已删除的方法自动排除。
 - 更新注释后，在下方的 Python 环境运行 `python3 tools/docs/sdk.py`，补齐 [中文译文](../../tools/docs/sdk.zh_CN.po) 中的 `msgstr`。原文、参数或代码标识不匹配会导致构建失败。行为改动需要同步更新注释和测试，并通过评审确认语义。
-- 接入示例直接取自 [pain_demo](../../src/examples/pain_demo/demo.cc) 中两处 `//! [open-stream]` 之间的代码。改动示例后，用 `./z.py install`、`./z.py build pain_demo`、`./z.py test test_pctl_integration` 依次验证。
+- 追踪和打开文件的示例直接取自 [pain_demo](../../src/examples/pain_demo/demo.cc) 中成对的 `//! [tracing]` 和 `//! [open-stream]` 标记之间的代码。改动示例后，用 `./z.py install`、`./z.py build pain_demo`、`./z.py test test_pctl_integration` 依次验证。
 
 在仓库根目录使用 Python 3.12 构建。仅构建网站时无需编译集群。`test_docs` 会重新构建并检查 API、翻译、链接和搜索结果。
 
@@ -133,7 +126,7 @@ NODE_PATH="$PWD/output/browser/node_modules" DOCS_BROWSER_EXECUTABLE="$(command 
 | `docs` | 文档、`AGENTS.md` 或说明型 `SKILL.md` 的改动 |
 | `style` | 不影响行为的格式调整 |
 | `test` | 新增或修改测试 |
-| `build` | 构建系统、依赖或构建脚本的改动，例如 Bazel、`z.py` |
+| `build` | 构建系统、依赖或构建脚本的改动，例如 CMake、vcpkg、`z.py` |
 | `ci` | CI 工作流的改动 |
 | `chore` | 不属于以上类型的维护工作 |
 | `revert` | 撤销已有提交，在正文注明原提交哈希 |

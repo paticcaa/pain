@@ -153,16 +153,17 @@ class PublishedSite(unittest.TestCase):
             self.assertFalse((OUTPUT / lang / "contributing").exists())
             self.assertFalse((OUTPUT / lang / "cluster-and-pools").exists())
 
-    def test_same_signatures_and_example_in_both_languages(self):
+    def test_same_signatures_and_examples_in_both_languages(self):
         signatures = [entry.signature for entry in entries() if entry.signature]
         self.assertTrue(signatures)
-        snippet = demo_excerpt()
-        self.assertIn(snippet.splitlines()[0], DEMO.read_text())
+        snippets = [demo_excerpt("tracing"), demo_excerpt("open-stream")]
+        for snippet in snippets:
+            self.assertIn(snippet.splitlines()[0], DEMO.read_text())
         for lang in ("cn", "en"):
             folder = OUTPUT / lang / "sdk/cpp"
             page = self.pages[folder / "api/index.html"]
             self.assertEqual([block.strip() for block in page.cpp], signatures)
-            self.assertEqual([block.strip() for block in self.pages[folder / "index.html"].cpp], [snippet])
+            self.assertEqual([block.strip() for block in self.pages[folder / "index.html"].cpp], snippets)
 
 
 if __name__ == "__main__":
