@@ -45,10 +45,10 @@ def render_api(api, repo, chinese):
     return "\n\n".join(sections)
 
 
-def demo_excerpt():
-    parts = DEMO.read_text().split("//! [open-stream]")
+def demo_excerpt(name):
+    parts = DEMO.read_text().split(f"//! [{name}]")
     if len(parts) != 3 or not parts[1].strip():
-        raise PluginError(f"{DEMO}: expected one open-stream snippet")
+        raise PluginError(f"{DEMO}: expected one {name} snippet")
     return dedent(parts[1]).strip()
 
 
@@ -69,13 +69,16 @@ def on_page_markdown(markdown, page, config, files):
     to_root = "../" * len(Path(path).parts)
     markdown = markdown.replace(f"]({to_root}", f"]({config.repo_url}/blob/main/")
     if path.endswith("/sdk/cpp/api.md"):
-        marker = "<!-- sdk_reference -->"
-        content = render_api(entries(), config.repo_url, path.startswith("cn/"))
+        sections = {"<!-- sdk_reference -->": render_api(entries(), config.repo_url, path.startswith("cn/"))}
     elif path.endswith("/sdk/cpp/index.md"):
-        marker = "<!-- pain_demo -->"
-        content = f"```cpp\n{demo_excerpt()}\n```"
+        sections = {
+            f"<!-- pain_demo:{name} -->": f"```cpp\n{demo_excerpt(name)}\n```"
+            for name in ("tracing", "open-stream")
+        }
     else:
         return markdown
-    if markdown.count(marker) != 1:
-        raise PluginError(f"{path}: expected one {marker} marker")
-    return markdown.replace(marker, content)
+    for marker, content in sections.items():
+        if markdown.count(marker) != 1:
+            raise PluginError(f"{path}: expected one {marker} marker")
+        markdown = markdown.replace(marker, content)
+    return markdown

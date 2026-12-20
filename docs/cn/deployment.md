@@ -9,7 +9,7 @@ description: 用 Rinne 控制台或 pctl 管理集群。
 
 ## 第一次部署
 
-准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Python 3、Bazel 和 C++ 工具链。首次构建管理包时，Bazel 会联网下载 Rust 工具链和依赖。运行环境需要 `/proc` 和 Linux pidfd 支持，运行核心程序的机器需要支持 AVX2 的 x86-64 处理器。以运行 Pain 的普通用户执行以下命令。
+准备 [README 中的构建依赖](../../README.md#system-requirements)，包括 Python 3、C++23 工具链和 Rust 1.89 以上版本的 Cargo。首次构建时，`z.py` 会按需准备官方 vcpkg、CMake 和 Ninja，Cargo 按锁文件下载依赖。运行环境需要 `/proc` 和 Linux pidfd 支持，运行核心程序的机器需要支持 AVX2 的 x86-64 处理器。以运行 Pain 的普通用户执行以下命令。
 
 ```bash
 ./z.py install
@@ -42,7 +42,7 @@ pctl web start --open
 
 ### 准备部署包
 
-[发布流程](../../.github/workflows/release.yml) 在 GitHub Release 发布时构建 Linux x86_64 的 `opt` 核心，用 `pctl package import` 验证压缩包并核对 SHA-256，再向该 Release 添加 `pain-core-linux-x86_64.tar.gz` 和同名的 `.sha256` 校验文件。可在 **导入部署包 → URL** 粘贴该 Release 的部署包下载地址。
+[发布流程](../../.github/workflows/release.yml) 在 GitHub Release 发布时构建 Linux x86_64 的 `relwithdbg` 核心，用 `pctl package import` 验证压缩包并核对 SHA-256，再向该 Release 添加 `pain-core-linux-x86_64.tar.gz` 和同名的 `.sha256` 校验文件。可在 **导入部署包 → URL** 粘贴该 Release 的部署包下载地址。
 
 在兼容的 Linux x86_64 环境中可用相同步骤在本地出包。
 
@@ -74,7 +74,7 @@ pctl --json package list
 
 ### 跨机器部署
 
-例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 opt 核心不依赖 ASan。若自行打包 dbg 版本，目标机需要匹配的 ASan 运行库。
+例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
 
 保存草稿不会连接远程 pctl。执行部署、集群启动或扩容时，管理机会检查分配了实例的目标机。
 
@@ -291,7 +291,7 @@ rootserver get-pool --name streams
 | Web 服务和静态资源（rinne） | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
 
-`./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `dbg`。`./z.py install` 的核心和管理包均使用 `opt`。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
+`./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
 `pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 4` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 

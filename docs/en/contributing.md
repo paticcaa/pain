@@ -42,21 +42,17 @@ The project uses unified code formatting standards. Before submitting code, plea
 
 ### 3. Code Quality Inspection
 
-The project uses clang-tidy for code quality inspection. Please ensure your code passes all lint checks:
+The lint command prepares the compilation database and generated protocol
+headers for the selected preset, then runs clang-tidy on C++ sources and the
+project headers they include. Run rustfmt and Clippy separately for the Rust workspace.
 
 ```bash
-# Generate compilation database (lint checks depend on this file)
-./tools/compile_commands.sh all
-
-# Run lint checks
 ./z.py lint
+./z.py lint pctl
 ```
 
-If lint checks identify issues, the system will clearly indicate the problem location and type. We recommend that you:
-
-- Carefully read the error messages
-- Fix code issues according to the suggestions
-- Re-run lint checks until they pass
+For editors using clangd, run `./tools/compile_commands.sh` to link the
+default preset's compilation database into the repository root.
 
 ## Development Tools Recommendations
 
@@ -83,7 +79,7 @@ The [official docs](https://paticcaa.github.io/pain/en/) cover the product, depl
 - Group SDK docs by language. Native C++ lives under `sdk/cpp/`. Add C, Python and Rust to the site when usable interfaces and examples are available.
 - Write English `///` comments immediately above public declarations in `include/pain/*.h`. Document named parameters with `@param` and non-void results with `@return` for each overload. Describe ownership and preconditions. Use a standalone `/// @internal` for internal entry points. The generator excludes private and deleted members.
 - After changing comments, use the Python environment below to run `python3 tools/docs/sdk.py`. Fill in `msgstr` in the [Chinese catalog](../../tools/docs/sdk.zh_CN.po). Stale translations, mismatched parameters and changed code spans fail the build. For behavior changes, update comments and tests together and review the semantics.
-- The example comes directly from the lines between the two `//! [open-stream]` markers in [pain_demo](../../src/examples/pain_demo/demo.cc). Validate example changes with `./z.py install`, `./z.py build pain_demo` and `./z.py test test_pctl_integration` in that order.
+- The examples come from the paired `//! [tracing]` and `//! [open-stream]` markers in [pain_demo](../../src/examples/pain_demo/demo.cc). Validate example changes with `./z.py install`, `./z.py build pain_demo` and `./z.py test test_pctl_integration` in that order.
 
 Run the following from the repository root with Python 3.12. The site builds independently of the cluster. `test_docs` rebuilds the site and checks the reference, translations, links and search results.
 
@@ -133,7 +129,7 @@ Write commit messages in English using the following format. The scope is option
 | `docs` | Change documentation, `AGENTS.md`, or instructional `SKILL.md` files |
 | `style` | Adjust formatting without changing behavior |
 | `test` | Add or change tests |
-| `build` | Change the build system, dependencies, or build scripts, such as Bazel or `z.py` |
+| `build` | Change the build system, dependencies, or build scripts, such as CMake, vcpkg or `z.py` |
 | `ci` | Change CI workflows |
 | `chore` | Perform maintenance not covered by another type |
 | `revert` | Revert a previous commit; identify its hash in the body |

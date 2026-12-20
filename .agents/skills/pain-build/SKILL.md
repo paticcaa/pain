@@ -5,65 +5,41 @@ description: 通过 z.py 编译 Pain 分布式存储项目，检查全量或指�
 
 # Pain 编译
 
-## 项目约定
+## 入口和环境
 
-- 编译入口使用 `./z.py build`（别名 `./z.py b`）；不要用直接执行 `bazel build` 替代。
-- 在包含 `z.py`、`MODULE.bazel` 和 `.bazelrc` 的 Pain 仓库根目录执行命令。
-- 用户仅要求确认能否编译时，执行构建并报告结果；不要顺带格式化、安装或部署。
-- Pain 项目专用 skill 的名称统一使用 `pain-` 前缀。
+- 先读适用的 `AGENTS.md`，检查 `git status --short`，保留已有改动。在包含 `z.py` 和 `CMakePresets.json` 的仓库根目录使用 `./z.py build`（别名 `./z.py b`）。
+- 用户仅要求确认能否编译时，执行构建并报告结果。不要顺带格式化、安装或部署。
+- 以 [README](../../../README.md)、[预设](../../../CMakePresets.json)、[CI 安装清单](../../../.github/scripts/install-deps.sh) 和 `./z.py show` 为准核对工具与目标。
 
-## 构建前确认
+Linux x86-64 需支持 AVX2。使用 Python 3、C++23 和 Cargo，保留已有的 `CC`、`CXX`。首次构建 C++ 时，脚本优先使用已有的 `VCPKG_ROOT`，未设置时复用 `~/vcpkg`，该目录不存在时自动克隆官方仓库。多个项目可以共用同一份完整仓库，依赖版本由 `vcpkg.json` 的 baseline 固定。脚本也会下载缺少的 CMake 或 Ninja。首次构建和更新依赖需要网络。保持 `vcpkg-configuration.json` 的附加仓库映射和版本基线。
 
-读取适用的 `AGENTS.md`，检查 `git status --short`，保留已有改动。以当前仓库的 `README.md`、`.bazelversion`、`.bazelrc`、`z.py` 和 CI 配置为准确认环境与参数。
-
-当前配置使用 Bazel 8.8.2、C++23，构建和测试默认为 `dbg`，安装使用 `opt`，CI 使用 GCC 13。不要把这些版本当作永久要求，仓库更新后随之调整。检查 Bazel、Python 3 和编译器是否可用；系统依赖缺失时参考 README 的安装清单。
-
-保留用户已设置的 `CC`、`CXX`；未设置时可使用 PATH 中的 GCC：
-
-```bash
-export CC="${CC:-$(command -v gcc)}"
-export CXX="${CXX:-$(command -v g++)}"
-```
-
-## 执行编译
-
-未指定模块时执行全量构建，Bazel 同时构建 `//src/...` 和 `//pctl:pctl`。会编译 C++ 测试程序，但不会运行测试。
-
-```bash
-./z.py build
-```
-
-指定模块时先用 `./z.py show` 确认当前支持的名称，再执行，例如：
+## 执行构建
 
 ```bash
 ./z.py show
+./z.py build
 ./z.py build asura
-./z.py build pctl
-./z.py build rinne
+./z.py build pain pain_demo
+./z.py build --preset relwithdbg pain-binary
+./z.py build pctl rinne
 ```
 
-`pctl` 内嵌 Web 控制台，`rinne` 可单独编译 Web 库。Bazel 通过 `rules_rust` 提供 Rust 工具链，`crate_universe` 读取 `pctl/Cargo.toml`、工作区成员和 `pctl/Cargo.lock`。首次构建需联网。修改依赖或包版本时用 Cargo 同步锁文件。`./z.py lint pctl` 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy。
+- 全量构建包含核心、SDK、C++ 测试、硬件示例和 Rust 工作区。构建测试程序不会运行测试。硬件示例只编译，NVMe 示例可能写入设备或重置存储区。
+- `pain-binary` 包含 Yama、Asura、Oni 和 sad，`pain-sdk` 构建 SDK 及其库。单独构建服务或测试时，新目录默认跳过硬件依赖。
+- `pctl` 内嵌 Rinne 控制台。Cargo 使用 `pctl/Cargo.lock` 和 `--locked`。仅构建管理包时无需准备 vcpkg。
+- 默认预设为 `debug+asan`，还支持 `debug`、`cov` 和 `relwithdbg`。C++ 程序输出到 `build/<preset>/bin/`。Cargo 对应 `pctl/target/debug/` 或 `pctl/target/release/`，ASan 只用于 C/C++。
+- `./z.py config --clean --preset debug` 重新生成指定预设的 CMake 缓存。`--hardware` 启用硬件示例，`-DNAME=VALUE` 设置 CMake 缓存变量。使用 `./tools/compile_commands.sh` 生成编译数据库。
+- 需要单独指定 vcpkg 二进制缓存时用 `./z.py build --cache-dir build/cache asura`。资源有限时设置 `CMAKE_BUILD_PARALLEL_LEVEL` 和 `VCPKG_MAX_CONCURRENCY`。
 
-仅在任务需要时安装。`./z.py install pctl` 用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，不编译核心。`./z.py install core` 用同一模式安装核心，`./z.py install` 安装两者。需要 Linux x86_64 部署包时，安装核心后运行 `scripts/package_core.sh`，在 `output/` 获取 `pain-core-linux-x86_64.tar.gz` 和 `.sha256` 文件。发布流程见 [release.yml](../../../.github/workflows/release.yml)。
+## 安装和验证
 
-不要猜测模块名称，也不要传入原始 Bazel label。遇到 `Unknown target` 时先核对 `./z.py show`。
+仅在任务需要时执行 `./z.py install`。默认用 `relwithdbg` 安装核心，用 Cargo release 安装管理程序，目录为 `output/bin`。`./z.py install core` 和 `./z.py install pctl` 可分别安装，后者原子替换管理程序。设置 `DESTDIR` 可指定其他安装根目录。
 
-### 缓存与参数
+生成 Linux x86-64 部署包前，先安装核心，再运行 `scripts/package_core.sh`。核对 `output/pain-core-linux-x86_64.tar.gz` 及其 `.sha256`。发布流程见 [release.yml](../../../.github/workflows/release.yml)。
 
-缓存目录默认由 `PAIN_BAZEL_CACHE_DIR` 决定，未设置时为 `/mnt/bazel_cache`。尊重已有设置；需要改用工作区缓存时，可显式传入：
+## 排查与交付
 
-```bash
-./z.py build --cache-dir=bazel-disk
-./z.py build --cache-dir=bazel-disk asura
-```
-
-`--cache-dir` 必须放在模块名称之前。当前脚本使用 `argparse.REMAINDER` 接收模块名称，不支持任意 Bazel 参数透传；不要把 `--jobs`、`-c opt` 或 `--install_base` 等当作构建参数追加。`z.py config` 当前也未实现，不能据此声称已切换构建模式。
-
-若任务确实需要脚本尚不支持的配置，先检查当前实现，在任务范围内补充入口支持或说明限制；仍以 `z.py` 为执行入口。
-
-### 日志与结果
-
-等待进程结束并检查退出码和构建日志。需要保存完整日志时，可使用以下方式保留真实退出状态：
+需要日志时保留实际退出状态。
 
 ```bash
 set -o pipefail
@@ -71,18 +47,7 @@ pain_build_log=$(mktemp /tmp/pain-build.XXXXXX.log)
 ./z.py build 2>&1 | tee "$pain_build_log"
 ```
 
-全量成功需要日志显示构建完成，且实际目标覆盖要求的范围。若检查可执行文件，按本次目标核对 `bazel-bin/src/` 和 `bazel-bin/pctl/pctl` 的产物，不能仅凭历史产物存在判断成功。
-
-## 失败诊断
-
-区分构建工具或依赖环境故障、源码编译错误和链接错误，定位第一个有意义的错误及关联日志。
-
-若 Bazel 报 `corrupt installation`（如安装缓存中的 `A-server.jar` 缺失或被修改），应判定为构建工具环境故障，此时尚不能判断源码是否可编译。不要默认删除整个缓存或写死某台机器的临时安装路径；若采取修复或临时配置，保持 `z.py` 入口并明确记录调整，随后重新构建验证。遇到相同阻断且没有新的修复依据时，报告原因，不反复执行同一失败命令。
-
-编译警告本身不等于构建失败；例如 googletest 声明版本与解析版本不同、第三方库弃用 API 或未使用变量，需要结合最终结果报告。
-
-## 测试与交付
-
-仅在用户要求测试或当前代码改动确实需要测试时，读取 [pain-test](../pain-test/SKILL.md)，通过 `./z.py test` 或 `./z.py test <名称>` 执行。仅完成构建时，明确测试程序只是编译通过，未运行测试。
-
-结束时检查 Git 状态，简要说明实际执行的 `z.py` 命令、构建范围与模式、成功或失败、主要问题及日志位置。若通过临时环境调整才构建成功，说明默认环境的问题是否仍然存在；未验证的构建模式或测试结果不要宣称通过。
+- 遇到未知目标，检查 `./z.py show` 及对应模块的 `CMakeLists.txt`。
+- 区分依赖下载、工具链、源码编译和链接失败。先定位第一个有效错误，vcpkg 故障按输出路径查看 `buildtrees` 日志。保留可用缓存。修复后通过同一入口重新验证。
+- 等待命令结束，按本次日志核对实际构建的目标。已有产物不能单独证明这次构建成功。分别说明执行命令、预设、结果、日志位置和临时环境调整。
+- 需要测试时，先读 [pain-test](../pain-test/SKILL.md)，再使用 `./z.py test`。结束时检查 Git 状态，说明哪些检查尚未执行。

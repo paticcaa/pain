@@ -9,111 +9,129 @@ A high-performance distributed storage system designed for scalability and relia
 
 ## System Requirements
 
-### Prerequisites
+Use Linux x86-64 with AVX2, Python 3, a C++23 compiler and Rust 1.89 or later
+with Cargo. Local process management requires `/proc` and pidfd support.
+Docker Compose is only needed for the optional monitoring stack.
 
-The following tools and dependencies are required for building and running Pain:
-
-- **Bazel 8.8.2** - Build system (version pinned in `.bazelversion`)
-- **Python 3** - Script execution and automation
-- **Linux** with `/proc` and pidfd support for local process management
-- **x86-64 with AVX2** on machines running the Pain core
-- **Rust 1.89+ with Cargo, rustfmt and Clippy** only for `./z.py lint pctl` and Cargo workspace maintenance. Bazel fetches the Rust toolchain for builds and tests.
-- **Docker Compose** only for the optional monitoring services
-
-### Installation Instructions
+On Ubuntu 24.04, install a Rust toolchain and the following build tools.
 
 ```bash
-# Install bazel
-# Please refer to https://bazel.build/install
-# Use the version pinned in .bazelversion; Bazelisk selects it automatically.
-
-# Install development tools and system packages
-
-## basic development tools
-sudo apt install -y p7zip clang-format-16 ccache clang-tidy patchelf meson nasm autoconf automake libtool pkg-config
-
-## Python related
-sudo apt install -y python3 python3-pip python3-dev python3-pyelftools
-
-## system tool
-sudo apt install -y unzip
-
-## development library
-sudo apt install -y libcunit1-dev libaio-dev libssl-dev libjson-c-dev libcmocka-dev uuid-dev libiscsi-dev liblz4-dev libkeyutils-dev libncurses5-dev libncursesw5-dev libfuse3-dev libibverbs-dev librdmacm-dev libelf-dev libnuma-dev
-
-## create clang-format symbol link
-sudo ln -sf /usr/bin/clang-format-16 /usr/bin/clang-format
+sudo apt-get update
+sudo apt-get install -y build-essential gcc-13 g++-13 git curl zip unzip tar pkg-config \
+    autoconf autoconf-archive automake libtool libltdl-dev flex bison nasm yasm \
+    python3 python3-venv python3-pip libelf-dev
 ```
+
+The first C++ build uses `VCPKG_ROOT` if set, otherwise `~/vcpkg`.
+`./z.py` clones [Microsoft vcpkg](https://github.com/microsoft/vcpkg) when
+the default directory is missing and bootstraps the tool if needed.
+Projects can share this checkout. Keep the full Git history so vcpkg can
+resolve the baseline in [vcpkg.json](vcpkg.json) without switching branches.
+Install CMake 3.25+ and Ninja or
+let `./z.py` fetch missing tools through vcpkg. The first build needs network
+access to fetch sources, build tools and Cargo crates.
+
+For formatting and linting install clang-format 16, clang-tidy, rustfmt and
+Clippy. The `cov` preset uses GCC and LCOV 2. The
+[CI setup](.github/scripts/install-deps.sh) lists the Ubuntu packages.
 
 ## Build and Development
 
-### Environment Variable
+Run from the repository root. The compiler follows `CC` and `CXX`.
 
 ```bash
-export CC=$(which gcc)
-export CXX=$(which g++)
+./z.py show
+./z.py build                         # all programs, SDK, examples and tests
+./z.py build pain-binary             # Yama, Asura, Oni and sad
+./z.py build pain pain_demo
+./z.py test                          # five CTest targets and the Cargo workspace
+./z.py test test_oni test_yama
+./z.py test --preset cov             # writes build/cov/coverage.lcov
+./z.py install                       # core and management packages in output/bin
 ```
 
-### Core Build Commands
+| CMake preset | Configuration | Use |
+| --- | --- | --- |
+| `debug+asan` | Debug with AddressSanitizer | Default for build, config and test |
+| `debug` | Debug | Ordinary debugging |
+| `cov` | Debug with GCC coverage | LCOV and Coveralls |
+| `relwithdbg` | RelWithDebInfo | Optimized builds with symbols, used by install |
+
+Select a preset with `--preset` or `-m`. C++ executables go to
+`build/<preset>/bin/`. Cargo uses its release profile for `relwithdbg` and
+its debug profile for other presets. The C++ sanitizer flags apply only
+to project targets. By default all presets reuse vcpkg's
+`x64-linux-release` dependency builds.
 
 ```bash
-# set build cache dir
-# /mnt/bazel_cache is default path
-export PAIN_BAZEL_CACHE_DIR=/mnt/bazel_cache
-
-# Build the project
-./z.py build    # or ./z.py b
-
-# Run test suite
-./z.py test     # or ./z.py t
-
-# Install the system
-./z.py install  # or ./z.py i
-
-# Start the management console and try to open it in a browser
-./output/bin/pctl web start --open
+./z.py config --clean --preset debug       # reconfigure with a fresh CMake cache
+./z.py build -m relwithdbg sad
+./z.py build --cache-dir build/cache yama
+./tools/compile_commands.sh                # compilation database for clangd
+./z.py format
+./z.py lint
 ```
 
-### Additional Development Commands
+Use `VCPKG_DEFAULT_BINARY_CACHE` or `--cache-dir` to share a vcpkg binary
+cache. Set `CMAKE_BUILD_PARALLEL_LEVEL` and `VCPKG_MAX_CONCURRENCY` to bound
+parallelism. The shortcuts `b`, `t`, `i`, `s`, `f` and `l` select build, test,
+install, show, format and lint.
+
+The Microsoft registry supplies the default dependency set. The
+[project registry](https://github.com/paticcaa/vcpkg-registry) provides
+`uuid-v4`, `spdk` and an extension of Microsoft's `opentelemetry-cpp` recipe
+with the `stl-cxx23` and `abi-v2` features. The two Git baselines are in
+[vcpkg.json](vcpkg.json) and [vcpkg-configuration.json](vcpkg-configuration.json).
+SPDK 26.09 needs the pinned DPDK 26.7 ABI.
+
+A full build compiles `dpdk_hello_world`, `ec_demo`, `spdk_nvme_hello_world`
+and `nvmf_tgt`. A new build directory configured for just the services or
+unit tests skips the hardware dependencies. Use `./z.py config --hardware`
+to enable them explicitly. **The SPDK NVMe example writes to storage and
+can reset a zone.** Building and testing Pain never launches these examples.
+
+### CMake targets
+
+Each module owns its [target declarations](src/CMakeLists.txt). The
+[`add_target` helper](cmake/AddTarget.cmake) creates a library by default.
+`EXECUTABLE` creates a program and `TEST` registers a GoogleTest executable
+with CTest. For example, [Oni](src/oni/CMakeLists.txt) uses
+`FILES *.cc|main.cc` to exclude its entry point from the library. Additional
+exclusions are separated by `|`. Protocol files generate C++ sources, and
+`version.cc.in` is configured as `version.cc` in the build directory.
+
+`ALIAS` sets the namespaced target name. `GROUP` creates a build target
+such as `pain-binary` and names the install component for targets marked
+`INSTALL`. Use `LINKS`, `INCLUDES`, `OPTION` and `DEFINE` for dependencies,
+include directories, compile options and definitions. All four accept
+`PUBLIC`, `PRIVATE` and `INTERFACE`.
+
+For shared libraries, start with a fresh CMake cache so the SDK and
+services use `x64-linux-dynamic` and share one brpc runtime. Build the
+hardware examples and deployment package with the default static settings.
 
 ```bash
-# Display available build targets
-./z.py show     # or ./z.py s
-
-# Build specific target (e.g., sad component)
-./z.py b sad
-
-# Execute specific test suite
-./z.py test test_oni    # or ./z.py t test_oni
-
-# Run complete test suite
-./z.py t
-
-# Format source code (recommended before submitting pull requests)
-./z.py format   # or ./z.py f
-
-# Perform code quality analysis
-./z.py lint     # or ./z.py l
+./z.py config --preset debug --clean -DBUILD_SHARED_LIBS=ON
+./z.py build --preset debug pain-binary pain_demo
+./z.py test --preset debug
+./z.py config --preset debug --clean       # restore the defaults
 ```
-
-For comprehensive command information, execute `./z.py -h`.
 
 ### Management package
 
-Bazel builds the CLI and embeds the Web console in one executable. The first
-build needs network access for the toolchain and crates. To work without the
-Pain core, run the following commands from the repository root.
+Cargo embeds Rinne into the pctl executable. The following commands work
+without a C++ toolchain or vcpkg.
 
 ```bash
-./z.py build pctl              # bazel-bin/pctl/pctl, dbg by default
+./z.py build pctl              # pctl/target/debug/pctl
 ./z.py test test_pctl          # Rust unit tests and CLI contract tests
 ./z.py install pctl            # optimized output/bin/pctl
 ./z.py test test_pctl_package  # installed CLI and embedded assets on loopback
 ```
 
-`./z.py build rinne` builds [rinne](pctl/web/Cargo.toml), the library that
-serves the Pain Web console. `rules_rust` and `crate_universe` read the
-[Cargo workspace](pctl/Cargo.toml) and [Cargo.lock](pctl/Cargo.lock). Keep
+`./z.py build rinne` builds the [Rinne library](pctl/web/Cargo.toml) separately.
+Builds and tests use `--locked` with the [Cargo workspace](pctl/Cargo.toml)
+and [Cargo.lock](pctl/Cargo.lock). Keep
 each package version in its own manifest. Update the workspace lockfile with
 Cargo when changing dependencies or package versions. The core version lives
 in [pain-core.json](src/pain-core.json). Use `pctl --json version` to check all
@@ -213,8 +231,8 @@ scripts/package_core.sh
 (cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-`./z.py install` builds both components in `opt` mode. Builds and tests
-default to `dbg`. Reinstalling does not change a cluster's pinned binaries.
+`./z.py install` uses `relwithdbg` for the core and Cargo release for pctl.
+Reinstalling does not change a cluster's pinned binaries.
 
 ### Pools and expansion
 
@@ -293,13 +311,44 @@ Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 
 ## Software Development Kit (SDK)
 
-The native C++ SDK builds from source. The Linux core deployment archive
-contains the cluster services and sad. For C++ development, build the SDK
-and [example program](src/examples/pain_demo/demo.cc) in this checkout.
+Build the native C++ SDK and [example](src/examples/pain_demo/demo.cc)
+from source. The [local vcpkg port](ports/pain) uses this checkout until
+a release containing the CMake project is available.
 
 ```bash
 ./z.py build pain pain_demo
+./z.py test test_sdk
 ```
+
+The [standalone consumer](tests/sdk) depends only on the `pain` port.
+It also builds the real `pain_demo` against the installed headers.
+
+To use the SDK in a separate vcpkg project, declare `pain` in the manifest
+and copy the two registry baselines above. Keep the package mappings for
+`opentelemetry-cpp` and `uuid-v4`. Pass
+`-DVCPKG_OVERLAY_PORTS=/path/to/pain/ports` when configuring CMake.
+Link the exported target and include `<pain/pain.h>`.
+
+```cmake
+find_package(pain CONFIG REQUIRED)
+target_link_libraries(client PRIVATE pain::pain)
+```
+
+When editing the SDK, run `./z.py test test_sdk` after source changes and
+reconfigure the consumer with `-DVCPKG_OVERLAY_PORTS=/path/to/pain/build/ports`.
+This overlay includes a source digest in vcpkg's binary cache key. The
+direct `ports` overlay only tracks files in the port directory.
+
+Use `pain::pain` as the SDK entry point. It includes `pain::base`, brpc and
+Protobuf. Applications that only need the base utilities can link
+`pain::base` directly. Both targets carry the C++23 and AVX2 requirements.
+The port installs the public headers, including `pain/base/`, `pain.pb.h`
+and `common.pb.h`. It does not require the storage engine, server programs,
+hardware examples or Rust.
+
+Tracing is optional. Applications can use their own OpenTelemetry provider
+or call `pain::init_tracer` once at startup and `pain::cleanup_tracer` after
+all work has stopped. See the [tracing example](docs/en/sdk/cpp/index.md#optional-tracing).
 
 The [quickstart](https://paticcaa.github.io/pain/en/quickstart/) walks through creating a local cluster,
 creating a pool and opening a stream. For an existing cluster, start with the
