@@ -1,10 +1,5 @@
 bazel_dep(name = "brpc", version = "1.14.0")
 bazel_dep(name = "braft", version = "1.1.2")
-single_version_override(
-    module_name = "braft",
-    patches = ["//:registry/modules/braft/1.1.2/patches/logging.patch"],
-    patch_strip = 1,
-)
 bazel_dep(name = "spdk", version = "24.09.02")
 bazel_dep(name = 'protobuf', version = '29.0', repo_name = "com_google_protobuf")
 single_version_override(module_name = 'protobuf', version = '29.0')
