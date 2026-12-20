@@ -9,6 +9,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Error, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Impact {
+    #[error("{0}")]
+    UpgradeAgents(crate::agent::Upgrade),
     #[error(
         "将停止集群 {cluster} 的 {active} 个活动进程。Yama 的成员和 Pool 路由、Oni 的内存数据将丢失。"
     )]
@@ -41,6 +43,8 @@ pub enum Error {
     Conflict(String),
     #[error("{0}")]
     Failed(String),
+    #[error("{message}")]
+    Startup { message: String, output: String },
     #[error("{reason}. Confirm with --confirm {target}")]
     Confirmation { reason: Impact, target: String },
     #[error(transparent)]
@@ -60,11 +64,14 @@ impl Error {
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
             Self::Confirmation { .. } => "confirmation_required",
-            Self::Failed(_) => "operation_failed",
+            Self::Failed(_) | Self::Startup { .. } => "operation_failed",
             Self::Io(_) => "io_error",
             _ => "invalid_data",
         };
         let mut detail = json!({"code": code, "message": self.to_string()});
+        if let Self::Startup { output, .. } = self {
+            detail["output"] = json!(output);
+        }
         if let Self::Confirmation { target, reason } = self {
             detail["confirm"] = json!(target);
             detail["reason"] = json!(reason.to_string());

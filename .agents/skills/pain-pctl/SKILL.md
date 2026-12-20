@@ -9,7 +9,7 @@ description: 使用 pctl 管理单机或多机 Pain 集群和 Web 控制台，�
 
 ## 识别环境和目标
 
-在创建集群的管理端用只读命令确认版本、集群名称和实际状态。使用 CLI 时本机无需启动 Web。部署、集群启动或扩容时会复用目标机的 pctl。端口拒绝连接时，管理机通过免密 SSH 自动复制和启动当前 pctl，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
+在创建集群的管理端用只读命令确认版本、集群名称和实际状态。使用 CLI 时本机无需启动 Web。部署、集群启动或扩容时会复用归属正确且构建一致的 pctl。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
 
 ```bash
 pctl --json version
@@ -29,8 +29,10 @@ pctl --json cluster show dev
 
 | 意图 | 示例 |
 |---|---|
-| 查看已上传的包、按机器顺序保存的角色模板 | `pctl --json package list`、`pctl --json template list` |
-| 导入用户选定的部署包 | `pctl --json package import --name pain-core.tar.gz < pain-core.tar.gz` |
+| 查看已导入的包、按机器顺序保存的角色模板 | `pctl --json package list`、`pctl --json template list` |
+| 导入本地部署包 | `pctl --json package import --name pain-core.tar.gz < pain-core.tar.gz` |
+| 从管理机可访问的 URL 或 SSH 主机导入 | `pctl --json package import --url https://example.com/pain-core.tar.gz`、`pctl --json package import --host build-host --path /srv/releases/pain-core.tar.gz` |
+| 查询最近 500 条集群事件 | `pctl --json cluster events dev` |
 | 保存待部署配置 | `pctl --json cluster create dev` |
 | 指定机器和实例位置 | `pctl --json cluster create east --machine 10.0.0.11 --machine 10.0.0.12:8080 --place asura-3=10.0.0.12` |
 | 编辑未部署配置 | `pctl --json cluster edit dev --asuras 3 --port asura-1=8501` |
@@ -48,11 +50,16 @@ pctl --json cluster show dev
 
 `cluster create`、`cluster copy` 只保存配置。不要把创建请求扩展成部署。创建或编辑时可用 `--package <ID>` 指定导入的包。Web 和核心进程互相独立，启动 Web 会提供免登录的 HTTP 管理入口，允许上传和部署可执行文件。仅在受信网络开放。排查单个实例时将 `--source` 改为 `service` 获取服务日志。
 
+导入时确认来源可信。URL 由管理机上的 `curl` 下载，SSH 读取远程绝对路径。导入后的包按 SHA-256 去重。集群首次安装会固定程序，重新安装管理机默认包不会更换已有集群的程序。
+
+远程 Agent 只接受所属管理端的节点操作，可供同一管理端的多个集群复用。`web status` 的 `manager` 显示归属地址，访问 Agent 首页会跳转到该地址。归属冲突时核对双方的地址和管理目录。
+
 扩容前确认 RS 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
 
 ## 风险与验证
 
 - 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 只在内存中保存成员和 Pool 路由，重启后 pctl 按配置重新注册成员，旧 Pool 无法恢复。Oni 停止或重启会丢失内存数据。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
-- 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的名称作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
-- 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时检查对应实例的两类日志，定位原因后才重试。
+- 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
+- 如果 `error.impact.kind` 为 `upgrade_agents`，核对管理端、目标构建及各机的地址、原构建和 `archive` 中的旧部署 ID。版本号相同也可能是不同构建。向用户说明管理服务将重启，已停止且占用所需端口的旧部署会移入备份。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。用 `cluster events` 检查各机结果和备份路径。不要自动接管其他管理端或手动清空 Agent 目录。
+- 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时查看 `deployment.error`、`deployment.output` 和对应实例的两类日志，定位原因后才重试。
 - 操作完成后再用 `cluster show` 验证目标实例、心跳和初始化状态。建池后检查 `pool show` 的 `ready` 和各分片的 `leader`、`active_peers`。删除后用 `cluster list` 验证。明确报告目标、实际结果与剩余问题，不凭命令退出码断言集群可用。

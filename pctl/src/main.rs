@@ -1,6 +1,8 @@
+mod agent;
 mod cli;
 mod core;
 mod error;
+mod events;
 mod lifecycle;
 mod model;
 mod node;

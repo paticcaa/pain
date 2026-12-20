@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Seek};
+use std::io::Seek;
 use std::net::SocketAddrV4;
 use std::process::Command;
 use std::time::Duration;
@@ -36,75 +36,48 @@ pub enum Operation {
     Delete,
 }
 
-/// Only an explicit deployment or expansion may bootstrap a worker. The
-/// remote command is fixed. Its only inputs are a validated IPv4 socket
-/// address and the size of the manager that is already running here.
-fn bootstrap(addr: SocketAddrV4) -> Result<()> {
-    let binary = File::open("/proc/self/exe")?;
-    let script = format!(
-        r#"set -eu
-umask 077
-dir="$HOME/deployment/pain/agents/{addr}"
-mkdir -p "$dir"
-cd "$dir"
-tmp=$(mktemp .pctl.XXXXXXXX)
-trap 'rm -f "$tmp"' EXIT
-cat > "$tmp"
-test "$(wc -c < "$tmp")" -eq {size}
-chmod 700 "$tmp"
-mv -f "$tmp" pctl
-./pctl --home "$dir" --json web start --listen {addr}"#,
-        size = binary.metadata()?.len()
-    );
-    let output = Command::new("ssh")
-        .args([
-            "-T",
-            "-oBatchMode=yes",
-            "-oConnectTimeout=5",
-            "-oStrictHostKeyChecking=accept-new",
-            "-oForwardAgent=no",
-            "-oClearAllForwardings=yes",
-            "-oServerAliveInterval=10",
-            "-oServerAliveCountMax=2",
-            "--",
-        ])
-        .arg(addr.ip().to_string())
-        .arg(script)
-        .stdin(binary)
-        .output()
-        .map_err(|e| Error::Failed(format!("Cannot start SSH to install pctl on {addr}: {e}")))?;
-    if !output.status.success() {
-        let detail = serde_json::from_slice::<Value>(&output.stdout)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        return Err(Error::Failed(format!(
-            "Cannot start pctl on {addr}. Check passwordless SSH from the manager to {} and the pctl port. {detail}",
-            addr.ip()
-        )));
-    }
-    Ok(())
+pub fn ssh(host: &str) -> Command {
+    let mut cmd = Command::new("ssh");
+    cmd.args([
+        "-T",
+        "-oBatchMode=yes",
+        "-oConnectTimeout=5",
+        "-oStrictHostKeyChecking=accept-new",
+        "-oForwardAgent=no",
+        "-oClearAllForwardings=yes",
+        "-oServerAliveInterval=10",
+        "-oServerAliveCountMax=2",
+        "--",
+        host,
+    ]);
+    cmd
 }
 
-fn request(addr: SocketAddrV4, key: &str, op: Operation, file: Option<&File>) -> Result<Value> {
-    let timeout = match op {
-        Operation::Install => 600,
-        Operation::Start { .. } | Operation::Stop { .. } => 45,
-        _ => 10,
-    };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+pub fn http(timeout: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(3)))
         .timeout_global(Some(Duration::from_secs(timeout)))
         .build()
-        .into();
-    let origin = format!("http://{addr}");
+        .into()
+}
+
+fn request(entry: &Entry, addr: SocketAddrV4, op: Operation, file: Option<&File>) -> Result<Value> {
+    let key = &entry.config.deployment_id;
+    let manager = crate::web::manager_address(entry.home())?;
+    let timeout = match op {
+        Operation::Install => 600,
+        Operation::Start { .. } | Operation::Stop { .. } => 45,
+        _ => 10,
+    };
+    let agent = http(timeout);
+    let origin = format!("http://{manager}");
     let path = if file.is_some() { "core" } else { "action" };
     let req = || {
         agent
-            .post(format!("{origin}/api/v1/nodes/{key}/{path}"))
+            .post(format!("http://{addr}/api/v1/nodes/{key}/{path}"))
             .header("Origin", &origin)
             .header("X-Pctl", "1")
     };
@@ -115,26 +88,17 @@ fn request(addr: SocketAddrV4, key: &str, op: Operation, file: Option<&File>) ->
             .send(file),
         None => {
             let body = serde_json::to_vec(&op)?;
-            let send = || {
-                req()
-                    .header("Content-Type", "application/json")
-                    .send(&body[..])
-            };
-            match send() {
-                // Never try to replace a running, incompatible service, or
-                // install anything when polling status or viewing logs.
-                Err(ureq::Error::Io(e))
-                    if e.kind() == ErrorKind::ConnectionRefused
-                        && matches!(op, Operation::Check { save: false, .. }) =>
-                {
-                    bootstrap(addr)?;
-                    send()
-                }
-                result => result,
-            }
+            req()
+                .header("Content-Type", "application/json")
+                .send(&body[..])
         }
     }
     .map_err(failure)?;
+    if response.status().as_u16() == 403 {
+        return Err(Error::Conflict(format!(
+            "pctl {addr} is not a worker of manager {manager}"
+        )));
+    }
     let bytes = response
         .body_mut()
         .with_config()
@@ -155,6 +119,12 @@ fn request(addr: SocketAddrV4, key: &str, op: Operation, file: Option<&File>) ->
                 .as_str()
                 .unwrap_or("Incompatible pctl response")
         );
+        if let Some(output) = error["output"].as_str() {
+            return Err(Error::Startup {
+                message: detail,
+                output: output.to_owned(),
+            });
+        }
         return Err(match error["code"].as_str() {
             Some("conflict") => Error::Conflict(detail),
             Some("invalid_argument") => Error::Invalid(detail),
@@ -166,7 +136,7 @@ fn request(addr: SocketAddrV4, key: &str, op: Operation, file: Option<&File>) ->
 }
 
 pub fn call(entry: &Entry, addr: SocketAddrV4, op: Operation) -> Result<Value> {
-    request(addr, &entry.config.deployment_id, op, None)
+    request(entry, addr, op, None)
 }
 
 pub fn machines(entry: &Entry, instances: &[Instance]) -> BTreeSet<SocketAddrV4> {
@@ -184,7 +154,28 @@ pub fn statuses(entry: &Entry, addr: SocketAddrV4) -> Result<Vec<Status>> {
     )?)?)
 }
 
-pub fn prepare(entry: &Entry, instances: &[Instance], save: bool) -> Result<()> {
+pub fn preflight(
+    entry: &Entry,
+    instances: &[Instance],
+    action: &str,
+    confirm: Option<&str>,
+) -> Result<()> {
+    let workers = machines(entry, instances);
+    crate::agent::ensure(entry, &workers, action, confirm)?;
+    for addr in workers {
+        call(
+            entry,
+            addr,
+            Operation::Check {
+                config: Box::new(entry.config.clone()),
+                save: false,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
     let mut bundle = None;
     for addr in machines(entry, instances) {
         let mut release = call(
@@ -192,24 +183,16 @@ pub fn prepare(entry: &Entry, instances: &[Instance], save: bool) -> Result<()> 
             addr,
             Operation::Check {
                 config: Box::new(entry.config.clone()),
-                save,
+                save: true,
             },
         )?;
-        if !save {
-            continue;
-        }
         if release.is_null() {
             let file = match &mut bundle {
                 Some(file) => file,
                 None => bundle.insert(package::bundle(entry)?),
             };
             file.rewind()?;
-            release = request(
-                addr,
-                &entry.config.deployment_id,
-                Operation::Install,
-                Some(file),
-            )?;
+            release = request(entry, addr, Operation::Install, Some(file))?;
         }
         if core::check_release(&entry.bin())? != serde_json::from_value(release)? {
             return Err(Error::Conflict(format!("Different Pain release on {addr}")));

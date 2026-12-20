@@ -136,7 +136,8 @@ starting the console or pass `--home` to pctl.
 Choose **Create cluster** and follow the two steps.
 
 1. Add machines by private IPv4 address or hostname and select the installed
-   core or upload a `.tar.gz` or `.tgz` archive (up to 1 GiB). Start the console
+   core or choose **Import package** to load a local archive, an HTTP(S) URL,
+   or an absolute path on an SSH host. Start the console
    only on the manager, for example `node01`. Mark it as local and add
    `node02` and `node03` as remote machines. The manager resolves hostnames
    and saves their IPv4 addresses.
@@ -146,16 +147,53 @@ Choose **Create cluster** and follow the two steps.
    template to reuse the role counts in machine order with new IPs and ports.
 
 Save the configuration, review the endpoints, then choose **Deploy and start**.
-The manager reuses a running pctl on each target. If the configured port is
-closed, it copies and starts its own pctl via passwordless SSH from the
-manager. It then distributes the selected core over the pctl API. The targets
-need a compatible Linux runtime and network access between service ports.
+The manager starts an agent on each remote machine over passwordless SSH
+and reuses it for all clusters managed from the same Rinne address. An agent
+serves local node operations. Opening its root URL redirects the browser to
+the manager with HTTP 302. API requests never redirect. Keep the manager's
+private IP and port stable. The targets need a compatible Linux runtime and
+network access between service ports.
 
-To build a browser upload from an installed core, run
+Rinne compares agent binaries by SHA-256, even when version numbers match.
+Before upgrading, review the affected machines and any stopped legacy deployments
+that reserve the requested ports. Approval restarts the agent services and
+continues the original operation. The agent keeps the previous binary, settings
+and archived directories under `backups/`. The upgrade leaves core processes
+running. See [agent upgrades](docs/cn/deployment.md#升级远程-pctl) for CLI
+confirmation and recovery.
+
+**View details** opens the latest operation's steps, timings and diagnostics.
+**Events** shows up to 500 recent events per cluster, including configuration
+changes, lifecycle operations and observed health changes. Filter by level,
+instance or text. Click a row to inspect the recorded details.
+
+### Deployment packages
+
+The [release workflow](.github/workflows/release.yml) builds and verifies
+`pain-core-linux-x86_64.tar.gz` when a GitHub Release is published. It attaches
+the archive and its `.sha256` file to that release. Paste the archive URL
+into **Import package → URL** or import it by tag from the command line.
 
 ```bash
-tar -czf pain-core.tar.gz -C output/bin pain-core.json yama asura oni sad
+pctl --json package import --url "https://github.com/paticcaa/pain/releases/download/$TAG/pain-core-linux-x86_64.tar.gz"
 ```
+
+Use trusted packages only. The manager uses `curl` for URLs and its
+non-interactive SSH configuration for remote files. Archives must be
+`.tar.gz` or `.tgz` (up to 1 GiB compressed, 3 GiB unpacked).
+
+To build the same core package locally, run
+
+```bash
+./z.py install core
+scripts/package_core.sh
+(cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
+```
+
+`./z.py install` builds both components in `opt` mode. Builds and tests
+default to `dbg`. Reinstalling does not change a cluster's pinned binaries.
+
+### Pools and expansion
 
 Before starting Asura and Oni, pctl registers their roles and listen addresses
 with Yama. Both types of server send heartbeats directly to Yama.
@@ -196,6 +234,7 @@ pctl pool list --cluster dev
 pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
+pctl --json cluster events dev
 pctl instance logs asura-2 --cluster dev --tail 80
 pctl instance restart asura-2 --cluster dev
 pctl web status

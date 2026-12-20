@@ -1,25 +1,63 @@
 import { t } from './i18n.js';
+import { eventDetails, operationDetails } from './events.js';
 import { $, badge, button, copyText, esc, request, toast } from './ui.js';
 
 const tail = 200;
 const drawer = $('#drawer');
 let session;
 
-export function closeLogs() {
+function openDrawer(trigger, title, body, mode) {
+  closeDrawer();
+  session = {trigger};
+  drawer.innerHTML = `<div class="shade" data-action="dismiss"></div>
+    <section class="log-panel ${mode}" role="dialog" aria-labelledby="drawer-title" aria-modal="true">
+      <div class="dialog-head"><h2 id="drawer-title">${title}</h2>
+        ${button('dismiss',t.close,'close','icon-only ghost')}</div>
+      ${body}
+    </section>`;
+  drawer.hidden = false;
+  $('#main').inert = $('#header').inert = true;
+  document.body.classList.add('drawer-open');
+  $('button',drawer).focus({preventScroll:true});
+  return session;
+}
+
+export function closeDrawer() {
   if (!session) return;
   clearInterval(session.timer);
+  const {trigger} = session;
   session = null;
   drawer.hidden = true;
   drawer.replaceChildren();
   drawer.onclick = null;
   $('#main').inert = $('#header').inert = false;
   document.body.classList.remove('drawer-open');
+  trigger.focus({preventScroll:true});
 }
 
-export function updateLogInfo(cluster) {
+export function showDetails(trigger, cluster, event) {
+  const op = cluster.deployment;
+  const html = event ? eventDetails(cluster.name,event) : operationDetails(cluster.name,op);
+  const current = openDrawer(trigger,event ? t.eventDetail : t.operationDetails,
+    `<div class="detail-body">${html}</div>`,'detail-panel');
+  // Follow only this attempt. Historical event snapshots remain unchanged.
+  if (!event && !op.finished_at_ms) current.started = op.started_at_ms;
+  drawer.onclick = e => {
+    const action = e.target.closest('[data-action]')?.dataset.action;
+    if (action === 'dismiss') closeDrawer();
+    if (action === 'copy') copyText($('#output',drawer).textContent).catch(e => toast(e.message,true));
+  };
+}
+
+export function updateDrawer(cluster) {
+  if (session?.started != null && cluster.deployment.started_at_ms === session.started) {
+    const body = $('.detail-body',drawer);
+    body.innerHTML = operationDetails(cluster.name,cluster.deployment);
+    if (cluster.deployment.finished_at_ms) delete session.started;
+  }
   if (!session || session.cluster !== cluster.name) return;
   const row = cluster.instances.find(i => i.id === session.id);
-  if (!row) return closeLogs();
+  if (!row) return closeDrawer();
   $('.log-panel h2',drawer).innerHTML = esc(row.id) + ' ' + badge(row.transition || row.health);
   $('#log-pid',drawer).textContent = row.pid || '—';
   const error = $('.log-info .alert',drawer);
@@ -27,17 +65,8 @@ export function updateLogInfo(cluster) {
   error.hidden = !row.error;
 }
 
-export function showLogs(cluster, row) {
-  closeLogs();
-  const current = session = {cluster, id: row.id, source: 'service', paused: false, text: '', sequence: 0};
-  drawer.hidden = false;
-  $('#main').inert = $('#header').inert = true;
-  document.body.classList.add('drawer-open');
-  drawer.innerHTML = `
-    <div class="shade" data-action="dismiss"></div>
-    <section class="log-panel" role="dialog" aria-label="${t.instanceDetails}" aria-modal="true">
-      <div class="dialog-head"><h2>${esc(row.id)} ${badge(row.health)}</h2>
-        ${button('dismiss',t.close,'close','icon-only ghost')}</div>
+export function showLogs(trigger, cluster, row) {
+  const current = openDrawer(trigger,esc(row.id) + ' ' + badge(row.health),`
       <div class="log-info">
         <dl><dt>${t.cluster}</dt><dd>${esc(cluster)}</dd><dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
         <dt>${t.pid}</dt><dd id="log-pid">${row.pid || '—'}</dd><dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd></dl>
@@ -51,7 +80,8 @@ export function showLogs(cluster, row) {
       <div class="log-actions"><input id="filter" type="search" placeholder="${t.filterLogs}" aria-label="${t.filterLogs}">
         ${button('toggle',t.pause,'pause') }${button('copy',t.copyLogs,'copy','icon-only')}</div>
       <p class="log-meta"></p><pre id="output" tabindex="0">${t.loadingLogs}</pre>
-    </section>`;
+    `,'instance-panel');
+  Object.assign(current,{cluster, id:row.id, source:'service', paused:false, text:'', sequence:0});
   const output = $('#output');
   function render() {
     const term = $('#filter').value.toLowerCase();
@@ -90,7 +120,7 @@ export function showLogs(cluster, row) {
       output.textContent = t.loadingLogs;
       await refresh();
     }
-    if (el.dataset.action === 'dismiss') closeLogs();
+    if (el.dataset.action === 'dismiss') closeDrawer();
     if (el.dataset.action === 'copy') copyText(output.textContent).catch(e => toast(e.message, true));
     if (el.dataset.action === 'toggle') {
       current.paused = !current.paused;
@@ -105,10 +135,17 @@ export function showLogs(cluster, row) {
     // A remote pctl request can take longer than one polling interval.
     if (!document.hidden && !current.paused && !current.loading) refresh();
   }, 3000);
-  $('button',drawer).focus();
   refresh();
 }
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeLogs();
+  if (!session) return;
+  if (event.key === 'Escape') return closeDrawer();
+  if (event.key !== 'Tab') return;
+  const items = [...drawer.querySelectorAll('button,input,summary,[tabindex="0"]')];
+  const first = items[0], last = items.at(-1);
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
 });

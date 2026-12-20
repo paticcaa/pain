@@ -297,6 +297,54 @@ fn missing_or_incompatible_core_fails_before_any_process_starts() {
     let repaired = cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
     assert_eq!(repaired["state"], "draft");
     assert!(repaired["error"].is_null());
+    let history = cat.ok(&["cluster", "events", "dev"]);
+    let events = history["events"].as_array().unwrap();
+    assert_eq!(events[0]["kind"], "edit");
+    assert_eq!(events.last().unwrap()["kind"], "create");
+    let failures: Vec<_> = events.iter().filter(|e| e["level"] == "error").collect();
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0]["operation"], failed["deployment"]);
+    assert_eq!(failures[0]["operation"]["action"], "deploy");
+    assert!(failures[0]["operation"]["finished_at_ms"].is_number());
+    assert!(
+        failures[1]["operation"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("pain-core.json")
+    );
+    cat.ok(&["cluster", "show", "dev"]);
+    assert_eq!(history, cat.ok(&["cluster", "events", "dev"]));
+}
+
+#[test]
+fn package_import_requires_one_unambiguous_source() {
+    let cat = Catalog::new();
+    for options in [
+        vec![],
+        vec!["--host", "build"],
+        vec!["--path", "/file.tgz"],
+        vec!["--url", "file:///file.tgz"],
+        vec!["--name", "file.tgz", "--url", "http://example.org/file.tgz"],
+        vec![
+            "--url",
+            "http://example.org",
+            "--host",
+            "build",
+            "--path",
+            "/file.tgz",
+        ],
+    ] {
+        let mut args = vec!["package", "import"];
+        args.extend(options);
+        cat.fails(&args, "invalid_argument");
+    }
+    assert_eq!(
+        cat.ok(&["package", "list"])["packages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[test]

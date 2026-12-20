@@ -166,10 +166,9 @@ def line_project(args):
     run_in_shell('find include src -iname "*.h" -o -iname "*.cc" -o -iname "*.c" | xargs wc -l')
 
 def install_project(args):
-    if args.component in ("all", "core"):
-        run_bazel(args, "run", "//:install")
-    if args.component in ("all", "pctl"):
-        run_bazel(args, "run", "-c", "opt", "//pctl:install")
+    for component, target in (("core", "//:install"), ("pctl", "//pctl:install")):
+        if args.component in ("all", component):
+            run_bazel(args, "run", "-c", "opt", target)
 
 
 if __name__ == "__main__":

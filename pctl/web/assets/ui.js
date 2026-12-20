@@ -5,6 +5,7 @@ export const $ = (query, parent = document) => parent.querySelector(query);
 export const esc = value => String(value ?? '').replace(/[&<>"']/g,
   char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
 
+export const roleNames = {yama:'RS', asura:'MS', oni:'CS'};
 export const roleLabels = { yama: 'Yama (RS)', asura: 'Asura (MS)', oni: 'Oni (CS)' };
 
 const paths = {
@@ -35,7 +36,7 @@ const paths = {
   pause: 'M9 5v14m6-14v14',
 };
 
-export function icon(name, size = 17) {
+export function icon(name, size = 16) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="${name === 'more' ? 3.8 : 1.8}"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
@@ -52,10 +53,10 @@ export function badge(state) {
   return `<span class="badge ${state}"><i></i>${t.states[state]}</span>`;
 }
 
-export async function request(path, body) {
-  const response = await fetch('/api/v1' + path, body === undefined ? {} : {
+export async function request(path, body, signal) {
+  const response = await fetch('/api/v1' + path, body === undefined ? {signal} : {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Pctl': '1'},
-    body: JSON.stringify(body)
+    body: JSON.stringify(body), signal
   }).catch(() => { throw new Error(t.networkError); });
   const result = await response.json().catch(() => null);
   return responseData(result, response.status);

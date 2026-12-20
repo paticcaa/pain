@@ -16,7 +16,7 @@ description: 通过 z.py 编译 Pain 分布式存储项目，检查全量或指�
 
 读取适用的 `AGENTS.md`，检查 `git status --short`，保留已有改动。以当前仓库的 `README.md`、`.bazelversion`、`.bazelrc`、`z.py` 和 CI 配置为准确认环境与参数。
 
-当前配置使用 Bazel 8.8.2、C++23，默认模式为 `dbg`，CI 使用 GCC 13。不要把这些版本当作永久要求，仓库更新后随之调整。检查 Bazel、Python 3 和编译器是否可用；系统依赖缺失时参考 README 的安装清单。
+当前配置使用 Bazel 8.8.2、C++23，构建和测试默认为 `dbg`，安装使用 `opt`，CI 使用 GCC 13。不要把这些版本当作永久要求，仓库更新后随之调整。检查 Bazel、Python 3 和编译器是否可用；系统依赖缺失时参考 README 的安装清单。
 
 保留用户已设置的 `CC`、`CXX`；未设置时可使用 PATH 中的 GCC：
 
@@ -44,7 +44,7 @@ export CXX="${CXX:-$(command -v g++)}"
 
 `pctl` 内嵌 Web 控制台，`rinne` 可单独编译 Web 库。Bazel 通过 `rules_rust` 提供 Rust 工具链，`crate_universe` 读取 `pctl/Cargo.toml`、工作区成员和 `pctl/Cargo.lock`。首次构建需联网。修改依赖或包版本时用 Cargo 同步锁文件。`./z.py lint pctl` 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy。
 
-仅在任务需要时安装。`./z.py install pctl` 用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，不编译核心。`./z.py install core` 只安装核心，`./z.py install` 安装两者。
+仅在任务需要时安装。`./z.py install pctl` 用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，不编译核心。`./z.py install core` 用同一模式安装核心，`./z.py install` 安装两者。需要 Linux x86_64 部署包时，安装核心后运行 `scripts/package_core.sh`，在 `output/` 获取 `pain-core-linux-x86_64.tar.gz` 和 `.sha256` 文件。发布流程见 [release.yml](../../../.github/workflows/release.yml)。
 
 不要猜测模块名称，也不要传入原始 Bazel label。遇到 `Unknown target` 时先核对 `./z.py show`。
 

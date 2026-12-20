@@ -80,6 +80,14 @@ pub struct Entry {
 }
 
 impl Entry {
+    // Entries live in HOME/clusters/NAME or HOME/nodes/DEPLOYMENT_ID.
+    pub fn home(&self) -> &Path {
+        self.dir
+            .ancestors()
+            .nth(2)
+            .expect("entry outside a catalog")
+    }
+
     pub fn read(dir: PathBuf) -> Result<Entry> {
         if !dir.is_dir() || dir.is_symlink() {
             return Err(Error::NotFound(format!(
@@ -196,7 +204,7 @@ impl Store {
     pub fn reserved_ports(&self, except: Option<&Cluster>) -> Result<HashSet<SocketAddrV4>> {
         let mut reserved = HashSet::new();
         let mut entries = self.readable()?;
-        // Stopped deployments managed by other coordinators still reserve ports.
+        // Stopped deployments on a worker still reserve ports.
         let nodes = self.home.join("nodes");
         if nodes.try_exists()? {
             ensure_directory(&nodes)?;
@@ -283,6 +291,12 @@ impl Store {
         if editing {
             entry.save(&Deployment::default())?;
         }
+        let event = match source {
+            None => json!({"kind":"create"}),
+            Some(_) if editing => json!({"kind":"edit"}),
+            Some(from) => json!({"kind":"copy","source":from}),
+        };
+        crate::events::record(&entry, "success", event);
         Ok(entry)
     }
 
@@ -293,6 +307,7 @@ impl Store {
         entry: &mut Entry,
         layout: Layout,
         registered: impl Iterator<Item = SocketAddrV4>,
+        confirmation: Option<&str>,
     ) -> Result<Vec<Instance>> {
         let _catalog = lock(&self.directory())?;
         let mut reserved = self.reserved_ports(None)?;
@@ -321,7 +336,7 @@ impl Store {
         // cluster may reserve one of our new endpoints while we check workers.
         let _catalog = if added.iter().any(|i| entry.config.remote(i).is_some()) {
             drop(_catalog);
-            crate::node::prepare(entry, &added, false)?;
+            crate::node::preflight(entry, &added, "scale", confirmation)?;
             let catalog = lock(&self.directory())?;
             let reserved = self.reserved_ports(None)?;
             if added

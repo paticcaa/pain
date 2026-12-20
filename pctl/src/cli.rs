@@ -34,6 +34,9 @@ enum Command {
     /// Import and list Pain deployment archives.
     #[command(subcommand)]
     Package(PackageCommand),
+    /// Local handoff from the manager's staged executable over SSH.
+    #[command(hide = true)]
+    InstallAgent { plan: String },
     /// Save and reuse role layouts in machine list order.
     #[command(subcommand)]
     Template(crate::template::Command),
@@ -64,10 +67,16 @@ enum Command {
 #[derive(Subcommand)]
 enum PackageCommand {
     List,
-    /// Read a Pain archive from standard input. The name is a display label.
+    /// Import an archive from stdin (--name), HTTP(S), or SSH.
     Import {
         #[arg(long)]
-        name: String,
+        name: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
     },
 }
 
@@ -75,6 +84,10 @@ enum PackageCommand {
 enum ClusterCommand {
     List,
     Show {
+        name: String,
+    },
+    /// Recent operations and observed changes, newest first.
+    Events {
         name: String,
     },
     Create {
@@ -94,15 +107,21 @@ enum ClusterCommand {
     },
     Deploy {
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
     },
     /// Increase MS and CS totals in an initialized cluster. Only new instances start.
     Scale {
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
         #[command(flatten)]
         layout: LayoutOptions,
     },
     Start {
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
     },
     Stop {
         name: String,
@@ -283,6 +302,7 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
             Ok(json!({"clusters": rows, "unavailable": unavailable}))
         }
         Show { name } => lifecycle::view(&store.get(&name)?, true),
+        Events { name } => crate::events::list(&store.get(&name)?),
         Create { name, options } => {
             lifecycle::view(&store.configure(&name, options.settings()?, None)?, true)
         }
@@ -299,9 +319,17 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
                 true,
             )
         }
-        Deploy { name } => lifecycle::run(store, &name, Action::Deploy, None, None),
-        Scale { name, layout } => lifecycle::scale(store, &name, layout.parse()?),
-        Start { name } => lifecycle::run(store, &name, Action::Start, None, None),
+        Deploy { name, confirm } => {
+            lifecycle::run(store, &name, Action::Deploy, None, confirm.as_deref())
+        }
+        Scale {
+            name,
+            layout,
+            confirm,
+        } => lifecycle::scale(store, &name, layout.parse()?, confirm.as_deref()),
+        Start { name, confirm } => {
+            lifecycle::run(store, &name, Action::Start, None, confirm.as_deref())
+        }
         Stop { name, confirm } => {
             lifecycle::run(store, &name, Action::Stop, None, confirm.as_deref())
         }
@@ -331,12 +359,13 @@ fn pool(store: &Store, command: PoolCommand) -> Result<Value> {
             crate::model::validate_name(&name)?;
             let (entry, _guard) = store.exclusive(&cluster)?;
             lifecycle::require_yama(&entry)?;
-            Ok(json!(core::create_pool(
+            let result = core::create_pool(&entry, &name, replicas, &split_keys);
+            crate::events::record(
                 &entry,
-                &name,
-                replicas,
-                &split_keys
-            )?))
+                if result.is_ok() { "success" } else { "error" },
+                json!({"kind":"pool", "pool":name,"error":result.as_ref().err().map(ToString::to_string)}),
+            );
+            Ok(json!(result?))
         }
     }
 }
@@ -382,6 +411,7 @@ fn execute(cli: Cli) -> Result<Value> {
         .unwrap_or(env::current_exe()?.with_file_name("."));
     let store = Store::open(home, core_dir)?;
     match cli.command {
+        Command::InstallAgent { plan } => crate::agent::install(&store, &plan),
         Command::Version => {
             let release = core::release(&store.core);
             Ok(json!({
@@ -392,11 +422,26 @@ fn execute(cli: Cli) -> Result<Value> {
             }))
         }
         Command::Package(PackageCommand::List) => Ok(json!({"packages": package::list(&store)?})),
-        Command::Package(PackageCommand::Import { name }) => Ok(json!(package::import(
-            &store,
-            &name,
-            std::io::stdin().lock()
-        )?)),
+        Command::Package(PackageCommand::Import {
+            name,
+            url,
+            host,
+            path,
+        }) => {
+            let package = match (name, url, host, path) {
+                (Some(name), None, None, None) => {
+                    package::import(&store, &name, std::io::stdin().lock())
+                }
+                (None, Some(url), None, None) => package::download(&store, &url),
+                (None, None, Some(host), Some(path)) => package::remote(&store, &host, &path),
+                _ => {
+                    return Err(Error::Invalid(
+                        "Specify exactly one source: --name, --url, or --host with --path".into(),
+                    ));
+                }
+            }?;
+            Ok(json!(package))
+        }
         Command::Cluster(cmd) => cluster(&store, cmd),
         Command::Template(cmd) => crate::template::run(&store, cmd),
         Command::Node {
@@ -557,6 +602,10 @@ fn human(data: &Value) {
             );
         }
     } else if let Some(url) = data["url"].as_str() {
+        if let Some(manager) = data["manager"].as_str() {
+            println!("Pain Agent  {url}\nRinne manager  http://{manager}");
+            return;
+        }
         println!(
             "Pain Console  {url}\nNo login. Anyone with access can deploy executable packages, read logs and delete clusters."
         );

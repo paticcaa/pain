@@ -130,6 +130,30 @@ pub async fn upload(
     receive(app, args, headers, body).await
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Source {
+    Url { url: String },
+    Remote { host: String, path: String },
+}
+
+pub async fn import(State(app): State<Console>, Json(source): Json<Source>) -> Reply {
+    let Ok(_upload) = app.uploads.clone().try_acquire_owned() else {
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Another upload is in progress",
+        );
+    };
+    let mut args = vec!["package".into(), "import".into()];
+    match source {
+        Source::Url { url } => args.push(format!("--url={url}")),
+        Source::Remote { host, path } => {
+            args.extend([format!("--host={host}"), format!("--path={path}")])
+        }
+    }
+    app.call(args).await
+}
+
 fn node_args(app: &Console, key: String, op: Value) -> Vec<String> {
     vec![
         "node".into(),
@@ -186,7 +210,7 @@ async fn receive(app: Console, args: Vec<String>, headers: HeaderMap, mut body: 
         return too_large();
     }
     // Stream the body into an anonymous file. Keep the small JSON request
-    // limit everywhere else and never accept a server path from the browser.
+    // limit everywhere else. The browser cannot select a manager-local file.
     let storage = || fail(StatusCode::INTERNAL_SERVER_ERROR, "Cannot store upload");
     let Ok(file) = tempfile::tempfile_in(&app.home) else {
         return storage();
@@ -236,6 +260,14 @@ pub async fn show(State(app): State<Console>, Path(name): Path<String>) -> Reply
         return invalid();
     }
     app.call(vec!["cluster".into(), "show".into(), name]).await
+}
+
+pub async fn events(State(app): State<Console>, Path(name): Path<String>) -> Reply {
+    if !ident(&name) {
+        return invalid();
+    }
+    app.call(vec!["cluster".into(), "events".into(), name])
+        .await
 }
 
 #[derive(Deserialize, Default)]
@@ -319,16 +351,11 @@ pub async fn cluster_action(
     match action.as_str() {
         "copy" if ident(&form.name) => args.push(form.name),
         "edit" => form.settings(&mut args),
-        "scale"
-            if form.tracing.is_none()
-                && form.package.is_none()
-                && form.name.is_empty()
-                && form.confirm.is_none() =>
-        {
-            form.layout(&mut args)
+        "scale" if form.tracing.is_none() && form.package.is_none() && form.name.is_empty() => {
+            form.layout(&mut args);
+            form.confirmation(&mut args);
         }
-        "deploy" | "start" => (),
-        "stop" | "delete" => form.confirmation(&mut args),
+        "deploy" | "start" | "stop" | "delete" => form.confirmation(&mut args),
         _ => return invalid(),
     }
     app.call(args).await

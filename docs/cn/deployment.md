@@ -15,19 +15,21 @@ pctl web start --open
 
 `pctl web start` 在后台启动控制台并打印地址。`--open` 会尝试通过 `xdg-open` 打开浏览器。无桌面环境时，直接在内网浏览器打开打印出的完整地址。用 `pctl web status` 查看地址，`pctl web stop` 停止控制台。
 
+清理管理目录前先执行 `pctl web stop`。运行中误删 `web/pid.json` 或整个 `web/` 目录时，使用同一账号、同一 pctl 程序路径和原管理目录执行 `pctl web status`。pctl 会从 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的服务。若 `web/settings.json` 也已丢失，状态会显示 PID 和警告。请先停止该服务，再按原地址和角色启动，远程 Agent 需要重新指定 `--manager`。
+
 控制台首次打开时按浏览器的语言偏好显示简体中文或英文，未匹配时使用英文。可在顶部导航栏切换 **简体中文** 和 **English**，浏览器会记住选择。切换语言会保留当前集群和筛选条件。
 
 `pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
 
-1. 点击 **创建集群**。在 **机器列表** 输入集群名，添加本机或远程机器。选择已安装的默认包、已上传的包，或点击 **上传压缩包**。上传完成后自动选中该包。
+1. 点击 **创建集群**。在 **机器列表** 输入集群名，添加本机或远程机器。选择默认安装包、已导入的包，或点击 **导入部署包**。校验通过后自动选中，失败时保留原选择和输入。
 2. 点击 **下一步**。在 **角色配置** 里为 Yama（RS）选择一台机器，分别勾选 Asura（MS）、Oni（CS）要部署的机器，并填写每台的实例数。每个实例都可指定端口，留空自动分配。单机默认 1 RS、3 MS、1 CS。点击 **保存配置** 生成草稿，仍可编辑、复制或删除。
 3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Yama，注册所有 Asura 和 Oni，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
 4. 当状态显示 **运行中**，核对进程数和各 MS、CS 的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
 5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对各范围的副本和 Leader。把集群的 **接入地址** 和 Pool 名称交给 SDK。
 
-**访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。能访问任意一台机器 pctl 接口的人都可以上传并部署可执行程序、读取日志、启停进程、删除集群。请仅在受信网络开放端口。
+**访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。管理端可以获取和部署可执行程序、读取日志、启停进程、删除集群。工作节点的接口也能在本机安装程序和控制进程。请仅在受信网络开放端口。
 
-仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在机器列表中将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。
+仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在机器列表中将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。使用远程机器时请保持管理端地址不变。
 
 **数据保留**　Yama 当前只在内存中保存注册记录、初始化状态和 Pool 路由。停止或重启 Yama 会丢失这些信息。pctl 再次启动 Yama 时会按配置重新注册成员，等心跳到齐后初始化一个空集群。Asura 的分片日志和快照仍在磁盘上，但重新创建同名 Pool 无法访问旧数据。Oni 停止或重启后也会丢失本进程的内存数据。
 
@@ -35,26 +37,45 @@ pctl web start --open
 
 ### 准备部署包
 
-在与目标机器兼容的 Linux 环境安装核心包，然后把以下文件打成一个压缩包。
+[发布流程](../../.github/workflows/release.yml) 在 GitHub Release 发布时构建 Linux x86_64 的 `opt` 核心，用 `pctl package import` 验证压缩包并核对 SHA-256，再向该 Release 添加 `pain-core-linux-x86_64.tar.gz` 和同名的 `.sha256` 校验文件。可在 **导入部署包 → URL** 粘贴该 Release 的部署包下载地址。
+
+在兼容的 Linux x86_64 环境中可用相同步骤在本地出包。
 
 ```bash
 ./z.py install core
-tar -czf pain-core.tar.gz -C output/bin pain-core.json yama asura oni sad
+scripts/package_core.sh
+(cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。五个文件须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 3`，按压缩包的 SHA-256 去重。上传只保存文件，部署时才执行。可在没有本地核心包的管理端运行 `pctl web start`，直接在浏览器上传。
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 3`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
 
-命令行可用 `pctl --json package import --name pain-core.tar.gz < pain-core.tar.gz` 导入，或用 `pctl --json package list` 查询。创建或编辑草稿时用 `--package <ID>` 指定包，`--package default` 切回管理端的默认安装包。首次部署固定程序副本，后续启动和扩容沿用该副本。
+| 导入来源 | 读取方式 |
+| --- | --- |
+| 本地文件 | 在浏览器中选择或拖入压缩包 |
+| URL | 管理机用 `curl` 访问 HTTP 或 HTTPS 下载地址，支持重定向。地址中不能包含用户名或密码 |
+| 远程主机 | 管理机通过免密 SSH 从主机名或 SSH 配置别名读取绝对路径，远端无需安装 pctl |
+
+以下命令可独立使用。请只导入可信来源的包。
+
+```bash
+pctl --json package import --name pain-core.tar.gz < output/pain-core-linux-x86_64.tar.gz
+# TAG 设为已发布的版本标签
+pctl --json package import --url "https://github.com/paticcaa/pain/releases/download/$TAG/pain-core-linux-x86_64.tar.gz"
+pctl --json package import --host build-host --path /srv/releases/pain-core.tar.gz
+pctl --json package list
+```
+
+创建或编辑草稿时用 `--package <ID>` 指定包，`--package default` 切回管理端的默认安装包。首次部署固定程序副本，后续启动和扩容沿用该副本。
 
 ### 跨机器部署
 
-例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认 dbg 核心还依赖编译器的 ASan 运行库。
+例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 opt 核心不依赖 ASan。若自行打包 dbg 版本，目标机需要匹配的 ASan 运行库。
 
 保存草稿不会连接远程 pctl。执行部署、集群启动或扩容时，管理机会检查分配了实例的目标机。
 
-- 如果指定端口已有 pctl，就复用该接口。若运行的是不兼容服务，操作报错并保留原服务。
-- 如果目标端口拒绝连接，管理机通过 OpenSSH 将当前 pctl 复制到远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/` 并启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
-- 需要自动安装时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装程序。
+- 归属于当前管理端且构建一致的 Agent 可直接复用。构建不同时，先核对自动安装目录并请求升级确认。其他管理端的 Agent、独立控制台或无法核实的服务保留原状。
+- 如果目标端口拒绝连接，管理机通过 OpenSSH 检查远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/`。首次安装时复制并启动当前 pctl。已停止的同构建 Agent 会直接启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
+- 需要自动安装或升级时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装或升级程序。
 
 下例将 RS、两个 MS 和一个 CS 放在管理端，另一个 MS 和一个 CS 放在远程机器。`--machine` 可重复，单独的机器地址表示本机，`机器地址:端口` 表示远程 pctl。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
 
@@ -66,7 +87,25 @@ pctl cluster deploy east
 pctl --json cluster show east
 ```
 
-从创建集群的管理端统一查询和操作。远程 pctl 只负责分配给该机的实例，可被多个集群复用，删除集群时会保留 pctl。要在目标机检查或停止自动安装的服务，进入安装目录运行 `./pctl --home "$PWD" web status` 或 `./pctl --home "$PWD" web stop`。停止远程 pctl 不会停止核心进程，管理端会把对应实例标为未知。用相同的管理目录和监听地址重新启动后即可继续管理。
+自动安装时，Agent 在 `web/settings.json` 保存所属管理端的 Rinne 监听地址。只用 CLI 部署时，采用该管理目录上次保存的地址，未启动过 Rinne 则使用默认私有 IPv4 和 8080 端口。可在独立的工作目录手动启动 Agent，例如 `pctl --home "$PWD" web start --listen 10.0.0.12:8080 --manager 10.0.0.11:8080`。重启会复用已保存的地址。一个 Agent 只归属一个管理端，同一管理端的多个集群按部署 ID 分目录复用它。地址检查用于防止串用，未提供身份认证。
+
+工作节点只提供健康检查和本机节点接口。浏览器访问 `GET /` 会收到指向管理端的 HTTP 302，API 请求不会跳转。删除某个集群会保留 Agent 和其他集群。要在目标机检查或停止自动安装的服务，进入安装目录运行 `./pctl --home "$PWD" web status` 或 `./pctl --home "$PWD" web stop`。停止远程 pctl 不会停止核心进程，管理端会把对应实例标为未知。用相同的管理目录和监听地址重新启动后即可继续管理。
+
+### 升级远程 pctl
+
+管理端用可执行文件的 SHA-256 区分构建，版本号相同也可能需要升级。更换管理机上的 pctl 后，先按原地址重启管理端 Rinne，再刷新浏览器。运行中的控制台始终使用启动时的程序。
+
+点击 **部署并启动**、**重试部署**、**启动集群** 或 **添加并启动** 时，如果发现不同构建，Rinne 会列出目标构建、受影响的机器和需要归档的旧部署 ID。取消会保留原配置和正在填写的扩容方案。确认后，管理端逐台备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
+
+- 早期自动安装的 pctl 没有记录管理端。仅在能核对安装目录和配置时允许升级。如果同名旧部署的 ID 不同且预留了本次所需端口，pctl 会先检查该机的旧实例已停止且端口空闲，再把旧目录移到备份中。发现其他无法确认归属的部署时会中止。
+- 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序、`settings.json` 和归档的 `nodes/<部署 ID>/`。在 **事件** 中点击升级记录可查看备份路径。单台机器切换失败时会尝试恢复该机原有程序、配置、目录和运行状态。已成功升级的机器保留新构建。
+- CLI 或 HTTP 返回 `confirmation_required` 且 `error.impact.kind` 为 `upgrade_agents` 时，先核对 `error.impact.agents` 和目标构建。确认后对同一命令追加 `--confirm <error.confirm 的值>`，或在原 HTTP 请求体中添加 `confirm` 字段。升级清单变化时重新核对，不能用集群名代替确认值。
+
+### 操作详情与事件
+
+在集群详情的最近操作区域点击 **查看详情**，可查看步骤、耗时和完整错误。启动失败时若能读取标准输出，管理端会保留当次 `stdout.log` 末尾最多 40 行、8 KiB，后续重试不会覆盖已记录的事件。
+
+**事件** 按时间倒序显示该集群最近 500 条记录，包括配置变更、远程 pctl 升级、部署或启停步骤与结果、建池、进程健康和心跳变化。可按关键字、级别和实例筛选，点击一行查看详情。进程与事件的筛选条件分别保留。健康和心跳变化在查询集群状态时记录，相同状态不会重复写入。两次查询之间的短暂变化可能无法捕获。命令行用 `pctl --json cluster events dev`，HTTP 接口为 `GET /api/v1/clusters/dev/events`。
 
 ### 复用部署模板
 
@@ -144,7 +183,7 @@ Yama 在内存中保存放置方案，按心跳下发缺失的分片。每组都
 
 停止 Asura 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Yama 或 Oni 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
 
-停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**删除会清除该集群在管理端和所有远程机器上的配置、数据和日志。** 已上传的部署包和保存的模板可供其他集群继续使用。
+停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**删除会清除该集群在管理端和所有远程机器上的配置、数据和日志。** 已导入的部署包和保存的模板可供其他集群继续使用。
 
 ```bash
 pctl cluster stop test --confirm test
@@ -228,22 +267,23 @@ rootserver get-pool --name streams
 | Web 服务和静态资源（rinne） | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
 
-`./z.py build rinne` 可单独编译 Web 库。`./z.py install pctl` 使用 Bazel 的 `opt` 模式构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
+`./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `dbg`。`./z.py install` 的核心和管理包均使用 `opt`。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看浏览器上传的包。首次部署时，pctl 校验核心包的 `management_api = 3` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 3` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 `--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 使用 schema 2，包含部署 ID、机器列表和每个实例所属的机器。
 
 ```text
 $PCTL_HOME/
   web/                   控制台设置、PID 记录和启动日志
-  packages/<sha256>/     管理端保存的已上传部署包
+  packages/<sha256>/     管理端保存的已导入部署包
   templates.json         按机器顺序保存的角色配置
   nodes/<deployment_id>/ 远程机器保存的配置、程序和本机实例目录
   monitoring/targets.json
   clusters/dev/
     cluster.toml         版本化拓扑
-    deployment.json      最近一次操作、步骤和错误
+    deployment.json      最近一次操作、步骤时间和错误
+    events.json          最近事件和上次观察到的状态
     yama.servers         本集群的 RS 发现地址
     bin/                 固定的核心发行版
     yama-1/              PID 记录和日志
@@ -253,7 +293,7 @@ $PCTL_HOME/
     oni-1/               PID 记录和日志
 ```
 
-控制台只通过白名单内的 `pctl --json` 命令操作集群。部署包校验在 `package.rs`，远程 pctl 接口在 `node.rs`，模板管理在 `template.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
+控制台只通过白名单内的 `pctl --json` 命令操作集群。部署包校验在 `package.rs`，远程 pctl 接口在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
 
 ## JSON 接口与 AI agent
 
@@ -265,7 +305,7 @@ $PCTL_HOME/
 
 `cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
 
-`deployment.steps` 按执行顺序记录操作。每一步的 `kind` 标明动作，启动和停止步骤还包含 `instance`。例如 `{"kind":"start","instance":"asura-4"}` 表示启动第四个 MS。
+`deployment.action` 表示最近一次操作，`started_at_ms` 和 `finished_at_ms` 是起止时间。操作期间结束时间为 `null`。`deployment.steps` 按执行顺序记录每一步的 `kind` 和 `started_at_ms`，启动和停止步骤还包含 `instance`。失败时查询 `deployment.error` 和可用的 `deployment.output`。
 
 集群和实例的 `stop_warning` 说明停机风险，`stop_impact` 提供对应的类型和参数。需要二次确认时，`error.reason` 和 `error.impact` 包含执行前重新核对的风险。控制台据此用当前语言显示提示，保留日志、命令行参数和底层诊断原文。
 
@@ -315,4 +355,4 @@ npm install --prefix "$browser_dir" playwright
 NODE_PATH="$browser_dir/node_modules" ./z.py test test_pctl_browser
 ```
 
-默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH 或独立的 pctl 实例。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已上传的包仍保留。
+默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH，或提前在这两台启动指向第一台管理地址的 Agent。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已导入的包仍保留。

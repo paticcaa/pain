@@ -9,10 +9,14 @@ pub const API_VERSION: u32 = 1;
 pub const SCHEMA_VERSION: u32 = 2;
 
 pub fn now() -> u64 {
+    now_ms() / 1000
+}
+
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+        .as_millis() as u64
 }
 
 pub fn default_ip() -> Ipv4Addr {
@@ -300,9 +304,38 @@ pub struct Package {
 pub struct Deployment {
     pub installed: bool,
     pub action: Option<String>,
-    pub steps: Vec<Step>,
+    pub instance: Option<String>,
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub steps: Vec<TimedStep>,
     pub error: Option<String>,
-    pub updated_at: u64,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimedStep {
+    pub started_at_ms: u64,
+    #[serde(flatten)]
+    pub step: Step,
+}
+
+impl Deployment {
+    pub fn active(&self) -> bool {
+        self.action.is_some() && self.finished_at_ms.is_none()
+    }
+
+    pub fn last(&self) -> Option<&Step> {
+        self.steps.last().map(|s| &s.step)
+    }
+
+    pub fn interrupt(&mut self) {
+        self.error = Some("Previous operation interrupted".into());
+        self.finished_at_ms = Some(
+            self.steps
+                .last()
+                .map_or(self.started_at_ms, |s| s.started_at_ms),
+        );
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

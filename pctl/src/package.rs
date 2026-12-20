@@ -8,9 +8,10 @@ use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const MAX_EXPANDED: u64 = 3 * 1024 * 1024 * 1024;
 const MAX_METADATA: u64 = 64 * 1024;
@@ -224,6 +225,116 @@ pub fn import(store: &Store, name: &str, input: impl Read) -> Result<Package> {
         Err(_) if dest.try_exists()? => get(store, &package.id),
         Err(e) => Err(e.into()),
     }
+}
+
+// Keep the archive private until the transport has exited successfully. In
+// particular, a valid tar stream followed by a failed transfer is not a package.
+fn fetch(store: &Store, name: &str, cmd: &mut Command, path: Option<&str>) -> Result<Package> {
+    let mut archive = tempfile::tempfile_in(&store.home)?;
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Failed(format!("Cannot run {program}: {e}")))?;
+    let transfer = (|| {
+        let mut input = child.stdin.take().unwrap();
+        if let Some(path) = path {
+            writeln!(input, "{path}")?;
+        }
+        drop(input);
+        let mut reader = child
+            .stdout
+            .take()
+            .unwrap()
+            .take(rinne::MAX_UPLOAD_BYTES + 1);
+        if io::copy(&mut reader, &mut archive)? > rinne::MAX_UPLOAD_BYTES {
+            return Err(Error::Invalid("Package exceeds 1 GiB".into()));
+        }
+        Ok(())
+    })();
+    if transfer.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    transfer?;
+    if !status.success() {
+        return Err(Error::Failed(format!(
+            "Package transfer failed ({program}, {status})"
+        )));
+    }
+    archive.rewind()?;
+    import(store, name, archive)
+}
+
+pub fn download(store: &Store, url: &str) -> Result<Package> {
+    let invalid = || Error::Invalid("Expected an HTTP(S) URL without credentials".into());
+    let uri: ureq::http::Uri = url.parse().map_err(|_| invalid())?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.host().is_none_or(str::is_empty)
+        || uri.authority().is_some_and(|a| a.as_str().contains('@'))
+        || url.contains(['\\', '#'])
+    {
+        return Err(invalid());
+    }
+    let name = uri
+        .path()
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("pain-core.tar.gz");
+    let mut curl = Command::new("curl");
+    curl.args([
+        "--disable",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--globoff",
+        "--location",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-redirs",
+        "5",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "600",
+        "--url",
+        url,
+    ]);
+    fetch(store, name, &mut curl, None)
+}
+
+pub fn remote(store: &Store, host: &str, path: &str) -> Result<Package> {
+    if host.is_empty()
+        || host.len() > 253
+        || !host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    {
+        return Err(Error::Invalid("Invalid SSH host".into()));
+    }
+    if !path.starts_with('/')
+        || path.len() > 4096
+        || path.chars().any(char::is_control)
+        || !(path.ends_with(".tar.gz") || path.ends_with(".tgz"))
+    {
+        return Err(Error::Invalid(
+            "Expected an absolute .tar.gz or .tgz path".into(),
+        ));
+    }
+    // Pass the path as data, never as part of the remote shell command.
+    let mut ssh = crate::node::ssh(host);
+    ssh.arg(r#"IFS= read -r path && test -f "$path" && cat -- "$path""#);
+    fetch(
+        store,
+        path.rsplit('/').next().unwrap(),
+        &mut ssh,
+        Some(path),
+    )
 }
 
 // Distribute the cluster's pinned binaries, even if the original upload or
