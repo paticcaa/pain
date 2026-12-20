@@ -1,6 +1,7 @@
 """Exercise three pctl machines and a host SDK without publishing host ports."""
 import ipaddress
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -108,7 +109,7 @@ class PrivateNetwork(unittest.TestCase):
         for old in deployed["instances"]:
             self.assertEqual(current[old["id"]]["pid"], old["pid"])
         with tempfile.TemporaryDirectory() as tmp:
-            client = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
+            client = subprocess.run([Path(os.environ["PAIN_DEMO"]),
                                      "--pain_demo_filesystem", deployed["endpoint"],
                                      "--pain_base_tracer_otlp_http_exporter_enable=false"],
                                     cwd=tmp, timeout=45, text=True, capture_output=True)

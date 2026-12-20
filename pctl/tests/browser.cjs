@@ -95,7 +95,7 @@ os.execl('/bin/sh','sh','-c',sys.argv[-1])
 
 function sdk(cluster, create) {
   if (!process.env.PCTL_BROWSER_NODES) return;
-  const output = execFileSync(resolve('bazel-bin/src/examples/pain_demo/pain_demo'),[
+  const output = execFileSync(process.env.PAIN_DEMO,[
     '--pain_demo_filesystem',cluster.endpoint,'--pain_demo_pool','streams','--pain_demo_path','/before-expansion',
     '--pain_demo_create=' + create,'--pain_base_tracer_otlp_http_exporter_enable=false'
   ], {cwd:home,encoding:'utf8',timeout:45000,stdio:'pipe'});
@@ -147,6 +147,8 @@ async function verify(page) {
     await page.screenshot({path:join(shots, name + '.png'), fullPage:await page.locator('dialog[open]').count() === 0 && await page.locator('#drawer').isHidden()});
   };
   const button = (name, root = page) => root.getByRole('button', {name,exact:true});
+  // Query and measure in one browser task so refresh cannot detach the panel in between.
+  const panelTop = () => page.evaluate(() => document.querySelector('.instances').getBoundingClientRect().top + scrollY);
   const status = state => page.locator('h1 .badge').filter({hasText:state})
     .waitFor({state:'attached',timeout:['运行中','Running'].includes(state) ? 90000 : 20000});
   const language = async locale => {
@@ -246,15 +248,14 @@ async function verify(page) {
     await page.setViewportSize({width:1440,height:960});
     await page.goto(url + '/#/staging');
     await status('待部署');
-    const position = () => page.locator('.instances').evaluate(el => el.getBoundingClientRect().top + scrollY);
-    const top = await position();
+    const top = await panelTop();
     await button('部署并启动').click();
     await status('部署失败');
     const failure = await clusters('/staging');
     const op = failure.deployment;
     assert.equal(op.steps.at(-1).instance,'yama-1');
     assert.match(op.output,/yama/);
-    assert.equal(await position(),top);
+    assert.equal(await panelTop(),top);
     assert.doesNotMatch(await page.locator('.progress').innerText(),/stdout\.log|\/tmp\//);
     await page.locator('#toast').waitFor({state:'hidden'});
     await shot('failed');
@@ -270,14 +271,14 @@ async function verify(page) {
     await shot('mobile-failed-details');
     await page.keyboard.press('Escape');
     await shot('mobile-failed');
-    const mobileTop = await position();
+    const mobileTop = await panelTop();
     appendFileSync(join(failure.instances[0].directory,'stdout.log'),'old attempt only\n');
     await Promise.all([
       page.waitForResponse(r => r.url().endsWith('/staging/deploy') && r.status() >= 400),
       button('重试部署').click(),
     ]);
     await status('部署失败');
-    assert.equal(await position(),mobileTop);
+    assert.equal(await panelTop(),mobileTop);
     const {events} = await clusters('/staging/events');
     const failures = events.filter(e => e.level === 'error');
     assert.equal(failures.length,2);
@@ -514,7 +515,6 @@ async function verify(page) {
     assert.equal(await modal.locator('[name="tracing"]').isChecked(), false);
     await button('保存配置', modal).click();
     await modal.waitFor({state:'hidden'});
-    const panelTop = () => page.locator('.instances').evaluate(el => el.getBoundingClientRect().top + scrollY);
     const draftTop = await panelTop();
     await shot('draft');
     await language('en');
@@ -666,13 +666,19 @@ async function verify(page) {
     assert(await event.evaluate(el => el === document.activeElement));
     await page.locator('#events-tab').press('ArrowLeft');
     assert.equal(await page.locator('#query').inputValue(),'oni-1');
-    await page.locator('#processes-tab').press('ArrowRight');
+    const events = '**/clusters/dev/events';
+    // Switching tabs draws the cached timeline before fetching it again.
+    await Promise.all([
+      page.waitForResponse(events),
+      page.locator('#processes-tab').press('ArrowRight'),
+    ]);
     assert.equal(await selected(page.locator('#object')),'asura-1');
     assert.equal(await selected(page.locator('#level')),'success');
     await button('清除筛选').click();
-    await page.route('**/clusters/dev/events',route => route.fulfill({status:503}),{times:1});
+    await page.route(events, route => route.fulfill({status:503}));
     await button('立即刷新').click();
     await page.getByText('无法加载事件').waitFor();
+    await page.unroute(events);
     await button('重试').click();
     await page.locator('.event-table').waitFor();
     await page.getByRole('tab',{name:'进程管理'}).click();

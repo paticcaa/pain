@@ -1,8 +1,10 @@
-#include "common/cluster/rpc.h"
+#include "yama/sdk/rpc_client.h"
+#include <algorithm>
+#include <cerrno>
 
-namespace pain::common {
+namespace pain::yama {
 
-Status connect_yama(brpc::Channel* channel, const std::string& address, int timeout_ms) {
+Status connect(brpc::Channel* channel, const std::string& address, int timeout_ms) {
     constexpr int max_connect_timeout_ms = 2000;
     brpc::ChannelOptions options;
     options.timeout_ms = timeout_ms;
@@ -16,4 +18,4 @@ Status connect_yama(brpc::Channel* channel, const std::string& address, int time
     return Status::OK();
 }
 
-} // namespace pain::common
+} // namespace pain::yama

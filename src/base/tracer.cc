@@ -1,3 +1,13 @@
+#include <opentelemetry/context/propagation/global_propagator.h>
+#include <opentelemetry/exporters/ostream/span_exporter_factory.h>
+#include <opentelemetry/exporters/otlp/otlp_http_exporter_factory.h>
+#include <opentelemetry/exporters/otlp/otlp_http_exporter_options.h>
+#include <opentelemetry/sdk/common/global_log_handler.h>
+#include <opentelemetry/sdk/trace/simple_processor_factory.h>
+#include <opentelemetry/sdk/trace/tracer_context.h>
+#include <opentelemetry/sdk/trace/tracer_context_factory.h>
+#include <opentelemetry/sdk/trace/tracer_provider_factory.h>
+#include <opentelemetry/trace/propagation/http_trace_context.h>
 #include <pain/base/brpc_text_map_carrier.h>
 #include <pain/base/bthread_local_context_storage.h>
 #include <pain/base/tracer.h>
@@ -11,26 +21,32 @@ DEFINE_string(pain_base_tracer_otlp_file_exporter_path, "trace_exporter", "OTLP 
 namespace otlp = opentelemetry::exporter::otlp;
 
 namespace pain {
+namespace {
 
-void TraceLogHandle::Handle(opentelemetry::sdk::common::internal_log::LogLevel level,
-                            const char* file,
-                            int line,
-                            const char* msg,
-                            const opentelemetry::sdk::common::AttributeMap&) noexcept {
-    const spdlog::level::level_enum levels[5] = {
-        spdlog::level::debug, spdlog::level::err, spdlog::level::warn, spdlog::level::debug, spdlog::level::trace};
+namespace otel_log = opentelemetry::sdk::common::internal_log;
 
-    auto l = static_cast<int>(level);
-    spdlog::default_logger_raw()->log(spdlog::source_loc{file, line, ""}, levels[l], "{}", msg);
-}
+// OStreamSpanExporter borrows the stream for the lifetime of the provider.
+std::ofstream g_trace_file;
+
+class TraceLogHandler final : public otel_log::LogHandler {
+    void Handle(otel_log::LogLevel level,
+                const char* file,
+                int line,
+                const char* msg,
+                const opentelemetry::sdk::common::AttributeMap&) noexcept override {
+        static constexpr spdlog::level::level_enum levels[] = {
+            spdlog::level::debug, spdlog::level::err, spdlog::level::warn, spdlog::level::debug, spdlog::level::trace};
+        spdlog::default_logger_raw()->log(
+            spdlog::source_loc{file, line, ""}, levels[static_cast<int>(level)], "{}", msg);
+    }
+};
+
+} // namespace
 
 void init_tracer(const std::string& service_name) {
-    std::shared_ptr<opentelemetry::sdk::common::internal_log::LogHandler> log_handler(new TraceLogHandle());
-    opentelemetry::sdk::common::internal_log::GlobalLogHandler::SetLogHandler(log_handler);
-    opentelemetry::sdk::common::internal_log::GlobalLogHandler::SetLogLevel(
-        opentelemetry::sdk::common::internal_log::LogLevel::Debug);
-    std::shared_ptr<opentelemetry::context::RuntimeContextStorage> storage(new BthreadLocalContextStorage());
-    opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(storage);
+    otel_log::GlobalLogHandler::SetLogHandler(std::make_shared<TraceLogHandler>());
+    otel_log::GlobalLogHandler::SetLogLevel(otel_log::LogLevel::Debug);
+    opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(std::make_shared<BthreadLocalContextStorage>());
 
     std::vector<std::unique_ptr<opentelemetry::sdk::trace::SpanProcessor>> processors;
     if (FLAGS_pain_base_tracer_otlp_http_exporter_enable) {
@@ -44,8 +60,8 @@ void init_tracer(const std::string& service_name) {
 
     if (FLAGS_pain_base_tracer_otlp_file_exporter_enable) {
         std::string filename = FLAGS_pain_base_tracer_otlp_file_exporter_path + "." + service_name + ".otlp";
-        static std::ofstream s_out(filename, std::ios::binary | std::ios::app);
-        auto exporter = opentelemetry::exporter::trace::OStreamSpanExporterFactory::Create(s_out);
+        g_trace_file.open(filename, std::ios::binary | std::ios::app);
+        auto exporter = opentelemetry::exporter::trace::OStreamSpanExporterFactory::Create(g_trace_file);
         auto processor = opentelemetry::sdk::trace::SimpleSpanProcessorFactory::Create(std::move(exporter));
         processors.push_back(std::move(processor));
     }
@@ -57,21 +73,20 @@ void init_tracer(const std::string& service_name) {
 
     std::shared_ptr<opentelemetry::trace::TracerProvider> provider =
         opentelemetry::sdk::trace::TracerProviderFactory::Create(std::move(context));
-    // Set the global trace provider
     opentelemetry::trace::Provider::SetTracerProvider(provider);
-
-    // set global propagator
     opentelemetry::context::propagation::GlobalTextMapPropagator::SetGlobalPropagator(
-        std::shared_ptr<opentelemetry::context::propagation::TextMapPropagator>(
-            new opentelemetry::trace::propagation::HttpTraceContext()));
+        std::make_shared<opentelemetry::trace::propagation::HttpTraceContext>());
 }
 
 void cleanup_tracer() {
-    std::shared_ptr<opentelemetry::trace::TracerProvider> none;
-    opentelemetry::trace::Provider::SetTracerProvider(none);
-
-    std::shared_ptr<opentelemetry::context::RuntimeContextStorage> storage;
-    opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(storage);
+    opentelemetry::trace::Provider::SetTracerProvider(nullptr);
+    if (g_trace_file.is_open()) {
+        g_trace_file.close();
+    }
+    opentelemetry::context::propagation::GlobalTextMapPropagator::SetGlobalPropagator(nullptr);
+    // RuntimeContext dereferences its storage even when tracing is disabled.
+    opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(
+        std::make_shared<opentelemetry::context::ThreadLocalContextStorage>());
 }
 
 void inject_tracer(brpc::Controller* cntl) {

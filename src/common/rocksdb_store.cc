@@ -200,9 +200,8 @@ Status RocksdbStore::recover(const char* from) {
     });
 
     rocksdb::Options options;
-    rocksdb::DB* db = nullptr;
+    std::unique_ptr<rocksdb::DB> db;
     rocksdb::Status st = rocksdb::DB::OpenForReadOnly(options, from, &db);
-    std::unique_ptr<rocksdb::DB> db_guard(db);
 
     if (!st.ok()) {
         PLOG_ERROR(("desc", "recover rocksdb failed") //
@@ -211,7 +210,7 @@ Status RocksdbStore::recover(const char* from) {
     }
 
     rocksdb::Checkpoint* cpt = nullptr;
-    st = rocksdb::Checkpoint::Create(db, &cpt);
+    st = rocksdb::Checkpoint::Create(db.get(), &cpt);
     if (!st.ok()) {
         PLOG_ERROR(("desc", "create checkpoint failed") //
                    ("error", st.ToString()));

@@ -1,8 +1,8 @@
 #include <pain/base/tracer.h>
 #include <argparse/argparse.hpp>
-#include "common/cluster/rpc.h"
 #include "sad/common.h"
 #include "sad/macro.h"
+#include "yama/sdk/rpc_client.h"
 
 #define REGISTER_YAMA_CMD(cmd, ...) REGISTER(cmd, yama_parser, DEFER(__VA_ARGS__))
 
@@ -47,17 +47,17 @@ using namespace proto::yama;
 
 template <typename Request, typename Response>
 Status
-execute_rpc(argparse::ArgumentParser& args, common::YamaMethod<Request, Response> method, const Request& request) {
+execute_rpc(argparse::ArgumentParser& args, pain::yama::Method<Request, Response> method, const Request& request) {
     brpc::Channel channel;
     constexpr int timeout_ms = 10000;
-    auto status = common::connect_yama(&channel, args.get<std::string>("--host"), timeout_ms);
+    auto status = pain::yama::connect(&channel, args.get<std::string>("--host"), timeout_ms);
     if (!status.ok()) {
         return status;
     }
     brpc::Controller controller;
     pain::inject_tracer(&controller);
     Response response;
-    status = common::call_yama(channel, controller, method, request, &response);
+    status = pain::yama::call_rpc(channel, controller, method, request, &response);
     if (status.ok()) {
         print(controller, &response);
     }

@@ -11,10 +11,13 @@
 static void nvmf_usage(void) {}
 
 static int nvmf_parse_arg(int ch, char* arg) {
+    (void)ch;
+    (void)arg;
     return 0;
 }
 
 static void nvmf_tgt_started(void* arg1) {
+    (void)arg1;
     if (getenv("MEMZONE_DUMP") != NULL) {
         spdk_memzone_dump(stdout);
         fflush(stdout);

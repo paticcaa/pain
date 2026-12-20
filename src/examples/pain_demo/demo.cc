@@ -3,6 +3,7 @@
 #include <pain/base/scope_exit.h>
 #include <pain/base/tracer.h>
 #include <pain/pain.h>
+#include <iostream>
 #include <memory>
 #include <spdlog/spdlog.h>
 
@@ -14,11 +15,14 @@ DEFINE_bool(pain_demo_create, true, "Create a stream and call Append, or open an
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
     spdlog::set_level(spdlog::level::debug);
+
+    //! [tracing]
     pain::init_tracer("pain_demo");
     SCOPE_EXIT {
         PLOG_WARN(("desc", "pain_demo exit"));
         pain::cleanup_tracer();
     };
+    //! [tracing]
 
     //! [open-stream]
     pain::FileSystem* fs = nullptr;

@@ -5,7 +5,7 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/env.sh" || exit 1
 
-SAD=${SCRIPT_DIR}/../bazel-bin/src/sad/sad
+SAD=${SAD:-$SCRIPT_DIR/../build/debug+asan/bin/sad}
 
 chunk_id=$($SAD oni create-chunk --host $PAIN_ONI_ADDRESS | jq .chunk_id | tr -d '"')
 echo "chunk id: $chunk_id"

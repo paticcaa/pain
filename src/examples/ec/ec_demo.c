@@ -56,7 +56,7 @@ static int gf_gen_decode_matrix_simple(u8 * encode_matrix,
 				       u8 * invert_matrix,
 				       u8 * temp_matrix,
 				       u8 * decode_index,
-				       u8 * frag_err_list, int nerrs, int k, int m);
+				       u8 * frag_err_list, int nerrs, int k);
 
 int main(int argc, char *argv[])
 {
@@ -187,7 +187,7 @@ int main(int argc, char *argv[])
 	// Find a decode matrix to regenerate all erasures from remaining frags
 	ret = gf_gen_decode_matrix_simple(encode_matrix, decode_matrix,
 					  invert_matrix, temp_matrix, decode_index,
-					  frag_err_list, nerrs, k, m);
+					  frag_err_list, nerrs, k);
 	if (ret != 0) {
 		printf("Fail on generate decode matrix\n");
 		return -1;
@@ -223,8 +223,7 @@ static int gf_gen_decode_matrix_simple(u8 * encode_matrix,
 				       u8 * decode_matrix,
 				       u8 * invert_matrix,
 				       u8 * temp_matrix,
-				       u8 * decode_index, u8 * frag_err_list, int nerrs, int k,
-				       int m)
+				       u8 * decode_index, u8 * frag_err_list, int nerrs, int k)
 {
 	int i, j, p, r;
 	int nsrcerrs = 0;

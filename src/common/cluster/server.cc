@@ -25,7 +25,6 @@ ServerRuntime::ServerRuntime(const std::string& name, const std::string& log_lev
         .level_log = spdlog::level::from_str(log_level),
     });
     static SpdlogSink s_sink;
-    logging::SetLogSink(&s_sink);
     init_tracer(name);
 }
 

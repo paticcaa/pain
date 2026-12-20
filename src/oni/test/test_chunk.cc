@@ -1,10 +1,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <pain/base/object_id.h>
 #include <algorithm>
 #include <future>
 #include <thread>
 #include <vector>
-#include "include/pain/base/object_id.h"
 #include "oni/chunk.h"
 #include "oni/mem_store.h"
 

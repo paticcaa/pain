@@ -4,11 +4,6 @@ build
 work
 output
 .gdb_history
-bazel-bin
-bazel-genfiles
-bazel-out
-bazel-pain
-bazel-testlogs
 *.lock
 !pctl/Cargo.lock
 /pctl/target/
@@ -16,3 +11,6 @@ __pycache__/
 test_rocksdb
 test_rocksdb_cpt
 *.log
+/CMakeUserPresets.json
+/compile_commands.json
+/vcpkg_installed/

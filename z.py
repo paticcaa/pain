@@ -1,13 +1,16 @@
-#!/bin/python3
-import argparse
-import subprocess
-import logging
-import os
-import json
+#!/usr/bin/env python3
+"""Build, test and install Pain from the repository root."""
 
-# 配置日志
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-logger = logging.getLogger("pain")
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 EXTRA_BUILDS = {"docs": ["mkdocs", "build", "--strict"]}
 EXTRA_TESTS = {
@@ -20,172 +23,248 @@ EXTRA_TESTS = {
     "test_pctl_monitoring": ["python3", "pctl/tests/monitoring.py"],
 }
 
+DEFAULT_PRESET = "debug+asan"
+INSTALL_PRESET = "relwithdbg"
+HARDWARE_EXAMPLES = ("dpdk_hello_world", "ec_demo", "spdk_nvme_hello_world", "nvmf_tgt")
+CPP_TARGETS = (
+    "pain-binary", "pain-sdk", "yama", "asura", "oni", "sad", "pain", "pain_demo",
+    "yama_core", "asura_core", "oni_core", "pain_yama_sdk", "pain_asura_sdk",
+    "pain_base", "pain_proto", "pain_server_proto", "pain_cluster", "pain_rsm", "pain_store",
+    *HARDWARE_EXAMPLES,
+)
+CPP_TESTS = ("test_pain_base", "test_pain_common", "test_yama", "test_asura", "test_oni")
+RUST_TARGETS = ("pctl", "rinne")
 
-def run_in_shell(cmd, stdout=None, stderr=None):
-    results = subprocess.run(cmd, shell=True, universal_newlines=True, check=True, stdout=stdout, stderr=stderr)
-    if results.returncode != 0:
-        raise Exception("Failed to run command: {}".format(cmd))
-    if results.stdout:
-        print(results.stdout)
-    if results.stderr:
-        print(results.stderr)
 
-def config_project(args):
-    print('Unimplemented')
-
-
-def get_modules():
-    modules = {
-        'pctl': '//pctl:pctl',
-        'rinne': '//pctl/web:rinne',
-        'test_pctl': '//pctl:test_pctl',
-        'asura': '//src/asura:asura',
-        'yama': '//src/yama:yama',
-        'oni': '//src/oni:oni',
-        'pain': '//src/pain:pain_core',
-        'pain_demo': '//src/examples/pain_demo:pain_demo',
-        'sad': '//src/sad:sad',
-        'test_pain_base': '//src/base:test_pain_base',
-        'test_pain_common': '//src/common:test_pain_common',
-        'test_yama': '//src/yama:test_yama',
-        'test_asura': '//src/asura:test_asura',
-        'test_oni': '//src/oni:test_oni',
-    }
-    return modules
-
-def get_targets(names, rust_default):
-    modules = get_modules()
-    if not names:
-        return ['//src/...', modules[rust_default]]
-    try:
-        return [modules[name] for name in names]
-    except KeyError as error:
-        raise SystemExit(f"Unknown target: {error.args[0]}") from None
+def run(*cmd, **kwargs):
+    print("> " + shlex.join(map(str, cmd)), flush=True)
+    subprocess.run(cmd, check=True, **kwargs)
 
 
 def show_targets(args):
-    modules = get_modules()
-    modules.update({name: " ".join(command) for name, command in EXTRA_BUILDS.items()})
-    modules.update({name: " ".join(command[1:]) for name, command in EXTRA_TESTS.items()})
+    modules = {name: f"cmake --build --preset {DEFAULT_PRESET} --target {name}" for name in CPP_TARGETS}
+    modules.update({name: f"ctest --preset {DEFAULT_PRESET} -R ^{name}$" for name in CPP_TESTS})
+    modules.update({name: f"cargo build --manifest-path pctl/Cargo.toml --locked -p {name}" for name in RUST_TARGETS})
+    modules["test_sdk"] = "Build and run the standalone vcpkg consumer in tests/sdk"
+    modules["test_pctl"] = "cargo test --manifest-path pctl/Cargo.toml --locked --workspace"
+    modules.update({name: shlex.join(command) for name, command in {**EXTRA_BUILDS, **EXTRA_TESTS}.items()})
     print(json.dumps(modules, indent=4))
 
 
-def run_bazel(args, action, *options):
-    cmd = ['bazel', action, f'--disk_cache={args.cache_dir}', *options]
-    print('> ' + ' '.join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
+def vcpkg_root():
+    if os.environ.get("VCPKG_ROOT"):
+        return Path(os.environ["VCPKG_ROOT"]).expanduser().resolve()
+
+    root = Path.home() / "vcpkg"
+    if not root.exists():
+        # A baseline can reference port trees from older commits.
+        with tempfile.TemporaryDirectory(prefix=".vcpkg-", dir=root.parent) as checkout:
+            run("git", "clone", "https://github.com/microsoft/vcpkg.git", checkout)
+            Path(checkout).rename(root)
+    return root
 
 
-def run_extra_targets(names, commands):
-    for target, command in commands.items():
-        if target in names:
-            subprocess.run(command, check=True)
-            names.remove(target)
-            if not names:
-                return True
-    return False
+def prepare_vcpkg(args):
+    if args.cache_dir:
+        cache = Path(args.cache_dir).resolve()
+        cache.mkdir(parents=True, exist_ok=True)
+        os.environ["VCPKG_DEFAULT_BINARY_CACHE"] = str(cache)
+    os.environ.setdefault("VCPKG_MAX_CONCURRENCY", str(min(os.cpu_count() or 1, 8)))
+    os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(min(os.cpu_count() or 1, 6)))
+
+    root = vcpkg_root()
+    if not (root / "scripts/buildsystems/vcpkg.cmake").is_file():
+        raise SystemExit(f"Invalid VCPKG_ROOT: {root} (see README.md)")
+    os.environ["VCPKG_ROOT"] = str(root)
+    if not (root / "vcpkg").is_file():
+        run(root / "bootstrap-vcpkg.sh", "-disableMetrics")
+    for tool in ("cmake", "ninja"):
+        if not shutil.which(tool):
+            binary = subprocess.check_output([root / "vcpkg", "fetch", tool, "--x-stderr-status"], text=True)
+            os.environ["PATH"] = str(Path(binary.strip()).parent) + os.pathsep + os.environ["PATH"]
+    return root
+
+
+def configure(args, *, hardware=False, clean=False, defines=()):
+    prepare_vcpkg(args)
+    options = []
+    if clean:
+        options.append("--fresh")
+    if hardware:
+        options.append("-DPAIN_BUILD_HARDWARE_EXAMPLES=ON")
+    run("cmake", "--preset", args.mode, *options, *defines)
+
+
+def config_project(args):
+    configure(args, hardware=args.hardware, clean=args.clean, defines=args.defines)
+
+
+def cmake_build(args, targets):
+    hardware = not targets or any(name in HARDWARE_EXAMPLES for name in targets)
+    configure(args, hardware=hardware)
+    options = ["--target", *targets] if targets else []
+    run("cmake", "--build", "--preset", args.mode, *options)
+
+
+def cargo(args, action, *options):
+    profile = ["--release"] if args.mode == INSTALL_PRESET else []
+    run("cargo", action, "--manifest-path", "pctl/Cargo.toml", "--locked", *profile, *options)
 
 
 def build_project(args):
-    if run_extra_targets(args.rest, EXTRA_BUILDS):
-        return
-    targets = get_targets(args.rest, "pctl")
-    run_bazel(args, 'build', '-s', '--verbose_failures', *targets)
-    if args.install:
-        print('Unimplemented')
+    targets = set(args.rest)
+    unknown = targets.difference(CPP_TARGETS, CPP_TESTS, RUST_TARGETS, EXTRA_BUILDS, {"test_pctl"})
+    if unknown:
+        raise SystemExit(f"Unknown build target: {sorted(unknown)[0]} (see ./z.py show)")
+
+    cpp = [name for name in (*CPP_TARGETS, *CPP_TESTS) if name in targets]
+    if cpp or not targets:
+        cmake_build(args, cpp)
+    packages = [name for name in RUST_TARGETS if name in targets]
+    if not targets:
+        cargo(args, "build", "--workspace")
+    elif packages:
+        cargo(args, "build", *[f"--package={name}" for name in packages])
+    if "test_pctl" in targets:
+        cargo(args, "test", "--workspace", "--no-run")
+    for name, command in EXTRA_BUILDS.items():
+        if name in targets:
+            run(*command)
+
+
+def stage_sdk_port():
+    # The port reads the local checkout. Include source changes in vcpkg's
+    # binary cache key until a released source archive replaces this overlay.
+    port = Path("ports/pain").resolve()
+    overlay = Path("build/ports/pain").resolve()
+    digest = hashlib.sha256()
+    for name in ("CMakeLists.txt", "LICENSE", "cmake", "include", "src", "protocols", "ports/pain"):
+        path = Path(name)
+        files = sorted(path.rglob("*")) if path.is_dir() else [path]
+        for file in files:
+            if file.is_file():
+                digest.update(str(file).encode())
+                digest.update(file.read_bytes())
+    overlay.mkdir(parents=True, exist_ok=True)
+    shutil.copy(port / "vcpkg.json", overlay)
+    (overlay / "portfile.cmake").write_text(f'# {digest.hexdigest()}\ninclude("{port}/portfile.cmake")\n')
+    return overlay.parent
+
+
+def test_sdk(args):
+    vcpkg = prepare_vcpkg(args)
+    overlay = stage_sdk_port()
+    triplet = os.getenv("VCPKG_DEFAULT_TRIPLET", "x64-linux-release")
+    host_triplet = os.getenv("VCPKG_DEFAULT_HOST_TRIPLET", triplet)
+    with tempfile.TemporaryDirectory(prefix="pain-sdk-") as directory:
+        root = Path(directory)
+        app = root / "tests/sdk"
+        build = root / "build"
+        shutil.copytree("tests/sdk", app)
+        shutil.copytree("src/examples/pain_demo", root / "src/examples/pain_demo")
+        shutil.copy("vcpkg-configuration.json", app)
+        manifest = json.loads((app / "vcpkg.json").read_text())
+        manifest["builtin-baseline"] = json.loads(Path("vcpkg.json").read_text())["builtin-baseline"]
+        (app / "vcpkg.json").write_text(json.dumps(manifest))
+
+        run(
+            "cmake", "-S", app, "-B", build, "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_TOOLCHAIN_FILE={vcpkg}/scripts/buildsystems/vcpkg.cmake",
+            f"-DVCPKG_OVERLAY_PORTS={overlay}",
+            f"-DVCPKG_TARGET_TRIPLET={triplet}",
+            f"-DVCPKG_HOST_TRIPLET={host_triplet}",
+        )
+        run("cmake", "--build", build)
+        run("ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error")
+
 
 def test_project(args):
-    if run_extra_targets(args.rest, EXTRA_TESTS):
-        return
-    targets = get_targets(args.rest, "test_pctl")
-    run_bazel(args, 'test', '-s', '--verbose_failures', '--test_output=errors',
-              '--cache_test_results=no', *targets)
+    targets = set(args.rest or (*CPP_TESTS, "test_pctl"))
+    unknown = targets.difference(CPP_TESTS, EXTRA_TESTS, {"test_pctl", "test_sdk"})
+    if unknown:
+        raise SystemExit(f"Unknown test target: {sorted(unknown)[0]} (see ./z.py show)")
 
-def clang_format(path):
-    run_in_shell(r"find {} -regex '.*\.\(cc\|h\|proto\)' | xargs -n1 -P $(nproc) clang-format -i --style=file --fallback-style=none".format(path))
+    cpp = [name for name in CPP_TESTS if name in targets]
+    if cpp:
+        cmake_build(args, cpp)
+        if args.mode == "cov":
+            run("lcov", "--zerocounters", "--directory", f"build/{args.mode}/src")
+        run("ctest", "--preset", args.mode, "--output-on-failure", "--no-tests=error",
+            "-R", "^(" + "|".join(cpp) + ")$")
+        if args.mode == "cov":
+            run("tools/coverage.sh", f"build/{args.mode}")
+    if "test_pctl" in targets:
+        cargo(args, "test", "--workspace")
+    if "test_sdk" in targets:
+        test_sdk(args)
+    demo = Path("build", args.mode, "bin/pain_demo").resolve()
+    for name, command in EXTRA_TESTS.items():
+        if name in targets:
+            run(*command, env=dict(os.environ, PAIN_DEMO=str(demo)))
 
-
-def lint(dir, include_files, exclude_files):
-        filename = os.path.basename(dir)
-        nproc = os.cpu_count()
-        logger.info(f"check {filename} with include_files: {include_files} and exclude_files: {exclude_files}")
-        # find src -type f \( -name "*.cc" -o -name "*.h" \) ! \( -name "demo.cc" -o -name "hello.cc" \)
-        include_files_str = ' -o '.join(['-name "{}"'.format(file) for file in include_files])
-        exclude_files_str = ' -o '.join(['-path "{}"'.format(file) for file in exclude_files])
-        find_cmd = r'find {} -type f \( {} \) ! \( {} \)'.format(dir, include_files_str, exclude_files_str)
-        cmd = '{} | xargs -n1 -P {} clang-tidy --use-color 2>/dev/null | tee clang-tidy-{}.log'.format(find_cmd, nproc, filename)
-        run_in_shell(cmd, None, None)
-        # grep -cP "readability|modernize" clang-tidy.log
-        error_lines = []
-        error_count = 0
-        check_items = ["readability", "modernize", "cppcoreguidelines"]
-        with open("clang-tidy-{}.log".format(filename), "r") as f:
-            for line in f:
-                for item in check_items:
-                    if item in line:
-                        error_count += 1
-                        error_lines.append(line.strip())
-                        break
-        return {"error_count": error_count, "error_lines": error_lines}
 
 def lint_project(args):
-    if args.rest == ["pctl"]:
-        subprocess.run(["cargo", "fmt", "--manifest-path", "pctl/Cargo.toml", "--all", "--check"], check=True)
-        subprocess.run(["cargo", "clippy", "--manifest-path", "pctl/Cargo.toml", "--workspace",
-                        "--locked", "--all-targets", "--", "-D", "warnings"], check=True)
+    if args.target == "pctl":
+        run("cargo", "fmt", "--manifest-path", "pctl/Cargo.toml", "--all", "--check")
+        run("cargo", "clippy", "--manifest-path", "pctl/Cargo.toml", "--workspace",
+            "--locked", "--all-targets", "--", "-D", "warnings")
         return
-    include_files = [
-        '*.cc',
-        '*.h',
-    ]
-    exclude_files = [
-        '*examples*',
-    ]
-    check_dirs = [
-        'src',
-        'include',
-    ]
-    errors = {}
-    for dir in check_dirs:
-        errors[dir] = lint(dir, include_files, exclude_files)
-    
-    error_count = 0
-    for filename, error_info in errors.items():
-        if error_info["error_count"] > 0:
-            error_count += error_info["error_count"]
-            logger.info(f"Found {error_info['error_count']} lint errors in {filename}")
-            for line in error_info["error_lines"]:
-                logger.info(line)
-        else:
-            logger.info(f"No lint error found in {filename}")
-    if error_count > 0:
-        raise Exception("\033[31mFound {} lint errors\033[0m".format(error_count))
-    else:
-        logger.info("\033[32mCheck lint error success\033[0m")
 
+    # TODO: Let CMake run clang-tidy via CXX_CLANG_TIDY on the selected targets.
+    cmake_build(args, ["pain_proto", "pain_server_proto"])
+    source = re.escape(str(Path.cwd()))
+    run(
+        "run-clang-tidy", "-p", f"build/{args.mode}", "-j", os.environ["CMAKE_BUILD_PARALLEL_LEVEL"],
+        "-header-filter", f"^{source}/(include|src)/",
+        "-warnings-as-errors", "readability-*,modernize-*,cppcoreguidelines-*",
+        f"^{source}/src/(?!examples/).*\\.cc$",
+    )
+
+
+def source_files(folders, extensions):
+    return sorted(file for folder in folders for file in Path(folder).rglob("*") if file.suffix in extensions)
 
 
 def format_project(args):
-    paths = [
-        'include',
-        'src',
-        'protocols',
-    ]
-    for path in paths:
-        clang_format(path)
+    files = source_files(("include", "src", "protocols", "tests/sdk"), {".cc", ".h", ".proto"})
+    subprocess.run(["clang-format", "-i", "--style=file", "--fallback-style=none", *files], check=True)
+
 
 def line_project(args):
-    run_in_shell('find include src -iname "*.h" -o -iname "*.cc" -o -iname "*.c" | xargs wc -l')
+    files = source_files(("include", "src"), {".h", ".cc", ".c"})
+    subprocess.run(["wc", "-l", *files], check=True)
+
 
 def install_project(args):
-    for component, target in (("core", "//:install"), ("pctl", "//pctl:install")):
-        if args.component in ("all", component):
-            run_bazel(args, "run", "-c", "opt", target)
+    # DESTDIR names the final staging root for both CMake and Cargo.
+    prefix = Path(os.environ.pop("DESTDIR", "") or "output").resolve()
+    if args.component in ("all", "core"):
+        cmake_build(args, ["pain-binary"])
+        run("cmake", "--install", f"build/{args.mode}", "--component", "pain-binary", "--prefix", prefix)
+    if args.component in ("all", "pctl"):
+        target = Path(os.getenv("CARGO_TARGET_DIR", "pctl/target"))
+        cargo(args, "build", "--package=pctl", "--target-dir", target)
+        bindir = prefix / "bin"
+        bindir.mkdir(parents=True, exist_ok=True)
+        # Replace a running manager without truncating its executable.
+        with tempfile.TemporaryDirectory(dir=bindir) as stage:
+            staged = Path(stage) / "pctl"
+            shutil.copy(target / "release/pctl", staged)
+            staged.replace(bindir / "pctl")
+
+
+def add_cache(parser):
+    parser.add_argument("--cache-dir", help="vcpkg binary cache directory")
+
+
+def add_mode(parser):
+    parser.add_argument("-m", "--mode", "--preset", default=DEFAULT_PRESET,
+                        choices=["debug", DEFAULT_PRESET, "cov", INSTALL_PRESET])
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Description of your program')
-    parser.add_argument('-g', '--global')
+    parser = argparse.ArgumentParser(description='Build, test and install Pain')
     subparsers = parser.add_subparsers(dest="subparser_name", required=True)
     format_parser = subparsers.add_parser('format', aliases=['f'])
     format_parser.set_defaults(func=format_project)
@@ -193,33 +272,42 @@ if __name__ == "__main__":
     config_parser = subparsers.add_parser('config')
     config_parser.set_defaults(func=config_project)
     config_parser.add_argument('-c', '--clean', action='store_true')
-    config_parser.add_argument('-m', '--mode', default='debug', choices=['debug', 'releasedbg'])
+    config_parser.add_argument('--hardware', action='store_true', help="include the hardware examples")
+    config_parser.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME=VALUE",
+                               type=lambda value: "-D" + value, help="set a CMake cache variable")
+    add_mode(config_parser)
+    add_cache(config_parser)
 
-    build_parser = subparsers.add_parser('build', aliases=['b'])
-    build_parser.set_defaults(func=build_project)
-    build_parser.add_argument('-i', '--install', action='store_true')
-    build_parser.add_argument('--cache-dir', default=os.getenv("PAIN_BAZEL_CACHE_DIR", '/mnt/bazel_cache'))
-    build_parser.add_argument('rest', nargs=argparse.REMAINDER)
+    for action, handler in (("build", build_project), ("test", test_project)):
+        action_parser = subparsers.add_parser(action, aliases=[action[0]])
+        action_parser.set_defaults(func=handler)
+        add_mode(action_parser)
+        add_cache(action_parser)
+        action_parser.add_argument("rest", metavar="target", nargs="*")
 
     line_parser = subparsers.add_parser('line')
     line_parser.set_defaults(func=line_project)
 
     install_parser = subparsers.add_parser('install', aliases=['i'])
-    install_parser.set_defaults(func=install_project)
-    install_parser.add_argument('--cache-dir', default=os.getenv("PAIN_BAZEL_CACHE_DIR", '/mnt/bazel_cache'))
+    install_parser.set_defaults(func=install_project, mode=INSTALL_PRESET)
+    add_cache(install_parser)
     install_parser.add_argument('component', nargs='?', choices=['core', 'pctl', 'all'], default='all')
 
     lint_parser = subparsers.add_parser('lint', aliases=['l'])
     lint_parser.set_defaults(func=lint_project)
-    lint_parser.add_argument('rest', nargs=argparse.REMAINDER)
-
-    test_parser = subparsers.add_parser('test', aliases = ['t'])
-    test_parser.add_argument('--cache-dir', default=os.getenv("PAIN_BAZEL_CACHE_DIR", '/mnt/bazel_cache'))
-    test_parser.set_defaults(func=test_project)
-    test_parser.add_argument('rest', nargs=argparse.REMAINDER)
+    add_mode(lint_parser)
+    add_cache(lint_parser)
+    lint_parser.add_argument("target", nargs="?", choices=["pctl"])
 
     show_parser = subparsers.add_parser('show', aliases=['s'])
     show_parser.set_defaults(func=show_targets)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except subprocess.CalledProcessError as error:
+        if error.stdout:
+            print(error.stdout)
+        raise SystemExit(error.returncode) from None
+    except FileNotFoundError as error:
+        raise SystemExit(f"Not found: {error.filename} (see README.md)") from None

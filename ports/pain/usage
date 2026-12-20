@@ -1,0 +1,8 @@
+Link the Pain C++ SDK with CMake.
+
+    find_package(pain CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE pain::pain)
+
+Include <pain/pain.h> for the SDK and <pain/base/tracer.h> for optional
+tracing. The pain::pain target also provides pain::base and C++23.
+Applications using only the base utilities can link pain::base directly.
