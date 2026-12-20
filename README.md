@@ -5,6 +5,8 @@
 
 A high-performance distributed storage system designed for scalability and reliability.
 
+[Official documentation](https://paticcaa.github.io/pain/en/) · [简体中文](https://paticcaa.github.io/pain/) · [C++ API reference](https://paticcaa.github.io/pain/en/sdk/cpp/api/)
+
 ## System Requirements
 
 ### Prerequisites
@@ -291,88 +293,19 @@ Run `docker compose -f deploy/monitoring/compose.yml down` to stop them.
 
 ## Software Development Kit (SDK)
 
-### Pool setup and SDK demo
-
-The demo uses the `streams` pool created in the [CLI walkthrough](#cli-and-automation).
-The first command after the build creates a stream and calls `Append`. The
-second opens the same path read-only. Parent paths need no separate creation.
-The SDK accepts a Yama endpoint or a discovery URI
-such as `file:///path/to/yama.servers` or `consul://pain-dev-yama`.
+The native C++ SDK builds from source. The Linux core deployment archive
+contains the cluster services and sad. For C++ development, build the SDK
+and [example program](src/examples/pain_demo/demo.cc) in this checkout.
 
 ```bash
-./z.py build pain_demo
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
+./z.py build pain pain_demo
 ```
 
-One `FileSystem` connects to one cluster. Use `fs->create_pool("streams", &pool)`
-to create a pool and wait for its partitions to become ready. The example
-below uses `fs->open_pool("streams", &pool)` to open the existing pool. Each
-pool has its own paths. Chunk writes are still under
-development, so a successful call does not yet indicate durable storage.
-
-### C++ Integration Example
-
-Use the Yama address shown as **Endpoint** in the console or as `data.endpoint`
-in `pctl --json cluster show dev`. Replace the example address below with it.
-
-```c++
-#include <gflags/gflags.h>
-#include <pain/base/plog.h>
-#include <pain/base/scope_exit.h>
-#include <pain/base/tracer.h>
-#include <pain/pain.h>
-#include <memory>
-#include <spdlog/spdlog.h>
-
-DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "Yama address");
-
-int main(int argc, char* argv[]) {
-    gflags::ParseCommandLineFlags(&argc, &argv, true);
-    spdlog::set_level(spdlog::level::debug);
-    pain::init_tracer("pain_demo");
-    SCOPE_EXIT {
-        PLOG_WARN(("desc", "pain_demo exit"));
-        pain::cleanup_tracer();
-    };
-
-    pain::FileSystem* fs = nullptr;
-    auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), &fs);
-    if (!status.ok()) {
-        std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
-        return 1;
-    }
-    std::unique_ptr<pain::FileSystem> fs_guard(fs);
-    pain::Pool* pool = nullptr;
-    status = fs->open_pool("streams", &pool);
-    if (!status.ok()) {
-        std::cerr << "open pool failed: " << status.error_str() << std::endl;
-        return 1;
-    }
-    std::unique_ptr<pain::Pool> pool_guard(pool);
-    pain::FileStream* file = nullptr;
-    status = pool->open("/hello.txt", O_CREAT | O_WRONLY, &file);
-    if (!status.ok()) {
-        std::cerr << "open file failed: " << status.error_str() << std::endl;
-        return 1;
-    }
-    std::unique_ptr<pain::FileStream> file_guard(file);
-    pain::proto::FileService::Stub stub(file);
-    pain::Controller cntl;
-    pain::proto::AppendRequest request;
-    pain::proto::AppendResponse response;
-    cntl.request_attachment().append("hello world");
-    stub.Append(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        file->close();
-        std::cerr << "append failed: " << cntl.ErrorText() << std::endl;
-        return 1;
-    }
-    std::cout << "append success, offset: " << response.offset() << std::endl;
-    file->close();
-    return 0;
-}
-```
+The [quickstart](https://paticcaa.github.io/pain/en/quickstart/) walks through creating a local cluster,
+creating a pool and opening a stream. For an existing cluster, start with the
+[C++ example](https://paticcaa.github.io/pain/en/sdk/cpp/). The
+[API reference](https://paticcaa.github.io/pain/en/sdk/cpp/api/) is generated
+from the [public headers](include/pain).
 
 ## Contributing
 

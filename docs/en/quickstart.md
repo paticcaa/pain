@@ -1,0 +1,61 @@
+---
+icon: play
+description: Start a local cluster and create your first stream.
+---
+
+# Quickstart
+
+Deploy a local cluster named `dev`, create a pool called `streams` and use the C++ SDK to create and reopen a stream.
+
+## Prepare the host
+
+Use an x86-64 Linux host with AVX2 and the [build dependencies](../../README.md#system-requirements). Run these commands from the repository root in the same shell. The first build needs network access to fetch dependencies and toolchains.
+
+```bash
+./z.py install
+./z.py build pain_demo
+export PATH="$PWD/output/bin:$PATH"
+pctl version
+```
+
+The install step builds optimized management and core binaries. The demo builds separately against the SDK in your checkout. If you already have a cluster, go to the [C++ example](sdk/cpp/index.md).
+
+## Deploy a cluster
+
+Use an unused cluster name. If `dev` already exists, choose another name and replace `dev` in every command. Binding to loopback keeps the services on this machine.
+
+```bash
+pctl cluster create dev --machine 127.0.0.1
+pctl cluster deploy dev
+pctl --json cluster show dev
+```
+
+The first command saves the configuration. Deployment starts one Yama, three Asura instances and one Oni. Check that `data.state` is `running` and `data.initialized` is `true`. Note the Yama address in `data.endpoint`. The cluster starts with no pools.
+
+## Create a pool
+
+```bash
+pctl pool create streams --cluster dev
+pctl --json pool show streams --cluster dev
+```
+
+Wait for `data.ready` to become `true`. If the pool stays pending, follow the steps in [Manage pools](pools.md).
+
+## Create and reopen a stream
+
+```bash
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
+PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
+```
+
+Look for `opened streams /db/t042/wal` both times. The first command requires a new path. The second opens that path read-only.
+
+## Stop the test cluster
+
+Yama loses pool routes on restart and Oni loses its in-memory data on shutdown. Only stop this test cluster when you are done with its data.
+
+```bash
+pctl cluster stop dev --confirm dev
+```
+
+See [deployment](deployment.md) to inspect logs, add machines or manage a cluster from Rinne.

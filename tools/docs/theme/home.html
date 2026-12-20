@@ -1,0 +1,22 @@
+<div class="hero">
+  <div class="wrap intro">
+    {{ page.content }}
+    <div class="actions">
+      <a href="{{ (prefix ~ 'quickstart/') | url }}">{{ tr('快速开始','Quickstart') }}</a>
+      <a href="{{ (prefix ~ 'sdk/cpp/api/') | url }}">{{ tr('C++ API 参考','C++ API reference') }}</a>
+    </div>
+  </div>
+</div>
+<div class="wrap library">
+  {% for section in sections %}
+  <section class="guides">
+    <h2>{{ tr('应用接入','Application development') if section.title == 'SDK' else section.title }}</h2>
+    {% for entry in section.children %}
+    <a href="{{ entry.url | url }}">
+      <span class="glyph">{{ icon(entry.meta.icon) }}</span>
+      <span><strong>{{ entry.title }}</strong>{{ entry.meta.description }}</span>{{ icon('right') }}
+    </a>
+    {% endfor %}
+  </section>
+  {% endfor %}
+</div>

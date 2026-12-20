@@ -1,3 +1,8 @@
+---
+icon: server
+description: 用 Rinne 控制台或 pctl 管理集群。
+---
+
 # 使用 pctl 部署和管理 Pain
 
 支持 Linux 单机和多机部署。只需在管理机上启动 Rinne 控制台。部署或扩容时，管理机会自动准备各目标机的 pctl，再通过 pctl 接口分发程序、管理进程和读取日志。一个管理目录可以保存多个集群。Jaeger 和 Prometheus 可单独安装。
@@ -205,7 +210,7 @@ pctl pool create tables --cluster dev --split-key /db/t100/ --split-key /db/t200
 pctl pool create scratch --cluster dev --replicas 1
 ```
 
-`--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。详见[集群与 Pool 设计](cluster-and-pools.md)。
+`--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。就绪检查和客户端配置见[管理 Pool](pools.md)。
 
 Yama 在内存中保存放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
 
@@ -225,20 +230,9 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-内网客户端需要能够到达 Yama 的接入地址及其返回的各个 Asura 地址。用 `pain::FileSystem::create(uri, &fs)` 连接集群。每个集群只需一个 `FileSystem`，可以同时使用多个 Pool。
+按 [C++ 接入示例](sdk/cpp/index.md)编译运行客户端。接口、参数和句柄管理见 [C++ API 参考](sdk/cpp/api.md)。
 
-- 如果还没建池，调用 `fs->create_pool("streams", &pool)`，等待分片就绪后即可使用返回的 Pool。需要指定副本数或分界键时，调用 `fs->create_pool("streams", options, &pool)`，设置 `pain::PoolOptions` 的 `replica_count` 和 `split_keys`。未指定时由 RS 使用默认值。
-- 如果已通过 pctl 建池，调用 `fs->open_pool("streams", &pool)` 查询已有 Pool。随后用 `pool->open(path, flags, &file)` 按路径访问 Stream。
-
-下面的示例打开已有的 `streams`，先创建 Stream 并调用 `stub.Append` 追加 `hello world`，再以只读方式打开同一路径。父路径无需单独创建。
-
-```bash
-./z.py build pain_demo
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
-```
-
-在其他主机运行 `pain_demo` 时，用 `--pain_demo_filesystem` 指定接入地址，用 `--pain_demo_pool` 指定已有 Pool。`--pain_demo_create` 只控制 Stream 的创建和追加。当前 `Append` 只演示接口调用，输出 `append success` 时数据尚未写入 Chunk。
+客户端需要能够访问 Yama 接入地址及其返回的 Asura 地址。一个 `FileSystem` 可以同时打开多个 Pool。使用 [FileSystem::open_pool](sdk/cpp/api.md#filesystemopen_pool) 访问已有 Pool，需要建池时使用 [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool)。
 
 ### 服务发现和成员注册
 
@@ -366,6 +360,8 @@ pctl cluster deploy traced
 部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 pctl 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 MS、CS。缩容或移动已有实例需要另建集群。
 
 远程状态为 `unknown` 时先检查该机 pctl 是否运行、接口是否可达。再检查 `pid.json`、工作目录和进程身份。`pctl` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
+
+<!-- repository-only -->
 
 在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用独立 Docker 网桥和三个 Ubuntu 24.04 容器，先在两台上部署，再向第三台扩容，最后从宿主机用 SDK 验证，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
 

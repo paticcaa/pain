@@ -75,6 +75,36 @@
 - **Vim/Neovim** + clangd 插件
 - **Emacs** + clangd 插件
 
+## 维护官方文档
+
+[官方文档](https://paticcaa.github.io/pain/)面向用户，介绍产品、部署、操作和 SDK 接入。架构设计和贡献流程保留在仓库中。修改首页或阅读页时，先更新 [Figma 文档设计](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57)，再同步桌面与手机布局。网站复用 Rinne 的标志和图标。
+
+- 在 `docs/cn/` 和 `docs/en/` 同步维护指南。中文首页在 `docs/index.md`。在 `mkdocs.yml` 登记相同的页面路径，首页使用导航标题和各页的 `description`、`icon`。
+- SDK 按语言组织。原生 C++ 对应 `sdk/cpp/`。C、Python 和 Rust 在有可用接口和示例后再加入官网。
+- 直接在 `include/pain/*.h` 的公开声明上方写英文 `///` 注释。每个重载都要用 `@param` 描述具名参数，非空返回值用 `@return`。注明句柄归属和调用条件。内部入口用独立的 `/// @internal` 标记，私有和已删除的方法自动排除。
+- 更新注释后，在下方的 Python 环境运行 `python3 tools/docs/sdk.py`，补齐 [中文译文](../../tools/docs/sdk.zh_CN.po) 中的 `msgstr`。原文、参数或代码标识不匹配会导致构建失败。行为改动需要同步更新注释和测试，并通过评审确认语义。
+- 接入示例直接取自 [pain_demo](../../src/examples/pain_demo/demo.cc) 中两处 `//! [open-stream]` 之间的代码。改动示例后，用 `./z.py install`、`./z.py build pain_demo`、`./z.py test test_pctl_integration` 依次验证。
+
+在仓库根目录使用 Python 3.12 构建。仅构建网站时无需编译集群。`test_docs` 会重新构建并检查 API、翻译、链接和搜索结果。
+
+```bash
+python3 -m venv output/docs-env
+source output/docs-env/bin/activate
+python3 -m pip install -r tools/docs/requirements.txt
+./z.py build docs
+./z.py test test_docs
+python3 -m http.server 8000 --bind 127.0.0.1 --directory output/docs
+```
+
+在另一个终端使用 Node.js 20 及以上版本和 Chrome 验证中英文交互。也可将 `DOCS_BROWSER_EXECUTABLE` 指向 Chromium。
+
+```bash
+npm install --prefix output/browser --no-audit --no-fund --ignore-scripts playwright@1.66.1
+NODE_PATH="$PWD/output/browser/node_modules" DOCS_BROWSER_EXECUTABLE="$(command -v google-chrome)" ./z.py test test_docs_browser
+```
+
+[文档工作流](../../.github/workflows/docs.yml) 在 PR 中生成包含网站和截图的 `docs-preview`。合并到上游 `main` 后，文档检查通过才发布。仓库管理员需将 [Pages 发布源](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)设为 **GitHub Actions**。
+
 ## 提交规范
 
 ### 提交信息格式

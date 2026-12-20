@@ -1,0 +1,177 @@
+#
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#. FileSystem
+msgid "A connection to one cluster. Use the same handle for multiple pools. Keep the returned handle in a `std::unique_ptr<pain::FileSystem>` to release it on every exit path."
+msgstr "一个 FileSystem 连接一个集群，可以同时打开多个 Pool。用 `std::unique_ptr<pain::FileSystem>` 接管返回的句柄，退出作用域时会自动释放。"
+
+#. FileSystem::create
+msgid "Configure the connection to Yama. A cluster can have no pools when the connection is created."
+msgstr "配置到 Yama 的连接。建立连接时集群可以没有 Pool。"
+
+#. FileSystem::create
+msgid "A Yama address such as `127.0.0.1:8201`, `file:///absolute/path/yama.servers` or `consul://pain-dev-yama`."
+msgstr "Yama 接入地址，例如 `127.0.0.1:8201`、`file:///absolute/path/yama.servers` 或 `consul://pain-dev-yama`。"
+
+#. FileSystem::create
+msgid "Output pointer that receives a caller-owned handle on success."
+msgstr "输出参数。成功时接收由调用方管理的句柄。"
+
+#. FileSystem::create
+msgid "The channel configuration status. Pool lookup occurs when opening or creating a pool."
+msgstr "通道配置结果。SDK 在打开或创建 Pool 时才查询 Pool 信息。"
+
+#. FileSystem::create_pool
+msgid "Create a pool with the default settings and wait for it to become ready."
+msgstr "使用默认配置创建 Pool，等待它就绪。"
+
+#. FileSystem::create_pool, FileSystem::open_pool
+msgid "Pool name within this cluster."
+msgstr "当前集群内的 Pool 名称。"
+
+#. FileSystem::create_pool, FileSystem::open_pool
+msgid "Output pointer that receives a caller-owned pool handle on success."
+msgstr "输出参数。成功时接收由调用方管理的 Pool 句柄。"
+
+#. FileSystem::create_pool
+msgid "The creation status. After a timeout, check the pool with `open_pool`."
+msgstr "建池结果。超时后可以用 `open_pool` 查询。"
+
+#. FileSystem::create_pool
+msgid "Create a pool with custom settings. Retrying with the same name and settings reuses the existing pool."
+msgstr "使用自定义配置创建 Pool。同名同配置的请求会复用已有 Pool。"
+
+#. FileSystem::create_pool
+msgid "Replica count and split keys. A different configuration for an existing name causes a conflict."
+msgstr "副本数和分界键。已有同名 Pool 但配置不同时会产生冲突。"
+
+#. FileSystem::create_pool
+msgid "The creation status. The SDK waits up to 60 seconds after placement. A timeout preserves the placement."
+msgstr "建池结果。完成放置后，SDK 最多等待 60 秒。超时后仍保留放置方案。"
+
+#. FileSystem::open_pool
+msgid "Open an existing pool without creating it."
+msgstr "打开已有的 Pool。找不到时不会自动建池。"
+
+#. FileSystem::open_pool
+msgid "A failure status if the pool does not exist or is not ready."
+msgstr "Pool 不存在或尚未就绪时返回失败状态。"
+
+#. FileSystem::~FileSystem
+msgid "Release the connection to Yama."
+msgstr "释放到 Yama 的连接。"
+
+#. PoolOptions
+msgid "Options for creating a pool. Yama supplies defaults for omitted settings."
+msgstr "建池选项。未指定的字段使用 Yama 默认值。"
+
+#. PoolOptions::replica_count
+msgid "Replicas per partition. The default is three. Choose a positive count up to the number of online Asura instances."
+msgstr "每个分片的副本数，默认为 3。取值必须大于 0，且不能超过在线 Asura 实例数。"
+
+#. PoolOptions::split_keys
+msgid "Absolute path prefixes in strictly increasing byte order. An empty list uses the default 12 partitions."
+msgstr "按字节序严格递增的绝对路径前缀。空列表使用默认的 12 个分片。"
+
+#. Pool
+msgid "A separate namespace for stream paths. Manage the handle with `std::unique_ptr<pain::Pool>`. Paths must start with `/`. Repeated slashes collapse, trailing slashes are removed and `.` and `..` are rejected."
+msgstr "每个 Pool 都有独立的路径空间。用 `std::unique_ptr<pain::Pool>` 管理句柄。路径必须以 `/` 开头。SDK 合并连续斜杠并去掉尾部斜杠，拒绝 `.` 和 `..` 路径分量。"
+
+#. Pool::open
+msgid "Create or open a stream. Parent directories need no separate creation."
+msgstr "创建或打开 Stream。父目录无需提前创建。"
+
+#. Pool::open
+msgid "Absolute stream path in this pool."
+msgstr "当前 Pool 内的 Stream 绝对路径。"
+
+#. Pool::open
+msgid "Use `O_CREAT | O_WRONLY` for a new path, or `O_RDONLY` or `O_WRONLY` for an existing path."
+msgstr "创建新路径时使用 `O_CREAT | O_WRONLY`，打开已有路径时使用 `O_RDONLY` 或 `O_WRONLY`。"
+
+#. Pool::open
+msgid "Output pointer that receives a caller-owned stream handle on success."
+msgstr "输出参数。成功时接收由调用方管理的 Stream 句柄。"
+
+#. Pool::open
+msgid "The open status. Creation fails if the path already exists."
+msgstr "打开结果。创建时如果路径已存在，调用会失败。"
+
+#. Pool::mkdir
+msgid "Create a directory entry in the pool."
+msgstr "在当前 Pool 中创建一条目录记录。"
+
+#. Pool::mkdir
+msgid "Absolute directory path."
+msgstr "目录的绝对路径。"
+
+#. Pool::mkdir
+msgid "The directory creation status."
+msgstr "目录创建结果。"
+
+#. Pool::~Pool
+msgid "Release the local handle. The pool remains available to other clients."
+msgstr "释放本地句柄。其他客户端仍可使用这个 Pool。"
+
+#. FileStream
+msgid "A stream opened by `Pool::open`. Manage the handle with `std::unique_ptr<pain::FileStream>`."
+msgstr "通过 `Pool::open` 打开的 Stream。用 `std::unique_ptr<pain::FileStream>` 管理句柄。"
+
+#. FileStream::close
+msgid "Release the stream state and preserve the path. After closing, the caller still owns the handle and must destroy it."
+msgstr "释放 Stream 内部状态并保留路径。显式关闭后，调用方仍需销毁句柄对象。"
+
+#. FileStream::~FileStream
+msgid "Close the stream and destroy its handle."
+msgstr "关闭 Stream 并销毁句柄。"
+
+#. Controller
+msgid "Per-call settings and attachment buffers. Use a fresh controller for each call and do not copy it."
+msgstr "保存单次调用的选项和附件缓冲区。每次调用使用新的控制器。请勿复制控制器。"
+
+#. Controller::Controller
+msgid "Create a controller with empty request and response buffers."
+msgstr "创建控制器。请求和响应缓冲区初始为空。"
+
+#. Controller::set_timeout_us
+msgid "Store the requested timeout."
+msgstr "保存请求的超时设置。"
+
+#. Controller::set_timeout_us
+msgid "Timeout in microseconds."
+msgstr "超时时间，单位为微秒。"
+
+#. Controller::timeout_us
+msgid "The configured timeout in microseconds, initially zero."
+msgstr "配置的超时时间，单位为微秒，初始值为 0。"
+
+#. Controller::set_direct_io
+msgid "Store the direct I/O preference."
+msgstr "保存直接 I/O 选项。"
+
+#. Controller::set_direct_io
+msgid "Whether to request direct I/O."
+msgstr "是否请求直接 I/O。"
+
+#. Controller::direct_io
+msgid "The configured direct I/O preference, initially `true`."
+msgstr "当前的直接 I/O 选项，初始值为 `true`。"
+
+#. Controller::request_attachment
+msgid "A writable reference to the request buffer owned by this controller."
+msgstr "控制器持有的请求缓冲区的可写引用。"
+
+#. Controller::response_attachment
+msgid "A reference to the response buffer owned by this controller."
+msgstr "控制器持有的响应缓冲区的引用。"
+
+#. Controller::~Controller
+msgid "Release the buffers. References to them expire with the controller."
+msgstr "释放缓冲区。控制器销毁后，指向这些缓冲区的引用失效。"
+
+#. Status
+msgid "The result of a filesystem or pool operation. Check `status.ok()` before using output pointers. On failure, use `status.error_str()` to read the diagnostic message."
+msgstr "文件系统或 Pool 的操作结果。使用输出指针前先检查 `status.ok()`。失败时用 `status.error_str()` 获取诊断信息。"
