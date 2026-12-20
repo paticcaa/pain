@@ -2,14 +2,16 @@ import { impactMessage, setLocale, t } from './i18n.js';
 import { $, copyText, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
-import { confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
-import { closeLogs, showLogs, updateLogInfo } from './logs.js';
+import { approveUpgrade, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
+import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
+import { closeSelect, setValue } from './select.js';
 
 const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
 let info, current, list, revision = 0, timer, previous;
-let filters = {query:'', role:'', health:''};
+const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',object:''}});
+let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
 
 function selected() {
   const name = location.hash.slice(2);
@@ -24,37 +26,53 @@ function drawHeader() {
 
 function applyFilters() {
   if (!$('#query')) return;
+  const selected = filters[tab];
+  const query = selected.query.trim().toLowerCase();
+  const events = tab === 'events';
+  const rows = main.querySelectorAll('tr[data-key]');
   let matches = 0;
-  for (const row of main.querySelectorAll('tbody tr')) {
-    const {role, state, key} = row.dataset;
+  for (const row of rows) {
+    const {role,state,key,level,object} = row.dataset;
     const status = ['stopped','running'].includes(state) ? state : 'error';
-    row.hidden = Boolean((filters.role && filters.role !== role) ||
-      (filters.health && filters.health !== status) || !key.includes(filters.query.trim().toLowerCase()));
+    const mismatch = events
+      ? (selected.level && selected.level !== level) || (selected.object && selected.object !== object)
+      : (selected.role && selected.role !== role) || (selected.health && selected.health !== status);
+    row.hidden = Boolean(mismatch || !key.includes(query));
     if (!row.hidden) matches++;
   }
+  const count = (events ? t.eventCount : t.processCount)(rows.length);
+  $('#matches').textContent = matches === rows.length ? count : `${matches} / ${count}`;
+  $('.toolbar [data-action=clear]').hidden = !Object.values(selected).some(Boolean);
   $('#no-match').hidden = matches > 0;
 }
 
 function draw() {
   if (current?.state === 'scaling' && $('#modal[open] .scale-plan')) $('#modal').close();
-  const content = current ? detail(current) : overview(list);
-  if (current) updateLogInfo(current);
-  if (main.querySelector('.menu[open]')) return;
-  const active = document.activeElement;
-  const focusId = main.contains(active) ? active.id : '';
-  const range = focusId === 'query' ? [active.selectionStart, active.selectionEnd] : null;
-  const tableScroll = $('.table-wrap')?.scrollLeft || 0;
+  if (current) updateDrawer(current);
+  if (main.inert || main.querySelector('.menu[open], .select[aria-expanded=true]')) return;
+  const content = current ? detail(current,tab === 'events',timeline) : overview(list);
   if (previous !== content) {
+    const active = document.activeElement;
+    const focus = main.contains(active) ? active : null;
+    const range = focus?.id === 'query' ? [focus.selectionStart,focus.selectionEnd] : null;
+    const tableScroll = $('.table-wrap')?.scrollLeft || 0;
     main.innerHTML = content;
     previous = content;
+    displayedEvents = timeline.events || [];
     if ($('.table-wrap')) $('.table-wrap').scrollLeft = tableScroll;
     if ($('#query')) {
-      for (const [key,value] of Object.entries(filters)) $('#' + key).value = value;
-      applyFilters();
-      if (focusId && $('#' + focusId)) {
-        $('#' + focusId).focus({preventScroll:true});
-        if (range) $('#query').setSelectionRange(...range);
+      for (const [key,value] of Object.entries(filters[tab])) {
+        if (key === 'query') $('#query').value = value;
+        else setValue($('#' + key),value);
       }
+      applyFilters();
+    }
+    if (focus) {
+      const {action,name,id} = focus.dataset;
+      const next = focus.id ? $('#' + focus.id) : action && main.querySelector(
+        `button[data-action="${action}"]${name ? `[data-name="${name}"]` : ''}${id ? `[data-id="${id}"]` : ''}`);
+      next?.focus({preventScroll:true});
+      if (range) next?.setSelectionRange(...range);
     }
   }
   main.setAttribute('aria-busy','false');
@@ -78,10 +96,16 @@ async function refresh(manual = false) {
     }
     const data = await request(name ? base + '/' + name : base);
     if (token !== revision) return;
+    if (name && tab === 'events') {
+      // A timeline error must not disable cluster management or the process tab.
+      const history = await request(base + '/' + name + '/events').catch(e => ({error:e.message}));
+      if (token !== revision) return;
+      timeline = history;
+    }
     current = name ? data : null;
     if (!name) list = data;
     draw();
-    if (manual) toast(t.refreshed);
+    if (manual && (tab !== 'events' || !timeline.error)) toast(t.refreshed);
   } catch (error) {
     if (token !== revision) return;
     if (error.code === 'not_found' && name) {
@@ -105,6 +129,19 @@ async function save(path, data) {
   await refresh();
 }
 
+async function requestOperation(path, body, name, action) {
+  for (;;) {
+    try {
+      return await request(path,body);
+    } catch (error) {
+      if (error.code !== 'confirmation_required' || error.impact?.kind !== 'upgrade_agents') throw error;
+      if (!await approveUpgrade(name,action,error.impact)) return false;
+      // Keep all placements and ports when resubmitting an expansion.
+      body = {...body,confirm:error.confirm};
+    }
+  }
+}
+
 async function operate(path, body, name, action, id) {
   if (pending.has(name)) throw new Error(t.busy);
   pending.add(name);
@@ -114,7 +151,8 @@ async function operate(path, body, name, action, id) {
   if (dialog.open && !scaleForm) dialog.close();
   try {
     schedule();
-    const data = await request(path,body);
+    const data = await requestOperation(path,body,name,action);
+    if (data === false) return false;
     if (action === 'delete' && selected() === name) location.hash = '#/';
     toast(`${name}${id ? ' / ' + id : ''} · ${t.completed[action]}`);
     return data;
@@ -123,6 +161,8 @@ async function operate(path, body, name, action, id) {
     if (error.code === 'confirmation_required') {
       confirmAction(actionTitle(action,name,id), impactMessage(error.impact,error.reason), error.confirm,
         form => operate(path,form,name,action,id));
+    } else if (error.code === 'operation_failed' && t.failed[action]) {
+      toast(name + ' · ' + t.failed[action],true);
     } else toast(error.message,true);
   } finally {
     pending.delete(name);
@@ -151,11 +191,32 @@ async function handleClick(event) {
   const {action, name, id} = el.dataset;
   el.closest('.menu')?.removeAttribute('open');
   if (action === 'refresh') return refresh(true);
+  if (action === 'events' || action === 'processes') {
+    if (action === tab) return;
+    tab = action;
+    draw();
+    $('#' + tab + '-tab').focus({preventScroll:true});
+    return refresh();
+  }
+  if (action === 'clear') {
+    filters[tab] = emptyFilters()[tab];
+    previous = null;
+    draw();
+    $('#query').focus({preventScroll:true});
+    return;
+  }
+  if (action === 'operation') return showDetails(el,current);
+  if (action === 'event') {
+    const event = displayedEvents.find(item => item.id === Number(id));
+    const trigger = el.matches('button') ? el : $('button',el);
+    if (event) showDetails(trigger,current,event);
+    return;
+  }
   if (action === 'info') return systemInfo(await request('/version'));
   if (action === 'new') return configure(null,info,data => save(base,data));
   if (action === 'endpoint') return copyText(current.endpoint);
   if (action === 'args') return instanceInfo(current.instances.find(row => row.id === id));
-  if (action === 'logs') return showLogs(name,current.instances.find(row => row.id === id));
+  if (action === 'logs') return showLogs(el,name,current.instances.find(row => row.id === id));
   const path = base + '/' + name;
   if (action === 'new-pool') return createPool(current, async data => {
     const result = await request(path + '/pools', data);
@@ -194,9 +255,25 @@ $('#header').addEventListener('change', event => {
   }
 });
 main.addEventListener('input', event => {
-  if (Object.hasOwn(filters,event.target.id)) {
-    filters[event.target.id] = event.target.value;
+  if (Object.hasOwn(filters[tab],event.target.id)) {
+    filters[tab][event.target.id] = event.target.value;
     applyFilters();
+  }
+});
+document.addEventListener('keydown',event => {
+  const menu = main.querySelector('.menu[open]');
+  if (menu && event.key === 'Escape') {
+    menu.open = false;
+    $('summary',menu).focus();
+  }
+  if (!event.target.matches('[role=tab]')) return;
+  const tabs = [...event.target.closest('[role=tablist]').querySelectorAll('[role=tab]')];
+  const i = tabs.indexOf(event.target), n = tabs.length;
+  const next = {ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
+  if (next != null) {
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
   }
 });
 document.addEventListener('click',event => {
@@ -205,9 +282,12 @@ document.addEventListener('click',event => {
   }
 });
 window.addEventListener('hashchange', () => {
-  closeLogs();
-  if ($('#modal').open) $('#modal').close();
-  filters = {query:'', role:'', health:''};
+  closeDrawer();
+  closeSelect();
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  tab = 'processes';
+  timeline = {};
+  filters = emptyFilters();
   main.querySelectorAll('.menu').forEach(menu => { menu.open = false; });
   window.scrollTo(0,0);
   drawHeader();

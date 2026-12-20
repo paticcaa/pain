@@ -14,22 +14,13 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True, timeout=120).strip()
 
 
-def readonly_files(manager_only=False):
-    # Run the installed distribution on the CI distro. Mount only the six
-    # release files and compiler runtime libraries needed by the debug build.
-    files = {f"/opt/pain/{name}": Path("output/bin", name).resolve(strict=True)
-             for name in ("yama", "asura", "oni", "sad", "pain-core.json", "pctl")}
-    for name in ("yama", "asura", "oni", "sad", "pctl"):
-        libs = subprocess.check_output(["ldd", files[f"/opt/pain/{name}"]], text=True)
-        for line in libs.splitlines():
-            parts = line.split()
-            if len(parts) >= 3 and parts[0].startswith(("libasan.", "libgcc_s.", "libstdc++.")):
-                files["/opt/runtime/" + parts[0]] = Path(parts[2]).resolve(strict=True)
+def readonly_files(agent):
+    # Rely on the image's runtime libraries so a debug build fails here too.
+    files = ["pctl"] if agent else ["yama", "asura", "oni", "sad", "pain-core.json", "pctl"]
     mounts = []
-    for target, source in files.items():
-        if manager_only and target.startswith("/opt/pain/") and target != "/opt/pain/pctl":
-            continue
-        mounts.extend(["--mount", f"type=bind,src={source},dst={target},readonly"])
+    for name in files:
+        source = Path("output/bin", name).resolve(strict=True)
+        mounts.extend(["--mount", f"type=bind,src={source},dst=/opt/pain/{name},readonly"])
     return mounts
 
 
@@ -39,11 +30,11 @@ class PrivateNetwork(unittest.TestCase):
         docker("network", "create", network)
         self.addCleanup(docker, "network", "rm", network)
 
-        def machine(manager_only=False):
+        def machine(agent=False):
             container = docker("run", "--rm", "-d", "--network", network, "--user", "65534:65534",
                                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                               "-e", "PCTL_HOME=/tmp/pain", "-e", "LD_LIBRARY_PATH=/opt/runtime",
-                               *readonly_files(manager_only), "ubuntu:24.04", "sleep", "300")
+                               "-e", "PCTL_HOME=/tmp/pain",
+                               *readonly_files(agent), "ubuntu:24.04", "sleep", "300")
             self.addCleanup(docker, "stop", "--timeout", "2", container)
 
             def pctl(*args):
@@ -52,18 +43,19 @@ class PrivateNetwork(unittest.TestCase):
             return pctl
 
         def remote_machine():
-            worker = machine(manager_only=True)
+            worker = machine(agent=True)
             self.assertIsNone(worker("version")["core"])
-            addr = urllib.parse.urlsplit(worker("web", "start")["url"])
+            addr = urllib.parse.urlsplit(worker("web", "start", "--manager", manager.netloc)["url"])
             self.addCleanup(worker, "web", "stop")
             return {"host": addr.hostname, "pctl_port": addr.port}
 
         pctl = machine()
-        remote, extra = remote_machine(), remote_machine()
         info = pctl("web", "start")
         self.addCleanup(pctl, "web", "stop")
         url = info["url"]
-        host = urllib.parse.urlsplit(url).hostname
+        manager = urllib.parse.urlsplit(url)
+        host = manager.hostname
+        remote, extra = remote_machine(), remote_machine()
         self.assertTrue(ipaddress.ip_address(host).is_private)
         self.assertFalse(ipaddress.ip_address(host).is_loopback)
         self.assertFalse(info["authentication"])

@@ -7,7 +7,7 @@ mod api;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderValue, Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode, header::LOCATION},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{MethodRouter, get, post},
@@ -20,7 +20,10 @@ struct Console {
     home: PathBuf,
     core: PathBuf,
     address: String,
+    manager: Option<String>,
     monitoring: bool,
+    build: String,
+    pctl_version: &'static str,
     clients: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
 }
@@ -29,7 +32,10 @@ async fn local_origin(State(app): State<Console>, request: Request, next: Next) 
     let headers = request.headers();
     let host = headers.get("host").and_then(|s| s.to_str().ok());
     let origin = headers.get("origin").and_then(|s| s.to_str().ok());
-    let expected = format!("http://{}", app.address);
+    // The manager sends its own Origin to workers. This distinguishes
+    // deployments from different managers, it is not authentication.
+    let local = format!("http://{}", app.address);
+    let expected = app.manager.as_deref().unwrap_or(&local);
     if host != Some(app.address.as_str())
         || origin.is_some_and(|s| s != expected)
         || (request.method() != Method::GET
@@ -54,7 +60,7 @@ fn asset(content_type: &'static str, source: &'static str) -> MethodRouter<Conso
     get(move || async move { ([("content-type", content_type)], source) })
 }
 
-fn router(app: Console) -> Router {
+fn manager_routes() -> Router<Console> {
     let js = |source| asset("text/javascript; charset=utf-8", source);
     Router::new()
         .route(
@@ -66,6 +72,9 @@ fn router(app: Console) -> Router {
         .route("/en.js", js(include_str!("../assets/en.js")))
         .route("/zh-CN.js", js(include_str!("../assets/zh-CN.js")))
         .route("/ui.js", js(include_str!("../assets/ui.js")))
+        .route("/select.js", js(include_str!("../assets/select.js")))
+        .route("/packages.js", js(include_str!("../assets/packages.js")))
+        .route("/events.js", js(include_str!("../assets/events.js")))
         .route("/views.js", js(include_str!("../assets/views.js")))
         .route("/forms.js", js(include_str!("../assets/forms.js")))
         .route("/logs.js", js(include_str!("../assets/logs.js")))
@@ -80,19 +89,18 @@ fn router(app: Console) -> Router {
                 include_str!("../assets/style.css"),
             ),
         )
-        .route("/health", get(|| async { "OK" }))
         .route("/api/v1/version", get(api::version))
         .route("/api/v1/packages", get(api::packages).post(api::upload))
+        .route("/api/v1/packages/import", post(api::import))
         .route("/api/v1/templates", get(api::templates))
         .route("/api/v1/templates/:action", post(api::template_action))
-        .route("/api/v1/nodes/:key/action", post(api::node_action))
-        .route("/api/v1/nodes/:key/core", post(api::node_install))
         .route(
             "/deployment.js",
             js(include_str!("../assets/deployment.js")),
         )
         .route("/api/v1/clusters", get(api::list).post(api::create))
         .route("/api/v1/clusters/:name", get(api::show))
+        .route("/api/v1/clusters/:name/events", get(api::events))
         .route(
             "/api/v1/clusters/:name/pools",
             get(api::list_pools).post(api::create_pool),
@@ -104,9 +112,39 @@ fn router(app: Console) -> Router {
             "/api/v1/clusters/:name/instances/:id/:action",
             post(api::instance_action),
         )
+}
+
+fn router(app: Console) -> Router {
+    let routes = if let Some(manager) = app.manager.clone() {
+        Router::new()
+            .route(
+                "/",
+                get(move || async move { (StatusCode::FOUND, [(LOCATION, manager)]) }),
+            )
+            .route("/api/v1/nodes/:key/action", post(api::node_action))
+            .route("/api/v1/nodes/:key/core", post(api::node_install))
+    } else {
+        manager_routes()
+    };
+    routes
+        .route("/health", get(health))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), local_origin))
         .with_state(app)
+}
+
+async fn health(State(app): State<Console>) -> impl IntoResponse {
+    (
+        [
+            ("x-pctl-build", app.build),
+            ("x-pctl-version", app.pctl_version.to_owned()),
+            (
+                "x-pctl-manager",
+                app.manager.unwrap_or_else(|| "standalone".into()),
+            ),
+        ],
+        "OK",
+    )
 }
 
 pub fn serve(
@@ -114,12 +152,18 @@ pub fn serve(
     home: PathBuf,
     core: PathBuf,
     monitoring: bool,
+    manager: Option<SocketAddrV4>,
+    build: String,
+    pctl_version: &'static str,
 ) -> std::io::Result<()> {
     let app = Console {
         home,
         core,
         address: address.to_string(),
+        manager: manager.map(|addr| format!("http://{addr}")),
         monitoring,
+        build,
+        pctl_version,
         clients: Arc::new(Semaphore::new(12)),
         uploads: Arc::new(Semaphore::new(1)),
     };

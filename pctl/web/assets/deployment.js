@@ -1,68 +1,8 @@
 import { t } from './i18n.js';
-import { $, button, esc, icon, request, roleLabels, uploadPackage } from './ui.js';
-import { nameField, open } from './forms.js';
-
-function packageField() {
-  return `<section class="package-picker">
-    <label for="package">${t.deploymentPackage}</label>
-    <div class="line">
-      <select id="package" name="package" aria-describedby="package-hint"></select>
-      ${button('upload',t.uploadPackage,'upload')}
-      <input type="file" id="archive" accept=".tar.gz,.tgz" hidden>
-    </div>
-    <small id="package-hint">${t.packageHint}</small>
-    <small class="upload-status" role="status" hidden></small>
-  </section>`;
-}
-
-function setupPackages(form, info, packages, selected) {
-  const select = form.elements.package;
-  const input = $('#archive',form);
-  const upload = $('[data-action=upload]',form);
-  const status = $('.upload-status',form);
-  const label = pkg => `${pkg.name} · v${pkg.version} · ${pkg.id.slice(0,8)}`;
-  const add = pkg => select.add(new Option(label(pkg),pkg.id));
-  select.add(new Option(`${t.defaultPackage} · ${info.core ? 'v' + info.core.version : t.notInstalled}`,'default'));
-  packages.forEach(add);
-  if (selected) {
-    if (!packages.some(pkg => pkg.id === selected.id)) {
-      select.add(new Option(`${t.missingPackage} · ${label(selected)}`,selected.id));
-    }
-    select.value = selected.id;
-  }
-  select.onchange = () => { status.hidden = true; };
-  upload.onclick = () => input.click();
-  input.onchange = async () => {
-    const file = input.files[0];
-    if (!file) return;
-    input.value = '';
-    const controller = new AbortController();
-    const dialog = form.closest('dialog');
-    const cancel = () => controller.abort();
-    dialog.addEventListener('close',cancel,{once:true});
-    const commit = $('button[type=submit]',form);
-    upload.disabled = select.disabled = commit.disabled = true;
-    status.hidden = false;
-    status.classList.remove('warn');
-    const progress = n => {
-      status.textContent = n < 100 ? t.uploading(file.name,n) : t.checkingPackage(file.name);
-    };
-    try {
-      if (!/\.(tar\.gz|tgz)$/i.test(file.name) || !file.size || file.size > 1024**3) throw new Error(t.invalidArchive);
-      progress(0);
-      const pkg = await uploadPackage(file,progress,controller.signal);
-      if (![...select.options].some(opt => opt.value === pkg.id)) add(pkg);
-      select.value = pkg.id;
-      status.textContent = t.uploaded(pkg.name);
-    } catch (error) {
-      status.classList.add('warn');
-      status.textContent = t.uploadFailed(error.message);
-    } finally {
-      upload.disabled = select.disabled = commit.disabled = false;
-      dialog.removeEventListener('close',cancel);
-    }
-  };
-}
+import { $, button, esc, icon, request, roleLabels, roleNames } from './ui.js';
+import { confirmAction, nameField, open } from './forms.js';
+import { select, setValue } from './select.js';
+import { packageField, setupPackages } from './packages.js';
 
 const roles = Object.keys(roleLabels);
 const limits = {yama:1, asura:31, oni:64};
@@ -83,16 +23,15 @@ function machineList(form, config, scale, defaultHost) {
   function add(host,port,locked) {
     const row = document.createElement('div');
     row.className = 'machine';
-    row.innerHTML = `<b></b><label><span>${t.machineType}</span><select class="mode">
-        <option value="local">${t.local}</option><option value="remote">${t.remote}</option></select></label>
+    row.innerHTML = `<b></b><label><span>${t.machineType}</span>
+        ${select('',t.machineType,[['local',t.local],['remote',t.remote]],port?'remote':'local','mode')}</label>
       <label><span>${t.machineAddress}</span><input name="host" required autocomplete="off"
         maxlength="253" placeholder="node02" value="${esc(host)}"></label>
       <label><span>${t.pctlPort}</span><input name="pctl_port" type="number" required min="1024" max="65535"
         value="${port || 8080}"></label>${button('remove-machine',t.removeMachine,'trash','ghost icon-only')}`;
     const machine = {row,locked,slots:{yama:[],asura:[],oni:[]}};
-    const mode = $('select',row);
+    const mode = $('.mode',row);
     const portField = $('[name=pctl_port]',row);
-    mode.value = port ? 'remote' : 'local';
     mode.onchange = () => {
       portField.disabled = locked || mode.value === 'local';
       portField.closest('label').hidden = mode.value === 'local';
@@ -121,7 +60,7 @@ function machineList(form, config, scale, defaultHost) {
     for (const m of machines) {
       const input = $('[name=host]',m.row);
       m.host = input.value.trim().toLowerCase();
-      m.pctl_port = $('select',m.row).value === 'remote' ? Number($('[name=pctl_port]',m.row).value) : null;
+      m.pctl_port = $('.mode',m.row).value === 'remote' ? Number($('[name=pctl_port]',m.row).value) : null;
       const parts = m.host.split('.');
       const [a,b] = parts.map(Number);
       const internal = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
@@ -162,17 +101,14 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
   let templates;
   function options() {
     templates = presets.concat(saved);
-    select.replaceChildren(new Option(t.custom,''));
-    templates.forEach((template,i) => {
-      const opt = new Option(template.name + (i < presets.length ? '' : ' · ' + t.machineCount(template.roles.length)),String(i));
-      opt.disabled = template.roles.length > machines.length;
-      select.add(opt);
-    });
-    select.value = '';
+    setValue(select,'',[['',t.custom],...templates.map((template,i) => [
+      String(i),template.name + (i < presets.length ? '' : ' · ' + t.machineCount(template.roles.length)),
+      template.roles.length > machines.length
+    ])]);
     remove.hidden = true;
   }
   function custom() {
-    select.value = '';
+    setValue(select,'');
     remove.hidden = true;
     status.hidden = true;
   }
@@ -221,7 +157,7 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
       if (!name) throw new Error(t.required);
       const slots = machines.map(m => Object.fromEntries(roles.map(role => [role,m.slots[role].length])));
       await change('create',{name,roles:slots});
-      select.value = String(templates.findIndex((item,i) => i >= presets.length && item.name === name));
+      setValue(select,String(templates.findIndex((item,i) => i >= presets.length && item.name === name)));
       remove.hidden = false;
       input.value = '';
       editor.hidden = true;
@@ -229,13 +165,14 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
     } catch (error) { message(error.message,true); }
     finally { control.disabled = false; }
   };
-  remove.onclick = async () => {
+  remove.onclick = () => {
     const {name} = templates[select.value];
-    if (!window.confirm(t.confirmDeleteTemplate(name))) return;
-    try { await change('delete',{name}); message(t.templateDeleted); }
-    catch (error) { message(error.message,true); }
+    confirmAction(t.deleteTemplate,t.confirmDeleteTemplate(name),'',async () => {
+      await change('delete',{name});
+      message(t.templateDeleted);
+    });
   };
-  if (first) { select.value = '0'; apply(); }
+  if (first) { setValue(select,'0'); apply(); }
   return custom;
 }
 
@@ -274,7 +211,7 @@ function roleEditor(form, machines, existing, scale, templates, first) {
 
   function draw() {
     panel.innerHTML = editable.map(role => `<section class="role-group" data-group="${role}">
-      <h3><span class="role-dot ${role}">${role[0].toUpperCase()}</span>${roleLabels[role]}
+      <h3><span class="role-dot ${role}">${roleNames[role]}</span>${roleLabels[role]}
         <span class="count"></span></h3>
       ${machines.map((m,i) => {
         const n = m.slots[role].length;
@@ -354,7 +291,7 @@ function templateField() {
   return `<div class="template-field">
     <label for="template">${t.template}</label>
     <div class="line">
-      <select id="template"></select>
+      ${select('template',t.template)}
       ${button('save-template',t.saveTemplate,'plus')}
       ${button('delete-template',t.deleteTemplate,'trash','ghost icon-only warn')}
     </div>
@@ -401,12 +338,12 @@ export async function configure(cluster, info, submit, scale = false) {
     const data = readRoles();
     if (!scale) {
       if (!config) data.name = form.elements.name.value.trim();
-      data.package = form.elements.package.value;
+      data.package = $('#package',form).value;
       data.tracing = form.elements.tracing.checked;
     }
     stepTwo.disabled = back.disabled = true;
     if (scale) commit.textContent = t.preparing;
-    try { await submit(data); }
+    try { return await submit(data); }
     finally {
       stepTwo.disabled = back.disabled = false;
       if (scale) commit.textContent = t.startAdded;

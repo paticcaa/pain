@@ -1,20 +1,17 @@
-import { duration, errorMessage, languages, locale, stepMessage, t, when } from './i18n.js';
-import { badge, button, esc, icon, roleLabels } from './ui.js';
+import { duration, errorMessage, languages, locale, t, when } from './i18n.js';
+import { badge, button, esc, icon, roleLabels, roleNames } from './ui.js';
+import { select } from './select.js';
+import { eventTable, progress } from './events.js';
 
 export function header(info, name) {
   const links = info?.monitoring ? [['Jaeger',16686], ['Prometheus',9090]].map(([label, port]) =>
     `<a class="external" target="_blank" rel="noopener" href="http://${location.hostname}:${port}">${label} ${icon('external',14)}</a>`
   ).join('') : '';
-  const options = languages.map(([code, label]) =>
-    `<option lang="${code}" value="${code}" ${code === locale ? 'selected' : ''}>${label}</option>`
-  ).join('');
-  return `<nav><a class="brand" href="#/"><img src="/logo.svg" alt="" width="35" height="35"> Pain</a><span class="nav-line"></span>
+  return `<nav><a class="brand" href="#/"><img src="/logo.svg" alt="" width="36" height="36"> Pain</a><span class="nav-line"></span>
     <a class="nav-main" href="#/">${t.management}</a><span id="crumb">${name ? icon('right',15) + esc(name) : ''}</span>
     <span class="spacer"></span>${links}
     <span class="host">${icon('server',15)} ${esc(location.hostname)}</span>
-    <label class="language">${icon('globe',16)}
-      <select id="language" aria-label="${t.language}" title="${t.language}">${options}</select>${icon('down',13)}
-    </label>
+    ${select('language',t.language,languages,locale,'language')}
     ${button('info',t.systemInfo,'info','ghost icon-only')}</nav>`;
 }
 
@@ -51,27 +48,33 @@ function empty() {
   </section>`;
 }
 
-function menu(cluster, actions, detail) {
-  const extra = [];
-  if (!detail && cluster.editable) extra.push(button('edit',t.editConfig,'edit','ghost',cluster.name));
-  extra.push(button('copy',t.copyConfig,'copy','ghost',cluster.name));
-  if (!cluster.active) extra.push(button('delete',t.deleteCluster,'trash','ghost warn',cluster.name));
-  return `<details class="menu"><summary aria-label="${t.more}" title="${t.more}">${icon('more',19)}</summary>
-    <div>${actions.join('')}${extra.join('')}</div></details>`;
+function menu(actions, kind = '') {
+  if (!actions.length) return '';
+  return `<details class="menu ${kind}"><summary aria-label="${t.more}" title="${t.more}">${icon('more',18)}</summary>
+    <div>${actions.join('')}</div></details>`;
 }
 
-function controls(c, detail = false) {
+function controls(c, detail = false, canScale = false) {
   if (c.busy) return `<span class="working">${t.working}</span>`;
-  const controls = [];
-  const extra = [];
+  const controls = [], extra = [];
+  if (detail) controls.push(button('copy',t.copyConfig,'copy','wide',c.name));
+  extra.push(button('copy',t.copyConfig,'copy',detail?'ghost compact':'ghost',c.name));
+  if (c.editable) extra.push(button('edit',t.editConfig,'edit','ghost',c.name));
   const kind = detail ? 'primary' : 'link';
-  if (!c.installed) controls.push(button('deploy',c.state === 'failed'?t.retryDeploy:t.deploy,detail?'play':null,kind,c.name));
+  if (!c.installed) controls.push(button('deploy',c.state === 'failed'?t.retryDeploy:t.deploy,
+    detail ? (c.state === 'failed'?'refresh':'play') : null,kind,c.name));
   if (c.installed && c.running < c.total) controls.push(button('start',detail?t.startCluster:t.start,detail?'play':null,kind,c.name));
   if (c.active) {
-    const target = detail || !controls.length ? controls : extra;
-    target.push(button('stop',detail?t.stopCluster:t.stop,detail?'stop':null,detail?'warn':target===extra?'warn ghost':'warn link',c.name));
+    const show = c.installed && c.running === c.total;
+    if (show) controls.push(button('stop',detail?t.stopCluster:t.stop,detail?'stop':null,detail?'warn':'warn link',c.name));
+    else extra.push(button('stop',detail?t.stopCluster:t.stop,'stop','ghost warn',c.name));
+  } else extra.push(button('delete',t.deleteCluster,'trash','ghost warn',c.name));
+  const onlyCompact = detail && extra.length === 1;
+  if (detail) {
+    extra.push(button('refresh',t.refresh,'refresh','ghost compact'));
+    if (canScale) extra.push(button('scale',t.scale,'plus','ghost compact',c.name));
   }
-  return controls.join('') + menu(c,extra,detail);
+  return controls.join('') + menu(extra,onlyCompact ? 'compact' : '');
 }
 
 export function overview({clusters, unavailable = []}) {
@@ -102,36 +105,43 @@ function refreshControls() {
   return `<div class="actions refresh"><span class="sync">${t.refreshRate}</span>${button('refresh',t.refresh,'refresh','icon-only ghost')}</div>`;
 }
 
-function progress(c) {
-  const steps = c.deployment.steps;
-  if (c.state === 'updating' || (!c.busy && c.installed && !c.error) || (!steps.length && !c.error)) return '';
-  return `<section class="panel progress"><h2>${c.busy?t.progress:c.error?t.incomplete:t.history}</h2>
-    <ol>${steps.map((s,i) => {
-      const last = i === steps.length - 1;
-      const state = last && c.error ? 'alert' : last && c.busy ? 'clock' : 'circle';
-      return `<li class="${state}">${icon(state,16)}${esc(stepMessage(s))}</li>`;
-    }).join('')}</ol>${c.error ? `<p class="alert">${esc(c.error)}</p>` : ''}</section>`;
+function tabs(events, draft) {
+  return `<div class="tabs" role="tablist" aria-label="${t.console}">${[
+    ['processes',draft ? t.instanceConfig : t.processManagement], ['events',t.events]
+  ].map(([id,label],index) => `<button type="button" class="tab" role="tab" id="${id}-tab" data-action="${id}"
+    aria-controls="results" aria-selected="${events === Boolean(index)}"
+    tabindex="${events === Boolean(index) ? 0 : -1}">${label}</button>`).join('')}</div>`;
 }
 
-function metrics(c) {
-  const stopped = c.instances.filter(row => row.health === 'stopped').length;
-  const items = [
-    [t.totalProcesses,c.total,'server'], [t.states.running,c.running,'circle'], [t.states.stopped,stopped,'stop'],
-    [t.states.unhealthy,c.total-c.running-stopped,'alert']
-  ];
-  return `<section class="panel metrics">${items.map(([label,value,glyph]) =>
-    `<div><i class="${glyph}">${icon(glyph,21)}</i><span>${label}<strong>${value}</strong></span></div>`
-  ).join('')}</section>`;
-}
-
-function filters() {
+function toolbar(c, events) {
+  const placeholder = events ? t.eventQuery : t.search;
+  const filters = events
+    ? select('level',t.filterLevel,[['',t.allLevels],...Object.entries(t.eventLevels)]) +
+      select('object',t.filterInstance,[['',t.allInstances],...c.instances.map(({id}) => [id,id])])
+    : select('role',t.filterRole,[['',t.allRoles],...Object.entries(roleLabels)]) +
+      select('health',t.filterStatus,[['',t.allStates],['running',t.states.running],
+        ['stopped',t.states.stopped],['error',t.states.unhealthy]]);
   return `<div class="toolbar">
-    <label class="search">${icon('search')}<input id="query" type="search" placeholder="${t.search}" aria-label="${t.search}"></label>
-    <select id="role" aria-label="${t.filterRole}"><option value="">${t.allRoles}</option>
-      ${Object.entries(roleLabels).map(([role,label]) => `<option value="${role}">${label}</option>`).join('')}</select>
-    <select id="health" aria-label="${t.filterStatus}"><option value="">${t.allStates}</option>
-      <option value="running">${t.states.running}</option><option value="stopped">${t.states.stopped}</option><option value="error">${t.states.unhealthy}</option></select>
+    <div class="search-row"><label class="search">${icon('search')}<input id="query" type="search" placeholder="${placeholder}" aria-label="${placeholder}"></label>
+      ${button('clear',t.clearFilters,null,'link')}</div>
+    ${filters}
+    <small id="matches"></small>
   </div>`;
+}
+
+function noMatch(events, total) {
+  return `<div hidden id="no-match" class="placeholder">
+    <i>${icon('search')}</i><h3>${events ? t.noEventMatches : t.noMatches}</h3>
+    <p>${t.resetHint((events ? t.eventCount : t.processCount)(total))}</p>
+    ${button('clear',events ? t.viewEvents : t.allProcesses)}
+  </div>`;
+}
+
+function eventList(c, timeline) {
+  if (timeline.error) return `<div class="placeholder"><h3>${t.eventFailed}</h3>
+    <p>${esc(timeline.error)}</p>${button('refresh',t.retry)}</div>`;
+  if (!timeline.events?.length) return `<p class="placeholder">${timeline.events ? t.noEvents : t.loading}</p>`;
+  return toolbar(c,true) + eventTable(c.name,timeline.events) + noMatch(true,timeline.events.length);
 }
 
 function membership(member) {
@@ -167,54 +177,61 @@ function pools(c) {
 function instance(c, row) {
   const active = Boolean(row.pid);
   const draft = c.state === 'draft';
-  let actions = draft ? button('args',t.arguments,null,'link',c.name,row.id)
-    : button('logs',t.logs,null,'link',c.name,row.id);
+  const extra = [];
+  if (!draft) extra.push(button('args',t.arguments,null,'ghost',c.name,row.id));
   if (!c.busy && c.installed && row.health !== 'unknown') {
-    actions += active
-      ? button('restart',t.restart,null,'link',c.name,row.id) + button('stop',t.stop,null,'link warn',c.name,row.id)
-      : button('start',t.start,null,'link',c.name,row.id);
+    if (active) {
+      extra.push(button('restart',t.restart,'refresh','ghost',c.name,row.id));
+      extra.push(button('stop',t.stop,'stop','ghost warn',c.name,row.id));
+    } else extra.push(button('start',t.start,'play','ghost',c.name,row.id));
   }
+  const actions = draft ? button('args',t.arguments,null,'link',c.name,row.id)
+    : button('logs',t.logs,null,'link',c.name,row.id) + menu(extra);
   return `<tr data-role="${row.role}" data-state="${row.health}" data-key="${row.id} ${row.endpoint}">
     <td><button class="instance" data-action="${draft?'args':'logs'}" data-name="${c.name}" data-id="${row.id}">
-      <span class="role-dot ${row.role}">${row.role[0].toUpperCase()}</span>${esc(row.id)}</button>
+      <span class="role-dot ${row.role}">${roleNames[row.role]}</span>${esc(row.id)}</button>
       </td>
     <td><code>${esc(row.endpoint)}</code>${membership(row.membership)}</td>
-    <td>${row.pid || '—'}</td><td title="${esc(row.error)}">${badge(draft?'draft':row.transition || row.health)}</td>
+    <td data-label="PID">${row.pid || '—'}</td><td title="${esc(row.error)}">${badge(draft?'draft':row.transition || row.health)}</td>
     <td class="muted" data-label="${t.uptime}">${duration(row.uptime_seconds)}</td><td><div class="actions">${actions}</div></td></tr>`;
 }
 
-export function detail(c) {
-  const draft = !c.installed && c.state === 'draft';
+function processes(c, draft) {
+  return `${draft ? '' : toolbar(c,false)}
+    <div class="table-wrap"><table class="process-table"><thead><tr><th>${t.instanceName}</th>
+      <th>${t.listenAddress}</th><th>PID</th><th>${t.status}</th><th>${t.uptime}</th><th>${t.actions}</th></tr></thead>
+      <tbody>${c.instances.map(row => instance(c,row)).join('')}</tbody></table></div>
+    ${draft ? '' : noMatch(false,c.total)}`;
+}
+
+export function detail(c, events, timeline) {
+  const draft = c.state === 'draft';
   const pkg = c.config.package;
-  const machines = c.config.machines;
   const canScale = c.installed && !c.busy && c.initialized &&
     (c.instances.filter(i => i.role === 'asura').length < 31 || c.instances.filter(i => i.role === 'oni').length < 64);
-  return `<a class="back" href="#/">${icon('back',15)} ${t.allClusters}</a>
-    <div class="page-title"><div>
-      <h1>${esc(c.name)} ${badge(c.state)}</h1>
-      <div class="metadata"><span>${t.endpoint} <code>${esc(c.endpoint)}</code>${button('endpoint',t.copyEndpoint,'copy','icon-only ghost')}</span>
-        <span class="package-name" title="${esc(pkg?.id)}">${icon('box',15)}
-          ${pkg ? esc(pkg.name) : c.core ? 'Pain' : t.defaultPackage}${c.core || pkg ? ' v' + esc((c.core || pkg).version) : ''}
-        </span>
-        <span>${icon('server',15)}${t.machineCount(machines.length)}</span>
-        ${c.cluster_id ? `<span title="${esc(c.cluster_id)}">${c.initialized ? t.initialized : t.waiting}</span>` : ''}
-      </div>
+  return `<div class="page-title cluster-head">
+    <h1><span title="${esc(c.name)}">${esc(c.name)}</span>${badge(c.state)}</h1>
+    <div class="metadata">
+      <span>${icon('server')}<code title="${t.endpoint}">${esc(c.endpoint)}</code>${button('endpoint',t.copyEndpoint,'copy','icon-only ghost')}</span>
+      <span class="package-name" title="${esc(pkg?.id)}">${icon('box')}
+        <code>${pkg ? esc(pkg.name) : c.core ? 'Pain v' + esc(c.core.version) : t.defaultPackage}</code>
+      </span>
+      <span>${t.machineCount(c.config.machines.length)}</span>
+      ${c.cluster_id ? `<span class="wide" title="${esc(c.cluster_id)}">${c.initialized ? t.initialized : t.waiting}</span>` : ''}
     </div>
-    <div class="actions">${c.editable ? button('edit',t.editConfig,'edit','',c.name) : ''}${controls(c,true)}</div></div>
-    ${c.installed ? metrics(c) : ''}
-    ${progress(c)}
-    ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}
-    <section class="panel instances">
-      <div class="panel-head"><h2>${draft?t.instanceConfig:t.processManagement} <span class="count">${c.total}</span></h2>
-      ${draft ? `<span class="muted">${t.reserved}</span>` : `<div class="actions">
-        ${refreshControls()}${canScale ? button('scale',t.scale,'plus','primary',c.name) : ''}</div>`}</div>
-      ${draft ? '' : filters()}
-      <div class="table-wrap"><table><thead><tr><th>${t.instanceName}</th><th>${t.listenAddress}</th><th>PID</th>
-        <th>${t.status}</th><th>${t.uptime}</th><th>${t.actions}</th></tr></thead>
-      <tbody>${c.instances.map(row => instance(c,row)).join('')}</tbody></table></div>
-      <p hidden id="no-match">${t.noMatches}</p>
-    </section>
-    ${externalMembers(c.external_members)}
-    ${pools(c)}
-    <div class="footnote">${icon('info',15)}${t.dataWarning}</div>`;
+    <div class="actions">${controls(c,true,canScale)}</div>
+  </div>
+  ${progress(c)}
+  <section class="panel instances">
+    <div class="panel-head">${tabs(events,draft)}
+      <div class="actions">${refreshControls()}${canScale && !events ? button('scale',t.scale,'plus','primary',c.name) : ''}</div>
+    </div>
+    <div role="tabpanel" id="results" aria-labelledby="${events?'events':'processes'}-tab">
+      ${events ? eventList(c,timeline) : processes(c,draft)}
+    </div>
+  </section>
+  ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}
+  ${externalMembers(c.external_members)}
+  ${pools(c)}
+  <div class="footnote">${icon('info') }${t.dataWarning}</div>`;
 }

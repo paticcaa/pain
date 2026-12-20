@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddrV4, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -52,12 +52,8 @@ fn uptime(start: u64) -> Result<u64> {
     Ok((elapsed - start as f64 / hz as f64).max(0.0) as u64)
 }
 
-pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
-    let Some(record): Option<ProcessInfo> = read_json(&dir.join("pid.json"))? else {
-        return Ok(None);
-    };
-    let pid = record.pid;
-    if pid <= 1 || record.boot_id != fs::read_to_string("/proc/sys/kernel/random/boot_id")? {
+fn pin(pid: u32) -> Result<Option<OwnedFd>> {
+    if pid <= 1 {
         return Ok(None);
     }
     // Pin the task *before* checking /proc; reusing a numeric PID cannot
@@ -72,21 +68,36 @@ pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
         return Err(e.into());
     }
     // SAFETY: the nonnegative descriptor is owned by this function.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+    Ok(Some(unsafe { OwnedFd::from_raw_fd(raw as i32) }))
+}
+
+// /proc appends this suffix after an atomic executable upgrade or unlink.
+fn matches_path(actual: &Path, expected: &Path) -> bool {
+    actual == expected
+        || actual
+            .as_os_str()
+            .as_encoded_bytes()
+            .strip_suffix(b" (deleted)")
+            == Some(expected.as_os_str().as_encoded_bytes())
+}
+
+pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
+    let Some(record): Option<ProcessInfo> = read_json(&dir.join("pid.json"))? else {
+        return Ok(None);
+    };
+    if record.boot_id != fs::read_to_string("/proc/sys/kernel/random/boot_id")? {
+        return Ok(None);
+    }
+    let pid = record.pid;
+    let Some(fd) = pin(pid)? else {
+        return Ok(None);
+    };
     if ticks(pid)? != Some(record.start_ticks) {
         return Ok(None);
     }
     let exe = fs::read_link(format!("/proc/{pid}/exe"))?;
     let cwd = fs::read_link(format!("/proc/{pid}/cwd"))?;
-    // An atomic pctl upgrade can leave the previous web process running.
-    if (exe != binary
-        && exe
-            .as_os_str()
-            .as_encoded_bytes()
-            .strip_suffix(b" (deleted)")
-            != Some(binary.as_os_str().as_encoded_bytes()))
-        || cwd != dir
-    {
+    if !matches_path(&exe, binary) || cwd != dir {
         return Err(Error::Conflict(format!(
             "Identity mismatch for pid {pid}, refusing to signal"
         )));
@@ -96,6 +107,61 @@ pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
         uptime: uptime(record.start_ticks)?,
         fd,
     }))
+}
+
+/// A running console can outlive its entire web directory. Only recover
+/// a unique server for this home, never an arbitrary listener on its port.
+pub fn inspect_web(home: &Path, binary: &Path) -> Result<Option<Process>> {
+    let dir = home.join("web");
+    if let Some(task) = inspect(&dir, binary)? {
+        return Ok(Some(task));
+    }
+    let uid = fs::metadata("/proc/self")?.uid();
+    let mut found = None;
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse().ok()) else {
+            continue;
+        };
+        let path = entry.path();
+        // This first check only filters candidates. Recheck after pinning.
+        if !fs::read_link(path.join("cwd")).is_ok_and(|cwd| matches_path(&cwd, &dir)) {
+            continue;
+        }
+        let Some(fd) = pin(pid)? else { continue };
+        // Short-lived CLI children share the server's cwd and can exit
+        // between the directory listing and reading their command line.
+        let args = match fs::read(path.join("cmdline")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        if args.splitn(2, |&b| b == 0).nth(1) != Some(b"web\0serve\0".as_slice()) {
+            continue;
+        }
+        let Some(start) = ticks(pid)? else { continue };
+        if entry.metadata()?.uid() != uid
+            || !matches_path(&fs::read_link(path.join("exe"))?, binary)
+            || !matches_path(&fs::read_link(path.join("cwd"))?, &dir)
+            || !fs::read(path.join("environ"))?
+                .split(|&b| b == 0)
+                .any(|var| {
+                    var.strip_prefix(b"PCTL_HOME=") == Some(home.as_os_str().as_encoded_bytes())
+                })
+        {
+            return Err(Error::Conflict(format!(
+                "Cannot verify web server pid {pid}"
+            )));
+        }
+        if found.is_some() {
+            return Err(Error::Conflict("Multiple web servers for this home".into()));
+        }
+        found = Some(Process {
+            pid,
+            uptime: uptime(start)?,
+            fd,
+        });
+    }
+    Ok(found)
 }
 
 pub fn spawn(dir: &Path, command: &mut Command) -> Result<u32> {
@@ -142,7 +208,11 @@ pub fn spawn(dir: &Path, command: &mut Command) -> Result<u32> {
 }
 
 pub fn stop(dir: &Path, binary: &Path) -> Result<()> {
-    if let Some(process) = inspect(dir, binary)? {
+    stop_inspected(dir, inspect(dir, binary)?)
+}
+
+pub fn stop_inspected(dir: &Path, task: Option<Process>) -> Result<()> {
+    if let Some(process) = task {
         // brpc RunUntilAskedToQuit handles SIGINT by default.
         // SAFETY: the owned pidfd is live and no siginfo pointer is supplied.
         let rc = unsafe {
@@ -251,6 +321,10 @@ pub fn wait_healthy(dir: &Path, binary: &Path, addr: SocketAddrV4) -> Result<()>
 
 /// Limit both line count and byte count, even with a single unbroken log line.
 pub fn tail(path: &Path, lines: usize) -> Result<String> {
+    tail_from(path, lines, 0, 512 * 1024)
+}
+
+pub fn tail_from(path: &Path, lines: usize, offset: u64, max_bytes: u64) -> Result<String> {
     if !(1..=2000).contains(&lines) {
         return Err(Error::Invalid("Use --tail 1..2000".into()));
     }
@@ -266,10 +340,11 @@ pub fn tail(path: &Path, lines: usize) -> Result<String> {
     if !meta.is_file() {
         return Err(Error::Invalid("Invalid log file".into()));
     }
-    const MAX_BYTES: u64 = 512 * 1024;
-    file.seek(SeekFrom::Start(meta.len().saturating_sub(MAX_BYTES)))?;
+    file.seek(SeekFrom::Start(
+        meta.len().saturating_sub(max_bytes).max(offset),
+    ))?;
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES).read_to_end(&mut bytes)?;
+    file.take(max_bytes).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     let mut last: Vec<_> = text.lines().rev().take(lines).collect();
     last.reverse();

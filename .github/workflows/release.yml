@@ -1,0 +1,62 @@
+name: Release deployment package
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-13
+      CXX: g++-13
+      PAIN_BAZEL_CACHE_DIR: bazel-disk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: bazel-disk
+          key: bazel-disk-basic-opt-${{ github.sha }}
+          restore-keys: bazel-disk-basic-opt-
+      - run: .github/scripts/install-deps.sh
+      - run: ./z.py install
+      - name: Build and verify the Rinne archive
+        run: |
+          scripts/package_core.sh
+          cd output
+          archive=pain-core-linux-x86_64.tar.gz
+          bin/pctl --home "$RUNNER_TEMP/verify" --json package import --name "$archive" < "$archive" > import.json
+          test "$(jq -er .data.id import.json)" = "$(cut -d' ' -f1 "$archive.sha256")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pain-core
+          path: |
+            output/pain-core-linux-x86_64.tar.gz
+            output/pain-core-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: pain-core
+      - name: Attach the deployment package to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          archive=pain-core-linux-x86_64.tar.gz
+          sha256sum --check "$archive.sha256"
+          gh release upload "$TAG" "$archive" "$archive.sha256"

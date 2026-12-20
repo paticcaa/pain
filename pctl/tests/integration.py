@@ -1,5 +1,6 @@
 """Opt-in test of the installed release and real processes, on loopback only."""
 
+import http.client
 import http.server
 import io
 import json
@@ -15,6 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 
@@ -134,9 +136,7 @@ class InstalledManager(unittest.TestCase):
         self.url = self.call("web", "start", "--listen", addr, *options)["url"]
         return addr
 
-
-class ManagementPackage(InstalledManager):
-    def test_ssh_bootstrap_only_on_deploy_and_reuses_running_pctl(self):
+    def ssh_home(self, with_core=False):
         # Run the same fixed remote script with an isolated HOME instead of
         # making an SSH connection or writing to the test user's home.
         tools = self.root / "tools"
@@ -145,14 +145,64 @@ class ManagementPackage(InstalledManager):
         ssh.write_text("""#!/usr/bin/python3
 import os, sys
 assert '-oBatchMode=yes' in sys.argv
-assert sys.argv[-3:-1] == ['--', '127.0.0.1']
+assert sys.argv[-3] == '--' and sys.argv[-2] in ['127.0.0.1', '127.0.0.2', '127.0.0.3']
 with open(os.environ['HOME'] + '/calls', 'a') as calls:
-    print('ssh', file=calls)
+    print('install' if 'install-agent' in sys.argv[-1] else 'inspect', file=calls)
 os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
 """)
         ssh.chmod(0o700)
         self.env.update(HOME=str(self.root), PATH=f"{tools}:{self.env['PATH']}",
-                        PCTL_CORE_DIR=str(self.root / "missing"))
+                        PCTL_CORE_DIR=str(self.bin if with_core else self.root / "missing"))
+        return self.start_console()
+
+    def agent_web(self, root, *args):
+        output = subprocess.check_output(
+            [root / "pctl", "--home", root, "--core-dir", root / "missing", "--json", "web", *args],
+            env=self.env, text=True, timeout=40)
+        return json.loads(output)["data"]
+
+
+class ManagementPackage(InstalledManager):
+    def test_web_stop_after_runtime_files_are_removed(self):
+        addr = self.start_console()
+        pid = self.call("web", "status")["pid"]
+        # A failing regression must not leave the detached test server running.
+        fd = os.pidfd_open(pid)
+        self.addCleanup(os.close, fd)
+
+        def cleanup():
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+        self.addCleanup(cleanup)
+        web = self.root / "web"
+        (web / "pid.json").unlink()
+        self.assertEqual(self.call("web", "status")["pid"], pid)
+        self.assertEqual(self.call("web", "start", "--listen", addr)["pid"], pid)
+        shutil.rmtree(web)
+        self.assertFalse(self.call("--home", self.root / "other", "web", "stop")["running"])
+        # A different installation with the same home must not take over.
+        alternate = self.root / "other-pctl"
+        shutil.copy2(self.bin / "pctl", alternate)
+        rejected = subprocess.run([alternate, "--json", "web", "stop"], env=self.env,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(json.loads(rejected.stdout)["error"]["code"], "conflict")
+        status = self.call("web", "status")
+        self.assertTrue(status["running"])
+        self.assertEqual(status["pid"], pid)
+        self.assertIn("settings.json", status["warning"])
+        self.call("web", "start", error="conflict")
+        self.assertFalse(self.call("web", "stop")["running"])
+        self.assertFalse(self.call("web", "status")["running"])
+        self.assertFalse(self.call("web", "stop")["running"])
+        # Confirm that the listener was released, independently of web status.
+        self.assertNotEqual(self.call("web", "start", "--listen", addr)["pid"], pid)
+
+    def test_ssh_bootstrap_only_on_deploy_and_reuses_running_pctl(self):
+        manager = self.ssh_home()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -161,9 +211,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         calls = self.root / "calls"
 
         def web(action):
-            result = subprocess.check_output([agent / "pctl", "--home", agent, "--json", "web", action],
-                                             text=True, timeout=30)
-            return json.loads(result)["data"]
+            return self.agent_web(agent, action)
 
         self.addCleanup(lambda: web("stop") if (agent / "pctl").is_file() else None)
         draft = self.call("cluster", "create", "dev", "--machine", f"localhost:{port}",
@@ -177,10 +225,176 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
             error = self.call("cluster", "deploy", "dev", error="operation_failed")
             self.assertIn("pain-core.json", error["message"])
             self.assertTrue(web("status")["healthy"])
-            self.assertEqual(calls.read_text().splitlines(), ["ssh"])
+            self.assertEqual(calls.read_text().splitlines(), ["inspect", "install"])
         self.assertEqual((agent / "pctl").read_bytes(), (self.bin / "pctl").read_bytes())
+        self.assertEqual(web("status")["manager"], manager)
+        self.assertEqual(json.loads((agent / "web/settings.json").read_text())["manager"], manager)
+        web("stop")
+        self.call("--home", str(agent), "web", "start", "--manager", "127.0.0.1:1234", error="conflict")
+        web("start")
+        self.assertEqual(web("status")["manager"], manager)
+        with closing(http.client.HTTPConnection(machine, timeout=5)) as conn:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 302)
+            self.assertEqual(response.getheader("Location"), self.url)
+            response.read()
+            for path in ["/app.js", "/api/v1/clusters", "/api/v1/version", "/api/v1/packages"]:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 404)
+                self.assertIsNone(response.getheader("Location"))
+                response.read()
+            for origin, status in [(self.url, 200), ("http://127.0.0.1:1234", 403)]:
+                conn.request("POST", "/api/v1/nodes/test/action", b'{"action":"status"}',
+                             {"Content-Type":"application/json", "X-Pctl":"1", "Origin":origin})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                self.assertIsNone(response.getheader("Location"))
+                response.read()
+
+    def old_agent(self, host, manager, legacy=False):
+        with socket.socket() as listener:
+            listener.bind((host, 0))
+            addr = f"{host}:{listener.getsockname()[1]}"
+        root = self.root / "deployment" / "pain" / "agents" / addr
+        root.mkdir(parents=True)
+        program = root / "pctl"
+        # By default use another build of the same version. Optionally exercise
+        # the actual pre-ownership package when it is available locally.
+        previous = os.getenv("PCTL_LEGACY_BINARY") if legacy else None
+        shutil.copy2(previous or self.bin / "pctl", program)
+        if not previous:
+            with program.open("ab") as f:
+                f.write(b"other build")
+
+        def web(*args):
+            return self.agent_web(root, *args)
+
+        self.addCleanup(web, "stop")
+        if legacy and not previous:
+            (root / "web").mkdir()
+            (root / "web/settings.json").write_text(json.dumps({"listen": addr, "monitoring": False}))
+        else:
+            web("start", "--listen", addr, *(["--manager", manager] if manager else []))
+        return root, web
+
+    def test_upgrade_requires_exact_approval_and_keeps_other_deployments(self):
+        manager = self.ssh_home()
+        first, old_web = self.old_agent("127.0.0.2", None, legacy=True)
+        second, web = self.old_agent("127.0.0.3", manager)
+        pid = web("status")["pid"]
+        draft = self.call("cluster", "create", "dev", "--machine", first.name, "--machine", second.name,
+                          "--place", "asura-2=127.0.0.3")
+        original = (self.root / "clusters/dev/cluster.toml").read_text()
+        key = draft["config"]["deployment_id"]
+        old = first / "nodes/previous"
+        old.mkdir(parents=True)
+        (old / "cluster.toml").write_text(original.replace(key, "previous"))
+        (old / "stdout.log").write_text("preserve me")
+        other = second / "nodes/other"
+        other.mkdir(parents=True)
+        (other / "data").write_text("unrelated")
+        before = (first / "pctl").read_bytes()
+        preview = self.post("/clusters/dev/deploy", {}, 409)
+        self.assertEqual(preview["code"], "confirmation_required")
+        self.assertEqual(preview["impact"]["kind"], "upgrade_agents")
+        agents = preview["impact"]["agents"]
+        self.assertEqual([a["addr"] for a in agents], [first.name, second.name])
+        self.assertEqual(agents[0]["archive"], ["previous"])
+        self.assertEqual(agents[1]["version"], preview["impact"]["version"])
+        self.assertNotEqual(agents[1]["build"], preview["impact"]["build"])
+        self.assertEqual(self.get("/clusters/dev")["state"], "draft")
+        self.assertEqual([e["kind"] for e in self.get("/clusters/dev/events")["events"]], ["create"])
+        self.assertEqual(web("status")["pid"], pid)
+        self.assertEqual((first / "pctl").read_bytes(), before)
+        self.assertNotIn("install", (self.root / "calls").read_text())
+        self.assertFalse((first / "backups").exists())
+        # A changed configuration invalidates the approval. No process has moved.
+        with (old / "cluster.toml").open("a") as f:
+            f.write("\n")
+        retry = self.call("cluster", "deploy", "dev", "--confirm", preview["confirm"],
+                          error="confirmation_required")
+        self.assertNotEqual(preview["confirm"], retry["confirm"])
+        approval = {"confirm": retry["confirm"]}
+        with socket.socket() as active:
+            active.bind(("127.0.0.2", draft["config"]["instances"][0]["port"]))
+            active.listen()
+            self.assertIn("Cannot archive", self.post("/clusters/dev/deploy", approval, 409)["message"])
+        self.assertTrue(old.is_dir())
+        self.assertEqual(web("status")["pid"], pid)
+        # No core is installed in this suite. Deployment now gets past agent preparation.
+        self.assertIn("pain-core.json", self.post("/clusters/dev/deploy", approval, 500)["message"])
+        self.assertEqual(old_web("status")["manager"], manager)
+        self.assertNotEqual(web("status")["pid"], pid)
+        self.assertEqual((other / "data").read_text(), "unrelated")
+        self.assertFalse(old.exists())
+        backup, = (first / "backups").iterdir()
+        self.assertEqual((backup / "pctl").read_bytes(), before)
+        self.assertEqual((backup / "nodes/previous/stdout.log").read_text(), "preserve me")
+        for root in [first, second]:
+            self.assertEqual((root / "pctl").read_bytes(), (self.bin / "pctl").read_bytes())
+            self.assertFalse(list(root.glob(".pctl.*")))
+        upgrades = [e for e in self.get("/clusters/dev/events")["events"] if e["kind"] == "agent_upgrade"]
+        self.assertEqual([e["level"] for e in upgrades], ["success", "success", "error"])
+        self.assertEqual(upgrades[1]["backup"], str(backup))
+
+    def test_upgrade_rolls_back_program_settings_and_archive_on_start_failure(self):
+        self.ssh_home()
+        root, web = self.old_agent("127.0.0.2", None, legacy=True)
+        web("stop")
+        draft = self.call("cluster", "create", "dev", "--machine", root.name)
+        config = (self.root / "clusters/dev/cluster.toml").read_text()
+        old = root / "nodes/previous"
+        old.mkdir(parents=True)
+        previous = config.replace(draft["config"]["deployment_id"], "previous")
+        (old / "cluster.toml").write_text(previous)
+        program = (root / "pctl").read_bytes()
+        settings = (root / "web/settings.json").read_bytes()
+        # The protected log must make process::spawn fail after the switch.
+        log = root / "web/stdout.log"
+        log.unlink(missing_ok=True)
+        target = self.root / "untouched"
+        target.write_text("original")
+        log.symlink_to(target)
+        preview = self.post("/clusters/dev/deploy", {}, 409)
+        self.assertEqual(preview["impact"]["agents"][0]["archive"], ["previous"])
+        result = self.post("/clusters/dev/deploy", {"confirm": preview["confirm"]}, 500)
+        self.assertIn("Cannot prepare pctl", result["message"])
+        self.assertNotIn("Rollback failed", result["message"])
+        self.assertEqual(target.read_text(), "original")
+        self.assertEqual((old / "cluster.toml").read_text(), previous)
+        self.assertEqual((root / "pctl").read_bytes(), program)
+        self.assertEqual((root / "web/settings.json").read_bytes(), settings)
+        self.assertFalse(web("status")["running"])
+        self.assertFalse(list(root.glob(".pctl.*")))
+
+    def test_upgrade_does_not_take_over_other_managers_or_standalone_servers(self):
+        self.ssh_home()
+        for i, owner in enumerate(("127.0.0.1:2345", None), 2):
+            root, web = self.old_agent(f"127.0.0.{i}", owner)
+            pid = web("status")["pid"]
+            name = f"test-{i}"
+            self.call("cluster", "create", name, "--machine", root.name)
+            error = self.call("cluster", "deploy", name, "--confirm", name, error="conflict")
+            self.assertIn(owner or "standalone", error["message"])
+            self.assertEqual(web("status")["pid"], pid)
+        self.assertFalse((self.root / "calls").exists())
 
     def test_uploaded_packages_and_role_templates(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        ssh = tools / "ssh"
+        ssh.write_text("""#!/usr/bin/python3
+import os, sys
+assert sys.argv[-3] == '--' and sys.argv[-2] in ['build-host', 'failed-transfer']
+assert '-oBatchMode=yes' in sys.argv
+if sys.argv[-2] == 'failed-transfer':
+    os.execl('/bin/sh', 'sh', '-c', sys.argv[-1] + '; exit 1')
+os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
+""")
+        ssh.chmod(0o700)
+        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
@@ -214,9 +428,41 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.post(upload, archive(api=2), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
+        remote = self.root / "a 'quoted' $file.tgz"
+        remote.write_bytes(valid)
+        fetch = "/packages/import"
+        self.post(fetch, {"host": "failed-transfer", "path": str(remote)}, 500)
+        self.assertEqual(self.get("/packages")["packages"], [])
         package = self.post(upload, valid)
         self.assertEqual(package["version"], "test")
         self.assertEqual(self.post(upload, valid), package)
+        self.assertEqual(self.post(fetch, {"host": "build-host", "path": str(remote)}), package)
+        self.post(fetch, {"host": "-oInvalid", "path": str(remote)}, 400)
+        self.post(fetch, {"host": "build-host", "path": "relative.tgz"}, 400)
+        self.post(fetch, {"host": "build-host", "path": "/first\nsecond.tgz"}, 400)
+        self.post(fetch, {"host": "build-host", "path": str(self.root / "absent.tgz")}, 500)
+        self.post(fetch, {"url": remote.as_uri()}, 400)
+        self.post(fetch, {"url": "https://user:pass@example.org/archive.tgz"}, 400)
+
+        class Packages(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/release":
+                    self.send_response(302)
+                    self.send_header("Location", "/pain.tar.gz?temporary=yes")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(valid if self.path == "/pain.tar.gz?temporary=yes" else b"invalid")
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Packages) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}"
+                self.assertEqual(self.post(fetch, {"url": url + "/release"}), package)
+                self.post(fetch, {"url": url + "/corrupt.tgz"}, 400)
+            finally:
+                server.shutdown()
         self.assertEqual(self.get("/packages")["packages"], [package])
         self.post("/clusters", {"name": "dev", "package": "../bad"}, 400)
         draft = self.post("/clusters", {"name": "dev", "package": package["id"],
@@ -293,17 +539,20 @@ class LocalClusters(InstalledManager):
 
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.
-        self.start_console()
-        remote = self.root / "worker"
+        manager = self.ssh_home(with_core=True)
         host = "127.0.0.2"
         with socket.socket() as listener:
             listener.bind((host, 0))
             addr = f"{host}:{listener.getsockname()[1]}"
 
-        def worker(*args):
-            return self.call("--home", str(remote), "--core-dir", str(remote / "missing"), "web", *args)
+        remote = self.root / "deployment" / "pain" / "agents" / addr
+        remote.mkdir(parents=True)
+        shutil.copy2(self.bin / "pctl", remote / "pctl")
 
-        worker("start", "--listen", addr)
+        def worker(*args):
+            return self.agent_web(remote, *args)
+
+        worker("start", "--listen", addr, "--manager", manager)
 
         def stop_both():
             try:
@@ -322,6 +571,33 @@ class LocalClusters(InstalledManager):
         key = before["config"]["deployment_id"]
         self.assertEqual(Path(before["instances"][0]["directory"]), remote / "nodes" / key / "yama-1")
         self.assertTrue((remote / "nodes" / key / "bin" / "oni").is_file())
+        # A single agent owns different directories for the same manager's clusters.
+        self.call("cluster", "copy", "dev", "test")
+        other = self.deploy("test")
+        other_key = other["config"]["deployment_id"]
+        self.assertNotEqual(other_key, key)
+        self.assertEqual(Path(other["instances"][0]["directory"]), remote / "nodes" / other_key / "yama-1")
+        self.call("cluster", "stop", "test", "--confirm", "test")
+        # Upgrading a shared agent to start one cluster must leave the other
+        # cluster's live processes and membership alone.
+        worker("stop")
+        with (remote / "pctl").open("ab") as f:
+            f.write(b"previous build")
+        previous_pid = worker("start", "--listen", addr)["pid"]
+        preview = self.post("/clusters/test/start", {}, 409)
+        self.assertEqual(preview["impact"]["agents"][0]["archive"], [])
+        self.assertEqual(worker("status")["pid"], previous_pid)
+        self.assertEqual(self.get("/clusters/test")["state"], "stopped")
+        resumed = self.post("/clusters/test/start", {"confirm": preview["confirm"]})
+        self.assertEqual(resumed["state"], "running")
+        self.assertNotEqual(worker("status")["pid"], previous_pid)
+        live = self.get("/clusters/dev")
+        self.assertEqual(live["cluster_id"], before["cluster_id"])
+        self.assertEqual([i["pid"] for i in live["instances"]], [i["pid"] for i in before["instances"]])
+        self.call("cluster", "stop", "test", "--confirm", "test")
+        self.call("cluster", "delete", "test", "--confirm", "test")
+        self.assertFalse((remote / "nodes" / other_key).exists())
+        self.assertEqual(self.get("/clusters/dev")["instances"][0]["pid"], before["instances"][0]["pid"])
         pool = self.call("pool", "create", "old", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
         self.sdk(before, "old", "/file")
         for invalid in [{"asuras": 1}, {"onis": 65}, {"asuras": 2, "ports": {"oni-1": 0}},
@@ -364,11 +640,26 @@ class LocalClusters(InstalledManager):
         self.assertEqual(partial["state"], "partial")
         self.assertIsNone(next(i for i in partial["instances"] if i["id"] == "asura-2")["pid"])
         self.call("instance", "start", "asura-2", "--cluster", "dev")
+        self.assertEqual(self.get("/clusters/dev")["state"], "running")
         worker("stop")
-        self.assertEqual(self.get("/clusters/dev")["instances"][0]["health"], "unknown")
+        for _ in range(2):
+            self.assertEqual(self.get("/clusters/dev")["instances"][0]["health"], "unknown")
+        events = self.get("/clusters/dev/events")["events"]
+        lost = [e for e in events if e["kind"] == "health" and e["instance"] == "yama-1"]
+        self.assertEqual([(e["health"], e["level"]) for e in lost], [("unknown", "warning")])
+        self.assertTrue(any(e["kind"] == "pool" and e["pool"] == "new" for e in events))
         worker("start", "--listen", addr)
         self.assertEqual(self.get("/clusters/dev")["cluster_id"], before["cluster_id"])
+        self.assertTrue(any(e["kind"] == "health" and e["instance"] == "yama-1" and e["health"] == "running"
+                            for e in self.call("cluster", "events", "dev")["events"]))
+        # An unreadable timeline must not interfere with process control.
+        history = self.root / "clusters/dev/events.json"
+        history.write_text("invalid")
+        self.call("cluster", "events", "dev", error="invalid_data")
+        self.assertEqual(self.get("/clusters/dev")["state"], "running")
         self.call("cluster", "stop", "dev", "--confirm", "dev")
+        self.assertEqual(self.get("/clusters/dev")["active"], 0)
+        self.assertEqual(history.read_text(), "invalid")
         self.call("cluster", "scale", "dev", "--onis", "4", error="conflict")
         self.call("cluster", "delete", "dev", "--confirm", "dev")
         self.assertFalse((remote / "nodes" / key).exists())

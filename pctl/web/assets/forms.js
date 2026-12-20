@@ -1,14 +1,23 @@
 import { errorMessage, t } from './i18n.js';
 import { $, button, esc, icon } from './ui.js';
 
-const dialog = $('#modal');
+export function subdialog(id) {
+  const dialog = document.createElement('dialog');
+  dialog.id = id;
+  dialog.setAttribute('aria-labelledby',id + '-title');
+  dialog.addEventListener('close',() => dialog.remove(),{once:true});
+  document.body.append(dialog);
+  return dialog;
+}
+
 export const nameField = (label = t.clusterName, example = t.nameExample) => `<label>${label}<input name="name" autofocus required autocomplete="off" maxlength="48"
     pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" placeholder="${example}"></label>
     <small>${t.nameHint}</small>`;
 
 export function open(title, content, submit, fn, danger = false) {
+  const dialog = $('#modal').open ? subdialog('confirmation') : $('#modal');
   dialog.innerHTML = `<form>
-    <div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2>${button('close',t.close,'close','icon-only ghost')}</div>
+    <div class="dialog-head"><h2 id="${dialog.getAttribute('aria-labelledby')}">${esc(title)}</h2>${button('close',t.close,'close','icon-only ghost')}</div>
     <div class="dialog-body">${content}<p class="alert" role="alert" hidden></p></div>
     <div class="dialog-foot">${button('close',t.cancel)}<button class="${danger?'danger':'primary'}" type="submit">${submit}</button></div>
   </form>`;
@@ -67,6 +76,37 @@ export function confirmAction(title, reason, target, submit) {
     control.disabled = true;
     input.oninput = () => { control.disabled = input.value !== target; };
   }
+}
+
+export function approveUpgrade(name, action, plan) {
+  const {agents,manager,version,build} = plan;
+  const release = (version,hash) => `<code title="SHA-256 · ${esc(hash)}">${version ? 'v' + esc(version) : t.oldBuild} · ${esc(hash.slice(0,10))}</code>`;
+  const rows = agents.map(a => `<li><code>${esc(a.addr)}</code>${release(a.version,a.build)}</li>`).join('');
+  // A deployment normally spans several machines. List its ID only once.
+  const archives = new Map();
+  for (const agent of agents) {
+    for (const id of agent.archive) {
+      if (!archives.has(id)) archives.set(id,[]);
+      archives.get(id).push(agent.addr);
+    }
+  }
+  const archive = Array.from(archives, ([id,hosts]) => `<code>${esc(id)}${hosts.length === agents.length
+    ? '' : ' · ' + hosts.map(esc).join(', ')}</code>`).join('');
+  return new Promise(resolve => {
+    let accepted = false;
+    const form = open(t.upgradeAgents + ' · ' + name, `
+      <p>${t.upgradeReason(agents.length)}</p>
+      <div class="agent-plan">
+        <div><strong>${t.targetBuild}</strong>${release(version,build)}</div>
+        <ul>${rows}</ul>
+      </div>
+      <p>${t.upgradeEffect(`<code>${esc(manager)}</code>`)}</p>
+      ${archive ? `<p class="warning">${icon('alert',18)}<span>${t.archiveEffect}${archive}</span></p>` : ''}
+      <small>${t.upgradeBackup}</small>`,
+      t.upgradeContinue[action], () => { accepted = true; });
+    form.closest('dialog').addEventListener('close', () => resolve(accepted), {once:true});
+    $('.dialog-foot [data-action=close]',form).focus({preventScroll:true});
+  });
 }
 
 export function instanceInfo(row) {

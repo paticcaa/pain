@@ -1,8 +1,10 @@
 use crate::core;
 use crate::error::{Error, Impact, Result, confirm};
-use crate::model::{Deployment, Health, Instance, Layout, Role, Status, Step, check_ip, now};
+use crate::model::{
+    Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, check_ip, now_ms,
+};
 use crate::store::{Entry, Store, available, lock};
-use crate::{node, process};
+use crate::{events, node, process};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -121,7 +123,7 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
 }
 
 pub fn view(entry: &Entry, details: bool) -> Result<Value> {
-    let deployment = entry.deployment()?;
+    let mut deployment = entry.deployment()?;
     let config = &entry.config;
     let states = statuses(entry, &entry.config.instances);
     let running = states
@@ -133,16 +135,20 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         .filter(|s| s.pid.is_some() || s.health == Health::Unknown)
         .count();
     let busy = entry.busy()?;
-    let interrupted = !busy && deployment.action.is_some();
+    let interrupted = !busy && deployment.active();
+    if interrupted {
+        deployment.interrupt();
+    }
     let pinned = core::release(&entry.bin())?;
-    let failed = !deployment.installed && (deployment.error.is_some() || interrupted);
-    let mut state = if busy {
+    let failed = !deployment.installed && deployment.error.is_some();
+    let mut state = if busy && !deployment.active() {
+        "updating"
+    } else if busy {
         match deployment.action.as_deref() {
             Some("stop") => "stopping",
             Some("start") => "starting",
             Some("restart") => "restarting",
             Some("scale") => "scaling",
-            None if deployment.installed => "updating",
             _ => "deploying",
         }
     } else if failed {
@@ -160,7 +166,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     };
     let mut topology = None;
     let mut topology_error = None;
-    if (!busy || deployment.action.is_none())
+    if (!busy || !deployment.active())
         && states
             .iter()
             .any(|s| s.instance.role == Role::Yama && s.health == Health::Running)
@@ -174,6 +180,18 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         }
     }
     let topology = topology.as_ref();
+    if !busy && deployment.installed && !interrupted {
+        let observed = states
+            .iter()
+            .map(|s| {
+                let online = topology
+                    .and_then(|t| t.member(entry, &s.instance))
+                    .map(|m| m.online);
+                (s.instance.id.clone(), (s.health, online))
+            })
+            .collect();
+        events::observe(entry, observed);
+    }
     let mut data = json!({
         "name": config.name, "endpoint": config.yama(),
         "created_at": config.created_at, "state": state, "busy": busy,
@@ -184,7 +202,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         "pool_count": topology.map(|t| t.pools.len()),
         "topology_error": topology_error,
         "core": pinned, "directory": entry.dir,
-        "error": if interrupted {Some("Previous operation interrupted".into())} else {deployment.error.clone()},
+        "error": deployment.error,
     });
     add_warning(&mut data, stop_warning(entry, &states, None, topology));
     if details {
@@ -199,8 +217,8 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
             .iter_mut()
             .zip(&config.instances)
         {
-            if busy && deployment.action.is_some() {
-                match deployment.steps.last() {
+            if busy && deployment.active() {
+                match deployment.last() {
                     Some(Step::Start(id)) if *id == i.id => row["transition"] = json!("starting"),
                     Some(Step::Stop(id)) if *id == i.id => row["transition"] = json!("stopping"),
                     _ => {}
@@ -235,7 +253,19 @@ pub fn start_local(entry: &Entry, i: &Instance) -> Result<()> {
         }
         let mut command = Command::new(&binary);
         command.args(core::args(entry, i));
-        process::spawn(&dir, &mut command)?;
+        // stdout.log is append-only. Keep output from this attempt only, and
+        // return it in the same response even when the launcher is a worker.
+        let path = dir.join("stdout.log");
+        let offset = path.symlink_metadata().map_or(0, |meta| meta.len());
+        return process::spawn(&dir, &mut command)
+            .and_then(|_| process::wait_healthy(&dir, &binary, entry.config.endpoint(i)))
+            .map_err(|error| match process::tail_from(&path, 40, offset, 8192) {
+                Ok(output) if !output.is_empty() => Error::Startup {
+                    message: error.to_string(),
+                    output,
+                },
+                _ => error,
+            });
     }
     process::wait_healthy(&dir, &binary, entry.config.endpoint(i))
 }
@@ -321,8 +351,10 @@ struct Operation<'a> {
 
 impl Operation<'_> {
     fn step(&mut self, step: Step) -> Result<()> {
-        self.progress.steps.push(step);
-        self.progress.updated_at = now();
+        self.progress.steps.push(TimedStep {
+            step,
+            started_at_ms: now_ms(),
+        });
         self.entry.save(&self.progress)
     }
 
@@ -348,7 +380,7 @@ impl Operation<'_> {
         }
     }
 
-    fn deploy(&mut self, store: &Store) -> Result<()> {
+    fn deploy(&mut self, store: &Store, action: Action, confirmation: Option<&str>) -> Result<()> {
         let entry = self.entry;
         self.step(Step::CheckPorts)?;
         for i in entry
@@ -374,7 +406,7 @@ impl Operation<'_> {
             .any(|i| entry.config.remote(i).is_some())
         {
             self.step(Step::Bootstrap)?;
-            node::prepare(entry, &entry.config.instances, false)?;
+            node::preflight(entry, &entry.config.instances, action.name(), confirmation)?;
         }
         self.step(Step::Install)?;
         core::install(entry, store)?;
@@ -407,7 +439,7 @@ impl Operation<'_> {
             .any(|i| self.entry.config.remote(i).is_some())
         {
             self.step(Step::Distribute)?;
-            node::prepare(self.entry, instances, true)?;
+            node::distribute(self.entry, instances)?;
         }
         Ok(())
     }
@@ -450,7 +482,13 @@ impl Operation<'_> {
         Ok(())
     }
 
-    fn execute(&mut self, store: &Store, action: Action, target: Option<&Instance>) -> Result<()> {
+    fn execute(
+        &mut self,
+        store: &Store,
+        action: Action,
+        target: Option<&Instance>,
+        confirmation: Option<&str>,
+    ) -> Result<()> {
         if let Some(i) = target {
             if action == Action::Stop || action == Action::Restart {
                 self.transition(i, false)?;
@@ -463,7 +501,7 @@ impl Operation<'_> {
                 self.transition(i, false)?;
             }
         } else {
-            self.deploy(store)?;
+            self.deploy(store, action, confirmation)?;
         }
         Ok(())
     }
@@ -479,8 +517,7 @@ pub fn run(
     let (entry, guard) = store.exclusive(name)?;
     let target = id.map(|id| entry.config.instance(id)).transpose()?;
     let previous = entry.deployment()?;
-    let cleaning_up =
-        action == Action::Stop && (previous.error.is_some() || previous.action.is_some());
+    let cleaning_up = action == Action::Stop && (previous.error.is_some() || previous.active());
     if !previous.installed && action != Action::Deploy && !cleaning_up {
         return Err(Error::Conflict("Deploy this cluster first".into()));
     }
@@ -517,14 +554,19 @@ pub fn run(
             )?;
         }
     }
-    perform(&entry, previous, action, |op| {
-        op.execute(store, action, target)
+    perform(&entry, previous, action, id, |op| {
+        op.execute(store, action, target, confirmation)
     })?;
     drop(guard);
     view(&entry, true)
 }
 
-pub fn scale(store: &Store, name: &str, layout: Layout) -> Result<Value> {
+pub fn scale(
+    store: &Store,
+    name: &str,
+    layout: Layout,
+    confirmation: Option<&str>,
+) -> Result<Value> {
     let (mut entry, guard) = store.exclusive(name)?;
     require_yama(&entry)?;
     let topology = core::topology(&entry)?;
@@ -535,8 +577,8 @@ pub fn scale(store: &Store, name: &str, layout: Layout) -> Result<Value> {
     }
     // Offline external registrations still own their endpoints.
     let registered = topology.nodes.iter().map(|m| m.node.endpoint);
-    let added = store.expand(&mut entry, layout, registered)?;
-    perform(&entry, entry.deployment()?, Action::Scale, |op| {
+    let added = store.expand(&mut entry, layout, registered, confirmation)?;
+    perform(&entry, entry.deployment()?, Action::Scale, None, |op| {
         op.step(Step::Targets)?;
         store.refresh_targets()?;
         op.distribute(&added)?;
@@ -551,32 +593,44 @@ pub fn scale(store: &Store, name: &str, layout: Layout) -> Result<Value> {
 
 fn perform(
     entry: &Entry,
-    previous: Deployment,
+    mut previous: Deployment,
     action: Action,
+    instance: Option<&str>,
     execute: impl FnOnce(&mut Operation) -> Result<()>,
 ) -> Result<()> {
+    if previous.active() {
+        previous.interrupt();
+        events::finish(entry, &previous);
+    }
     let mut op = Operation {
         entry,
         progress: Deployment {
             installed: previous.installed,
             action: Some(action.name().to_owned()),
-            updated_at: now(),
+            instance: instance.map(String::from),
+            started_at_ms: now_ms(),
             ..Deployment::default()
         },
     };
     entry.save(&op.progress)?;
     let result = execute(&mut op);
-    op.progress.updated_at = now();
-    op.progress.action = None;
+    // A request for approval is a preview, not a failed deployment.
+    if matches!(&result, Err(Error::Confirmation { .. })) {
+        entry.save(&previous)?;
+        return result;
+    }
+    op.progress.finished_at_ms = Some(now_ms());
     op.progress.error = result.as_ref().err().map(ToString::to_string);
+    if let Err(Error::Startup { output, .. }) = &result {
+        op.progress.output = Some(output.clone());
+    }
     // Stopping partially started processes must not hide a failed deployment.
     if action == Action::Stop && !previous.installed && result.is_ok() {
-        op.progress.error = previous
-            .error
-            .or_else(|| Some("Previous operation interrupted".into()));
-        op.progress.steps = previous.steps;
+        entry.save(&previous)?;
+    } else {
+        entry.save(&op.progress)?;
     }
-    entry.save(&op.progress)?;
+    events::finish(entry, &op.progress);
     result
 }
 
@@ -592,7 +646,7 @@ pub fn require_yama(entry: &Entry) -> Result<()> {
 pub fn require_stopped(entry: &Entry, i: &Instance) -> Result<()> {
     if process::inspect(&entry.work(i), &entry.bin().join(i.role.binary()))?.is_some() {
         return Err(Error::Conflict(format!(
-            "Stop {} before deleting it",
+            "Stop {} before moving or deleting its deployment",
             entry.config.name
         )));
     }
