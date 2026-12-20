@@ -1,0 +1,103 @@
+{% set path = page.file.src_uri %}
+{% set en = path.startswith('en/') %}
+{% set home = path in ['index.md', 'en/index.md'] %}
+{% set lang = 'en' if en else 'cn' %}
+{% set root = 'en/' if en else './' %}
+{% set prefix = lang ~ '/' %}
+{% set sections = nav.items[1 if en else 0].children[1:] %}
+{% set alternate = ('./' if en else 'en/') if home else ('cn/' if en else 'en/') ~ page.url[3:] %}
+{% macro tr(cn, english) %}{{ english if en else cn }}{% endmacro %}
+{% macro icon(name) -%}
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ 3.8 if name == 'more' else 1.8 }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icons[name] }}"/></svg>
+{%- endmacro %}
+{% macro sidebar() %}
+  {% for section in sections %}
+  <section>
+    <h2>{{ section.title }}</h2>
+    {% for entry in section.children %}
+    <a href="{{ entry.url | url }}"{% if entry.active %} aria-current="page"{% endif %}>{{ entry.title }}</a>
+    {% endfor %}
+  </section>
+  {% endfor %}
+{% endmacro %}
+{% macro toc() %}
+  <div class="outline">
+    {% for h in page.toc %}{% for item in h.children %}
+    <a href="{{ item.url }}">{{ item.title }}</a>
+    {% endfor %}{% endfor %}
+  </div>
+{% endmacro %}
+<!doctype html>
+<html lang="{{ tr('zh-CN', 'en') }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if page.meta.description %}<meta name="description" content="{{ page.meta.description | e }}">{% endif %}
+  <title>{% if not home %}{{ page.title }} · {% endif %}Pain {{ tr('官方文档','Documentation') }}</title>
+  <link rel="canonical" href="{{ page.canonical_url }}">
+  <link rel="alternate" hreflang="{{ tr('en','zh-CN') }}" href="{{ config.site_url }}{{ alternate | replace('./', '') }}">
+  <link rel="icon" href="{{ 'logo.svg' | url }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ 'docs.css' | url }}">
+  <script src="{{ 'docs.js' | url }}" defer></script>
+</head>
+<body data-root="{{ base_url }}/">
+  <a class="skip" href="#main">{{ tr('跳到正文','Skip to content') }}</a>
+  <header>
+    <nav class="wrap bar" aria-label="{{ tr('主导航','Main navigation') }}">
+      <a class="brand" href="{{ root | url }}"><img src="{{ 'logo.svg' | url }}" width="36" height="36" alt="">Pain</a>
+      <span class="divider"></span>
+      <a class="docs-link" href="{{ root | url }}">{{ tr('官方文档','Docs') }}</a>
+      <a class="wide" href="{{ (prefix ~ 'deployment/') | url }}">{{ tr('部署指南','Deployment') }}</a>
+      <a class="wide" href="{{ (prefix ~ 'sdk/') | url }}">{{ tr('SDK 参考','SDK') }}</a>
+      <button type="button" id="search-button" aria-haspopup="dialog" aria-label="{{ tr('搜索文档','Search documentation') }}" aria-keyshortcuts="/">
+        {{ icon('search') }}<span class="wide">{{ tr('搜索文档','Search docs') }}</span><kbd class="wide">/</kbd>
+      </button>
+      <a class="language" href="{{ alternate | url }}" lang="{{ tr('en','zh-CN') }}" aria-label="{{ tr('English','简体中文') }}">
+        <span class="wide">{{ icon('globe') }}{{ tr('English','简体中文') }}</span><span class="compact">{{ tr('EN','中文') }}</span>
+      </a>
+      <a class="wide github" href="{{ config.repo_url }}">GitHub {{ icon('external') }}</a>
+      <details class="menu compact">
+        <summary aria-label="{{ tr('文档导航','Browse docs') }}">{{ icon('more') }}</summary>
+        <div class="links">{{ sidebar() }}<a href="{{ config.repo_url }}">GitHub {{ icon('external') }}</a></div>
+      </details>
+    </nav>
+  </header>
+  <main id="main">
+    {% if home %}
+    {% include "home.html" %}
+    {% else %}
+    <div class="wrap reader">
+      <nav class="links wide" aria-label="{{ tr('文档导航','Documentation') }}">{{ sidebar() }}</nav>
+      <article>
+        {% if page.toc and page.toc.items[0].children %}
+        <details class="local-toc"><summary>{{ tr('本页目录','On this page') }}{{ icon('down') }}</summary>{{ toc() }}</details>
+        {% endif %}
+        {{ page.content }}
+      </article>
+      <nav class="toc" aria-label="{{ tr('本页目录','On this page') }}">
+        <h2>{{ tr('本页目录','On this page') }}</h2>{{ toc() }}
+      </nav>
+    </div>
+    {% endif %}
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <a href="{{ config.repo_url }}/tree/main">Pain &nbsp;/&nbsp; main</a>
+      <a href="{{ config.repo_url }}/issues">{{ tr('反馈问题','Issues') }}</a>
+      <a href="{{ config.repo_url }}/blob/main/LICENSE">MIT License {{ icon('external') }}</a>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="{{ tr('搜索文档','Search documentation') }}">
+    <div class="query">
+      {{ icon('search') }}
+      <input type="search" autocomplete="off" autofocus aria-label="{{ tr('关键词','Search terms') }}" placeholder="{{ tr('搜索文档、API 或命令','Search docs, APIs or commands') }}">
+      <button type="button" aria-label="{{ tr('关闭搜索','Close search') }}">{{ icon('close') }}</button>
+    </div>
+    <p role="status"></p>
+    <div class="results"></div>
+  </dialog>
+  <template id="copy"><button type="button" aria-label="{{ tr('复制代码','Copy code') }}">{{ icon('copy') }}</button></template>
+  <template id="external">{{ icon('external') }}</template>
+  <div id="feedback" role="status"></div>
+</body>
+</html>

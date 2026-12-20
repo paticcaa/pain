@@ -20,6 +20,7 @@ int main(int argc, char* argv[]) {
         pain::cleanup_tracer();
     };
 
+    //! [open-stream]
     pain::FileSystem* fs = nullptr;
     auto status = pain::FileSystem::create(FLAGS_pain_demo_filesystem.c_str(), &fs);
     if (!status.ok()) {
@@ -42,6 +43,7 @@ int main(int argc, char* argv[]) {
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
     std::cout << "opened " << FLAGS_pain_demo_pool << " " << FLAGS_pain_demo_path << std::endl;
+    //! [open-stream]
     if (!FLAGS_pain_demo_create) {
         return 0;
     }

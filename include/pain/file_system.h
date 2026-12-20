@@ -13,79 +13,48 @@ class Channel;
 
 namespace pain {
 
+/// Options for creating a pool. Yama supplies defaults for omitted settings.
 struct PoolOptions {
-    // Unspecified values use the RootServer defaults.
+    /// Replicas per partition. The default is three. Choose a positive count up to the number of online Asura
+    /// instances.
     std::optional<uint32_t> replica_count;
+    /// Absolute path prefixes in strictly increasing byte order. An empty list uses the default 12 partitions.
     std::vector<std::string> split_keys;
 };
 
-/**
- * A FileSystem connects to one cluster through a RootServer address or discovery URI.
- * The cluster can start with no pools. Each Pool has its own paths, and opening
- * a path returns a FileStream that serves as the RPC channel for FileService.
- *
- * This example creates a stream in the existing "streams" pool and calls Append.
- * To create the pool first, use fs->create_pool("streams", &pool) in place of
- * open_pool. Append currently demonstrates the API without writing chunk data.
- *
- * @code{.cpp}
- * #include <pain/pain.h>
- * #include <iostream>
- * #include <memory>
- *
- * int main(int argc, char* argv[]) {
- *     const char* uri = argc > 1 ? argv[1] : "127.0.0.1:8201";
- *     pain::FileSystem* fs = nullptr;
- *     auto status = pain::FileSystem::create(uri, &fs);
- *     if (!status.ok()) {
- *         std::cerr << "create filesystem failed: " << status.error_str() << std::endl;
- *         return 1;
- *     }
- *     std::unique_ptr<pain::FileSystem> fs_guard(fs);
- *
- *     pain::Pool* pool = nullptr;
- *     status = fs->open_pool("streams", &pool);
- *     if (!status.ok()) {
- *         std::cerr << "open pool failed: " << status.error_str() << std::endl;
- *         return 1;
- *     }
- *     std::unique_ptr<pain::Pool> pool_guard(pool);
- *
- *     pain::FileStream* file = nullptr;
- *     status = pool->open("/tmp/hello.txt", O_CREAT | O_WRONLY, &file);
- *     if (!status.ok()) {
- *         std::cerr << "open file failed: " << status.error_str() << std::endl;
- *         return 1;
- *     }
- *     std::unique_ptr<pain::FileStream> file_guard(file);
- *
- *     pain::proto::FileService::Stub stub(file);
- *     pain::Controller cntl;
- *     pain::proto::AppendRequest request;
- *     pain::proto::AppendResponse response;
- *     cntl.request_attachment().append("hello world");
- *     stub.Append(&cntl, &request, &response, nullptr);
- *     if (cntl.Failed()) {
- *         std::cerr << "append failed: " << cntl.ErrorText() << std::endl;
- *         return 1;
- *     }
- *     std::cout << "append success, offset: " << response.offset() << std::endl;
- *     return 0;
- * }
- * @endcode
- */
+/// A connection to one cluster. Use the same handle for multiple pools.
+/// Keep the returned handle in a `std::unique_ptr<pain::FileSystem>` to release it on every exit path.
 class FileSystem {
 public:
     FileSystem(const FileSystem&) = delete;
     FileSystem& operator=(const FileSystem&) = delete;
+    /// Release the connection to Yama.
     ~FileSystem();
 
+    /// Configure the connection to Yama. A cluster can have no pools when the connection is created.
+    /// @param uri A Yama address such as `127.0.0.1:8201`, `file:///absolute/path/yama.servers` or
+    /// `consul://pain-dev-yama`.
+    /// @param fs Output pointer that receives a caller-owned handle on success.
+    /// @return The channel configuration status. Pool lookup occurs when opening or creating a pool.
     static Status create(const char* uri, FileSystem** fs);
 
-    // Create the pool on the RootServer and wait for its partitions to be ready.
+    /// Create a pool with the default settings and wait for it to become ready.
+    /// @param name Pool name within this cluster.
+    /// @param pool Output pointer that receives a caller-owned pool handle on success.
+    /// @return The creation status. After a timeout, check the pool with `open_pool`.
     Status create_pool(const char* name, Pool** pool);
+
+    /// Create a pool with custom settings. Retrying with the same name and settings reuses the existing pool.
+    /// @param name Pool name within this cluster.
+    /// @param options Replica count and split keys. A different configuration for an existing name causes a conflict.
+    /// @param pool Output pointer that receives a caller-owned pool handle on success.
+    /// @return The creation status. The SDK waits up to 60 seconds after placement. A timeout preserves the placement.
     Status create_pool(const char* name, const PoolOptions& options, Pool** pool);
-    // Open an existing pool without creating it. The caller owns the returned handle.
+
+    /// Open an existing pool without creating it.
+    /// @param name Pool name within this cluster.
+    /// @param pool Output pointer that receives a caller-owned pool handle on success.
+    /// @return A failure status if the pool does not exist or is not ready.
     Status open_pool(const char* name, Pool** pool);
 
 private:

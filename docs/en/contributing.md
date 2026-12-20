@@ -75,6 +75,36 @@ For the best development experience, we recommend:
 - **Vim/Neovim** + clangd plugin
 - **Emacs** + clangd plugin
 
+## Maintain the official documentation
+
+The [official docs](https://paticcaa.github.io/pain/en/) cover the product, deployment, operation and SDK integration. Keep architecture notes and contribution instructions in the repository. For home or article layout changes, update the [Figma designs](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57) for desktop and mobile, then implement them using the shared Rinne logo and icons.
+
+- Keep guides in `docs/cn/` and `docs/en/` in sync. The Chinese home page lives at `docs/index.md`. Register matching paths in `mkdocs.yml`. Home links use navigation titles and each page’s `description` and `icon`.
+- Group SDK docs by language. Native C++ lives under `sdk/cpp/`. Add C, Python and Rust to the site when usable interfaces and examples are available.
+- Write English `///` comments immediately above public declarations in `include/pain/*.h`. Document named parameters with `@param` and non-void results with `@return` for each overload. Describe ownership and preconditions. Use a standalone `/// @internal` for internal entry points. The generator excludes private and deleted members.
+- After changing comments, use the Python environment below to run `python3 tools/docs/sdk.py`. Fill in `msgstr` in the [Chinese catalog](../../tools/docs/sdk.zh_CN.po). Stale translations, mismatched parameters and changed code spans fail the build. For behavior changes, update comments and tests together and review the semantics.
+- The example comes directly from the lines between the two `//! [open-stream]` markers in [pain_demo](../../src/examples/pain_demo/demo.cc). Validate example changes with `./z.py install`, `./z.py build pain_demo` and `./z.py test test_pctl_integration` in that order.
+
+Run the following from the repository root with Python 3.12. The site builds independently of the cluster. `test_docs` rebuilds the site and checks the reference, translations, links and search results.
+
+```bash
+python3 -m venv output/docs-env
+source output/docs-env/bin/activate
+python3 -m pip install -r tools/docs/requirements.txt
+./z.py build docs
+./z.py test test_docs
+python3 -m http.server 8000 --bind 127.0.0.1 --directory output/docs
+```
+
+In a second shell, use Node.js 20 or later and Chrome to exercise both languages. You can also set `DOCS_BROWSER_EXECUTABLE` to a Chromium executable.
+
+```bash
+npm install --prefix output/browser --no-audit --no-fund --ignore-scripts playwright@1.66.1
+NODE_PATH="$PWD/output/browser/node_modules" DOCS_BROWSER_EXECUTABLE="$(command -v google-chrome)" ./z.py test test_docs_browser
+```
+
+The [workflow](../../.github/workflows/docs.yml) attaches the site and screenshots to PR runs as `docs-preview`. After a merge into upstream `main`, it publishes the site once the documentation checks pass. A repository administrator needs to select **GitHub Actions** as the [Pages publishing source](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+
 ## Submission Standards
 
 ### Commit Message Format

@@ -1,0 +1,169 @@
+"""Regression tests for the generated reference and the published project paths."""
+
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from urllib.parse import unquote, urljoin, urlsplit
+
+from mkdocs.exceptions import PluginError
+import polib
+
+from sdk import ROOT, entries, translations, update_catalog
+from site_hooks import DEMO, demo_excerpt
+
+SITE = "https://paticcaa.github.io/pain/"
+REPO = "https://github.com/paticcaa/pain/blob/main/"
+OUTPUT = ROOT / "output/docs"
+
+
+class Reference(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.headers = Path(directory.name)
+
+    def extract(self, members):
+        header = "namespace pain {\n/// A test type.\nstruct Sample {\n" + members + "\n};\n}"
+        (self.headers / "sample.h").write_text(header)
+        return entries(self.headers)
+
+    def test_extract_each_overload_verbatim(self):
+        api = self.extract("""
+/// @param id The identifier.
+/// @return A matching item.
+static const Item* find(int id);
+/// @param key The key.
+/// @return A matching item.
+Item& find(const Key& key) const;
+/// Number of entries.
+int count = 0;
+/// @internal
+void reserved();
+Sample(const Sample&) = delete;
+private:
+int state;
+""")
+        self.assertEqual([e.name for e in api], ["Sample", "Sample::find", "Sample::find", "Sample::count"])
+        self.assertEqual(api[1].signature, "static const Item* find(int id);")
+        self.assertEqual(api[2].signature, "Item& find(const Key& key) const;")
+        self.assertEqual(api[2].comments["key"], "The key.")
+
+    def test_reject_missing_or_stale_comments(self):
+        for member in [
+            "void added();",
+            "int added;",
+            "///\nint empty;",
+            "/// @param old Old name.\nvoid f(int renamed);",
+            "/// @param extra Removed parameter.\nvoid f();",
+            "/// @param x A.\n/// @param x B.\nvoid f(int x);",
+            "/// Get the result.\nint f();",
+            "/// @return Value.\nvoid f();",
+            "/// Not a declaration.\nint f(;",
+        ]:
+            with self.subTest(member=member), self.assertRaises(PluginError):
+                self.extract(member)
+
+    def test_require_current_translations(self):
+        path = self.headers / "test.po"
+        api = self.extract("/// Use `x`.\nvoid call();")
+        update_catalog(api, path)
+        with self.assertRaises(PluginError):
+            translations(api, path)
+        catalog = polib.pofile(path)
+        catalog[0].msgstr = "测试类型。"
+        catalog[1].msgstr = "使用 `y`。"
+        catalog.save()
+        with self.assertRaises(PluginError):
+            translations(api, path)
+        catalog[1].msgstr = "使用 `x`。"
+        catalog.save()
+        self.assertEqual(translations(api, path)["Use `x`."], "使用 `x`。")
+        changed = self.extract("/// Use `x` twice.\nvoid call();")
+        with self.assertRaises(PluginError):
+            translations(changed, path)
+        update_catalog(changed, path)
+        self.assertEqual([entry.msgstr for entry in polib.pofile(path)], ["测试类型。", ""])
+
+
+class Page(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.ids = set()
+        self.links = []
+        self.cpp = []
+        self.in_cpp = False
+        self.feed(path.read_text())
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.ids.add(attrs["id"])
+        for key in ("href", "src"):
+            if key in attrs:
+                self.links.append(attrs[key])
+        if tag == "path" and not attrs.get("d"):
+            raise AssertionError("Missing Rinne icon")
+        if tag == "code" and attrs.get("class") == "language-cpp":
+            self.in_cpp = True
+            self.cpp.append("")
+
+    def handle_data(self, data):
+        if self.in_cpp:
+            self.cpp[-1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "code":
+            self.in_cpp = False
+
+
+class PublishedSite(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        subprocess.run(["./z.py", "build", "docs"], cwd=ROOT, check=True)
+        cls.pages = {path: Page(path) for path in OUTPUT.rglob("*.html")}
+
+    def check_link(self, base, link):
+        url = urljoin(base, link)
+        parsed = urlsplit(url)
+        if url.startswith(REPO):
+            path = unquote(parsed.path).removeprefix(urlsplit(REPO).path)
+            self.assertTrue((ROOT / path).is_file(), url)
+        elif parsed.netloc == urlsplit(SITE).netloc:
+            self.assertTrue(url.startswith(SITE), (base, link))
+            path = OUTPUT / unquote(parsed.path).removeprefix(urlsplit(SITE).path)
+            if parsed.path.endswith("/"):
+                path /= "index.html"
+            self.assertTrue(path.is_file(), (base, link))
+            if parsed.fragment:
+                self.assertIn(unquote(parsed.fragment), self.pages[path].ids, url)
+
+    def test_links_and_search_index(self):
+        for path, page in self.pages.items():
+            base = urljoin(SITE, path.relative_to(OUTPUT).as_posix())
+            for link in page.links:
+                self.check_link(base, link)
+        docs = json.loads((OUTPUT / "search/search_index.json").read_text())["docs"]
+        for item in docs:
+            self.check_link(SITE, item["location"])
+        for lang in ("cn", "en"):
+            self.assertFalse((OUTPUT / lang / "contributing").exists())
+            self.assertFalse((OUTPUT / lang / "cluster-and-pools").exists())
+
+    def test_same_signatures_and_example_in_both_languages(self):
+        signatures = [entry.signature for entry in entries() if entry.signature]
+        self.assertTrue(signatures)
+        snippet = demo_excerpt()
+        self.assertIn(snippet.splitlines()[0], DEMO.read_text())
+        for lang in ("cn", "en"):
+            folder = OUTPUT / lang / "sdk/cpp"
+            page = self.pages[folder / "api/index.html"]
+            self.assertEqual([block.strip() for block in page.cpp], signatures)
+            self.assertEqual([block.strip() for block in self.pages[folder / "index.html"].cpp], [snippet])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

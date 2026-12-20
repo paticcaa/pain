@@ -9,7 +9,10 @@ import json
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("pain")
 
-PCTL_SUITES = {
+EXTRA_BUILDS = {"docs": ["mkdocs", "build", "--strict"]}
+EXTRA_TESTS = {
+    "test_docs": ["python3", "tools/docs/test_docs.py"],
+    "test_docs_browser": ["node", "tools/docs/browser.cjs"],
     "test_pctl_package": ["python3", "pctl/tests/integration.py", "ManagementPackage"],
     "test_pctl_integration": ["python3", "pctl/tests/integration.py"],
     "test_pctl_network": ["python3", "pctl/tests/network.py"],
@@ -62,7 +65,8 @@ def get_targets(names, rust_default):
 
 def show_targets(args):
     modules = get_modules()
-    modules.update({name: " ".join(command[1:]) for name, command in PCTL_SUITES.items()})
+    modules.update({name: " ".join(command) for name, command in EXTRA_BUILDS.items()})
+    modules.update({name: " ".join(command[1:]) for name, command in EXTRA_TESTS.items()})
     print(json.dumps(modules, indent=4))
 
 
@@ -72,19 +76,27 @@ def run_bazel(args, action, *options):
     subprocess.run(cmd, check=True)
 
 
+def run_extra_targets(names, commands):
+    for target, command in commands.items():
+        if target in names:
+            subprocess.run(command, check=True)
+            names.remove(target)
+            if not names:
+                return True
+    return False
+
+
 def build_project(args):
+    if run_extra_targets(args.rest, EXTRA_BUILDS):
+        return
     targets = get_targets(args.rest, "pctl")
     run_bazel(args, 'build', '-s', '--verbose_failures', *targets)
     if args.install:
         print('Unimplemented')
 
 def test_project(args):
-    for target, command in PCTL_SUITES.items():
-        if target in args.rest:
-            subprocess.run(command, check=True)
-            args.rest.remove(target)
-            if not args.rest:
-                return
+    if run_extra_targets(args.rest, EXTRA_TESTS):
+        return
     targets = get_targets(args.rest, "test_pctl")
     run_bazel(args, 'test', '-s', '--verbose_failures', '--test_output=errors',
               '--cache_test_results=no', *targets)

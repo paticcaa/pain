@@ -1,0 +1,56 @@
+site_name: Pain
+site_url: https://paticcaa.github.io/pain/
+repo_url: https://github.com/paticcaa/pain
+site_dir: output/docs
+exclude_docs: |
+  cn/cluster-and-pools.md
+  */contributing.md
+theme:
+  name: null
+  custom_dir: tools/docs/theme
+  search_index_only: true
+  static_templates:
+    - 404.html
+plugins:
+  - search
+hooks:
+  - tools/docs/site_hooks.py
+watch:
+  - include/pain
+  - src/examples/pain_demo
+  - tools/docs/sdk.zh_CN.po
+  - pctl/web/assets
+markdown_extensions:
+  - attr_list
+  - sane_lists
+  - toc:
+      slugify: !!python/name:markdown.extensions.toc.slugify_unicode
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+nav:
+  - 简体中文:
+      - 首页: index.md
+      - 使用指南:
+          - 快速开始: cn/quickstart.md
+          - 部署与运维: cn/deployment.md
+          - 管理 Pool: cn/pools.md
+      - SDK:
+          - SDK 概览: cn/sdk/index.md
+          - C++ 接入示例: cn/sdk/cpp/index.md
+          - C++ API 参考: cn/sdk/cpp/api.md
+  - English:
+      - Home: en/index.md
+      - Guides:
+          - Quickstart: en/quickstart.md
+          - Deployment: en/deployment.md
+          - Manage pools: en/pools.md
+      - SDK:
+          - SDK overview: en/sdk/index.md
+          - C++ example: en/sdk/cpp/index.md
+          - C++ API reference: en/sdk/cpp/api.md
