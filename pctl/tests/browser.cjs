@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:3}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:4}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -97,7 +97,7 @@ function sdk(cluster, create) {
   if (!process.env.PCTL_BROWSER_NODES) return;
   const output = execFileSync(resolve('bazel-bin/src/examples/pain_demo/pain_demo'),[
     '--pain_demo_filesystem',cluster.endpoint,'--pain_demo_pool','streams','--pain_demo_path','/before-expansion',
-    '--pain_demo_create=' + create,'--base_tracer_otlp_http_exporter_enable=false'
+    '--pain_demo_create=' + create,'--pain_base_tracer_otlp_http_exporter_enable=false'
   ], {cwd:home,encoding:'utf8',timeout:45000,stdio:'pipe'});
   assert.match(output,/opened streams \/before-expansion/);
 }
@@ -166,6 +166,9 @@ async function verify(page) {
     }
   };
   const modal = page.locator('#modal');
+  const roleTab = role => modal.locator('#tab-' + role);
+  const roleCounts = () => modal.locator('.role-tabs .count').allTextContents();
+  const roleField = (role,flag) => modal.locator(`#flag-${role}-${flag}`);
   const row = id => page.locator('tr[data-key]').filter({hasText:id});
   async function processAction(action, id) {
     await row(id).locator('summary').click();
@@ -234,7 +237,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:3}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:4}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
@@ -325,6 +328,15 @@ async function verify(page) {
     await button('Next',modal).click();
     await modal.getByText(/Enter a machine IPv4/).waitFor();
     await shot('create-en');
+    await machine(first);
+    await button('Next',modal).click();
+    await roleTab('oni').click();
+    assert.equal(await selected(roleField('oni','pain_oni_store')),'memory://');
+    await modal.locator('#role-oni').getByText('Log level',{exact:false}).waitFor();
+    await shot('roles-en');
+    await checkMobile();
+    await shot('mobile-roles-en');
+    await page.setViewportSize({width:1440,height:960});
     await button('Cancel',modal).click();
     await language('zh-CN');
     if (!process.env.PCTL_BROWSER_NODES) await failedDeployment();
@@ -341,17 +353,61 @@ async function verify(page) {
     await modal.locator('input[name=host]').last().fill(second.name || second.host);
     await button('下一步',modal).click();
     await modal.locator('#roles-step').waitFor();
+    assert.equal(await modal.locator('[role=tabpanel]:visible').count(),1);
+    await roleTab('yama').press('ArrowRight');
+    assert.equal(await roleTab('asura').getAttribute('aria-selected'),'true');
+    assert(await modal.locator('#role-yama').isHidden());
+    const snapshot = roleField('asura','pain_asura_raft_snapshot_interval_s');
+    const search = modal.locator('#role-asura input[type=search]');
+    await snapshot.fill('-2');
+    await search.fill('election');
+    assert(await snapshot.isHidden());
+    await roleTab('oni').click();
+    await button('保存配置',modal).click();
+    assert(await snapshot.isVisible());
+    assert.match(await snapshot.evaluate(input => input.validationMessage), /整数/);
+    await snapshot.fill('60');
+    await search.fill('snapshot');
+    await roleTab('yama').click();
+    await roleTab('asura').click();
+    assert.equal(await search.inputValue(),'snapshot');
+    await search.clear();
+    const heartbeat = roleField('asura','pain_common_cluster_heartbeat_interval_ms');
+    await heartbeat.fill('5000');
+    await roleTab('oni').click();
+    await button('保存配置',modal).click();
+    assert(await heartbeat.isVisible());
+    await modal.getByText(/心跳间隔必须小于/).waitFor();
+    await heartbeat.fill('1000');
+    await choose(roleField('asura','pain_asura_log_level'),'warn');
+    await button('上一步',modal).click();
+    await button('下一步',modal).click();
+    assert.equal(await selected(roleField('asura','pain_asura_log_level')),'warn');
     await button('另存为模板',modal).click();
     await modal.locator('#template-name').fill('双机部署');
     await modal.locator('#template-name').press('Enter');
     await modal.getByText('模板已保存').waitFor();
     await choose(modal.locator('#template'),'1');
-    assert.equal(await modal.locator('#summary').textContent(), '1 Yama (RS) · 1 Asura (MS) · 1 Oni (CS)');
+    assert.equal(await snapshot.inputValue(),'30');
+    assert.deepEqual(await roleCounts(),['1','1','1']);
     await choose(modal.locator('#template'),'2');
-    assert.equal(await modal.locator('#summary').textContent(), '1 Yama (RS) · 3 Asura (MS) · 2 Oni (CS)');
+    assert.equal(await snapshot.inputValue(),'60');
+    assert.equal(await selected(roleField('asura','pain_asura_log_level')),'warn');
+    await snapshot.fill('45');
+    await modal.locator('[data-flag=pain_asura_raft_snapshot_interval_s] [data-action=reset-flag]').click();
+    assert.equal(await snapshot.inputValue(),'60');
+    assert.deepEqual(await roleCounts(),['1','3','2']);
     await shot('roles');
     await checkMobile();
     await shot('mobile-roles');
+    const body = modal.locator('.dialog-body');
+    await modal.locator('#role-asura .role-flags').evaluate(el => el.scrollIntoView({block:'start'}));
+    await shot('mobile-role-flags');
+    const position = await body.evaluate(el => el.scrollTop);
+    assert(position > 100);
+    await roleTab('yama').click();
+    await roleTab('asura').click();
+    assert.equal(await body.evaluate(el => el.scrollTop),position);
     await page.setViewportSize({width:1360,height:900});
     await modal.locator('input[name="asura-1"]').fill('8888');
     await modal.locator('input[name="asura-2"]').fill('8888');
@@ -418,7 +474,7 @@ async function verify(page) {
     }
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
     await button('下一步',modal).click();
-    assert.equal(await modal.locator('#summary').textContent(), '1 Yama (RS) · 3 Asura (MS) · 1 Oni (CS)');
+    assert.deepEqual(await roleCounts(),['1','3','1']);
     await modal.locator('#template').click();
     assert(await page.getByRole('option',{name:/双机部署/}).isDisabled());
     await page.keyboard.press('End');
@@ -431,19 +487,28 @@ async function verify(page) {
     await shot('machines');
     await button('下一步',modal).click();
     await choose(modal.locator('#template'),'2');
+    await roleTab('asura').click();
+    await choose(roleField('asura','pain_asura_log_level'),'info');
+    assert.equal(await modal.locator('[data-flag=pain_asura_log_level] small').innerText(),'模板值 warn');
+    await shot('role-override');
+    await roleTab('oni').click();
     await modal.locator('input[name="oni-hosts"][value="0"]').uncheck();
-    assert.equal(await modal.locator('#summary').textContent(), '1 Yama (RS) · 3 Asura (MS) · 1 Oni (CS)');
+    assert.deepEqual(await roleCounts(),['1','3','1']);
     await shot('placement');
     await button('保存配置',modal).click();
     await status('待部署');
     assert.equal((await clusters('/dev')).active,0);
     await button('启动参数', row('asura-2')).click();
-    await modal.getByText(/--common_cluster_rs_address=file:/).waitFor();
+    await modal.getByText(/--pain_common_cluster_rs_address=file:/).waitFor();
     await button('知道了', modal).click();
     await page.locator('.page-title summary').click();
     await button('编辑配置').click();
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
     await button('下一步',modal).click();
+    await roleTab('asura').click();
+    assert.equal(await snapshot.inputValue(),'60');
+    assert.equal(await selected(roleField('asura','pain_asura_log_level')),'info');
+    assert(await modal.locator('[data-flag=pain_asura_log_level] [data-action=reset-flag]').isVisible());
     assert.equal(await modal.locator('[name="asura-count-0"]').inputValue(), '2');
     assert.equal(await modal.locator('[name="asura-count-1"]').inputValue(), '1');
     assert.equal(await modal.locator('[name="tracing"]').isChecked(), false);
@@ -475,6 +540,42 @@ async function verify(page) {
     assert.equal(deployed.core.version,deployed.config.package.version);
     if (!process.env.PCTL_BROWSER_PACKAGE) assert.equal(deployed.core.version,'0.2.0-browser');
     assert.equal(await page.title(), 'dev · Pain');
+    assert.equal(deployed.config.template_flags.asura.pain_asura_log_level,'warn');
+    assert.equal(deployed.config.flags.asura.pain_asura_log_level,'info');
+    const flags = '/dev/instances/asura-3/flags';
+    await processAction('Runtime settings','asura-3');
+    await modal.locator('#flag-current').waitFor();
+    assert.equal(await selected(modal.locator('#flag-name')),'pain_asura_log_level');
+    assert(await button('Restore role value',modal).isDisabled());
+    assert.equal(await modal.locator('#flag-current').innerText(),'info');
+    assert(await button('Apply changes',modal).isDisabled());
+    await choose(modal.locator('#flag-value'),'debug');
+    assert.equal(await modal.locator('[name=persist]').isChecked(),false);
+    await shot('runtime-en');
+    await checkMobile();
+    await shot('mobile-runtime-en');
+    await page.setViewportSize({width:1440,height:960});
+    // A concurrent operator changed the flag after this dialog was opened.
+    const other = await page.request.post(url + '/api/v1/clusters' + flags,{
+      headers:{'X-Pctl':'1',Origin:url},
+      data:{name:'pain_asura_log_level',value:'warn',expected:'info',persist:false,
+        pid:deployed.instances.find(i => i.id === 'asura-3').pid}
+    });
+    assert(other.ok(),await other.text());
+    await button('Apply changes',modal).click();
+    await button('Refresh now',modal).click();
+    await modal.locator('#flag-current').waitFor();
+    assert.equal(await modal.locator('#flag-current').innerText(),'warn');
+    assert.equal(await selected(modal.locator('#flag-value')),'warn');
+    assert(await button('Apply changes',modal).isDisabled());
+    await choose(modal.locator('#flag-value'),'debug');
+    await button('Apply changes',modal).click();
+    await modal.waitFor({state:'hidden'});
+    const temporary = await clusters(flags);
+    assert.equal(temporary.pid,deployed.instances.find(i => i.id === 'asura-3').pid);
+    const level = temporary.flags.find(f => f.name === 'pain_asura_log_level');
+    assert.equal(level.value,'debug');
+    assert.equal(level.startup,'info');
     await button('Create pool').click();
     await modal.getByText('12 partitions · 36 replicas').waitFor();
     await modal.getByText('Custom path split keys').click();
@@ -485,6 +586,22 @@ async function verify(page) {
     await language('zh-CN');
     await status('运行中');
     assert.equal(await page.locator('tr[data-key]').count(),5);
+    await processAction('运行时配置','asura-3');
+    await modal.locator('[name=persist]').check();
+    await page.waitForResponse(r => r.url().endsWith('/clusters/dev') && r.request().method() === 'GET');
+    assert(await modal.locator('[name=persist]').isChecked());
+    await shot('runtime');
+    await button('应用修改',modal).click();
+    await modal.waitFor({state:'hidden'});
+    assert.equal((await clusters(flags)).flags.find(f => f.name === 'pain_asura_log_level').startup,'debug');
+    await processAction('运行时配置','asura-3');
+    await button('恢复角色值',modal).click();
+    await modal.getByText(/清除 asura-3 的此项覆盖/).waitFor();
+    assert.equal(await selected(modal.locator('#flag-value')),'info');
+    assert(await modal.locator('[name=persist]').isChecked());
+    await button('应用修改',modal).click();
+    await modal.waitFor({state:'hidden'});
+    assert.equal((await clusters(flags)).flags.find(f => f.name === 'pain_asura_log_level').startup,'info');
     await page.getByText(/集群已初始化/).waitFor();
     assert.equal(await page.locator('small.heartbeat').count(), 4);
     await button('创建 Pool').click();
@@ -651,8 +768,10 @@ async function verify(page) {
     await modal.getByText(/不能使用同一个端口/).waitFor();
     await local.uncheck();
     for (const role of ['asura','oni']) {
+      await roleTab(role).click();
       await modal.locator(`input[name="${role}-hosts"][value="2"]`).check();
     }
+    await roleTab('asura').click();
     assert.equal(await modal.locator('#summary').textContent(),'1 Yama (RS) · 4 Asura (MS) · 2 Oni (CS)');
     const msPort = 18501;
     await modal.locator('[name="asura-4"]').fill(String(msPort));
@@ -678,6 +797,7 @@ async function verify(page) {
     assert.equal(after.cluster_id,before.cluster_id);
     assert.equal(after.pools[0].id,before.pools[0].id);
     assert.equal(after.instances.find(i => i.id === 'asura-4').endpoint,third.host + ':' + msPort);
+    assert(after.instances.find(i => i.id === 'asura-4').args.includes('--pain_asura_raft_snapshot_interval_s=60'));
     assert.equal(after.instances.find(i => i.id === 'oni-2').endpoint.split(':')[0],third.host);
     for (const old of before.instances) {
       assert.equal(after.instances.find(i => i.id === old.id).pid,old.pid);

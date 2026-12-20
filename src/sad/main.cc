@@ -35,7 +35,7 @@ int main(int argc, char* argv[]) {
     logging::SetLogSink(&s_spdlog_sink);
     PLOG_WARN(("desc", "sad start"));
     if (pain::sad::program().get<bool>("--no-trace-export")) {
-        FLAGS_base_tracer_otlp_http_exporter_enable = false;
+        FLAGS_pain_base_tracer_otlp_http_exporter_enable = false;
     }
     pain::init_tracer("sad");
     auto cleanup_tracer = pain::make_scope_exit([] {

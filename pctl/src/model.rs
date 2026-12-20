@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::flags::RoleFlags;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -192,6 +193,11 @@ pub struct Cluster {
     pub deployment_id: String,
     pub machines: Vec<Machine>,
     pub tracing: bool,
+    /// Snapshot the template so editing or deleting it cannot affect a cluster.
+    #[serde(default, skip_serializing_if = "RoleFlags::is_empty")]
+    pub template_flags: RoleFlags,
+    #[serde(default, skip_serializing_if = "RoleFlags::is_empty")]
+    pub flags: RoleFlags,
     /// The uploaded distribution for first deployment, if selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<Package>,
@@ -225,6 +231,7 @@ impl Cluster {
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_name(name)?;
         validate_machines(&self.machines)?;
+        crate::flags::validate(&self.template_flags, &self.flags)?;
         validate_name(&self.deployment_id)?;
         if let Some(package) = &self.package {
             crate::package::validate_id(&package.id)?;
@@ -272,6 +279,8 @@ pub fn validate_counts(yamas: usize, asuras: usize, onis: usize) -> Result<()> {
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub tracing: Option<bool>,
+    pub template_flags: Option<RoleFlags>,
+    pub flags: Option<RoleFlags>,
     pub package: Option<String>,
     pub layout: Layout,
 }

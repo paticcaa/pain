@@ -429,3 +429,128 @@ fn instance_logs_only_expose_permitted_files() {
         "not_found",
     );
 }
+
+#[test]
+fn role_flags_resolve_once_and_survive_edit_and_copy_without_a_core() {
+    let cat = Catalog::new();
+    let template = r#"{"asura":{"pain_asura_log_level":"warn","pain_asura_raft_snapshot_interval_s":"60"},"oni":{"pain_common_cluster_heartbeat_interval_ms":"700"}}"#;
+    let saved = cat.ok(&[
+        "template",
+        "create",
+        "quiet",
+        "--roles",
+        r#"[{"yama":1,"asura":3,"oni":1}]"#,
+        "--flags",
+        template,
+    ]);
+    let values = &saved["templates"][0]["flags"];
+    let overrides =
+        r#"{"asura":{"pain_asura_log_level":"debug"},"yama":{"pain_yama_log_level":"error"}}"#;
+    let draft = cat.ok(&[
+        "cluster",
+        "create",
+        "dev",
+        "--machine",
+        "127.0.0.1",
+        "--template-flags",
+        &values.to_string(),
+        "--flags",
+        overrides,
+    ]);
+    cat.ok(&["template", "delete", "quiet"]);
+    assert_eq!(draft["config"]["template_flags"], *values);
+    let edited = cat.ok(&["cluster", "edit", "dev", "--asuras", "4"]);
+    let copy = cat.ok(&["cluster", "copy", "dev", "copy"]);
+    for cluster in [draft, edited, copy] {
+        for row in cluster["instances"].as_array().unwrap() {
+            let args: Vec<_> = row["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let mut names = std::collections::HashSet::new();
+            assert!(
+                args.iter()
+                    .all(|s| names.insert(s.split_once('=').unwrap().0))
+            );
+            match row["role"].as_str().unwrap() {
+                "asura" => {
+                    assert!(args.contains(&"--pain_asura_log_level=debug"));
+                    assert!(args.contains(&"--pain_asura_raft_snapshot_interval_s=60"));
+                    assert!(args.contains(&"--pain_common_cluster_heartbeat_interval_ms=1000"));
+                }
+                "oni" => assert!(args.contains(&"--pain_common_cluster_heartbeat_interval_ms=700")),
+                "yama" => assert!(args.contains(&"--pain_yama_log_level=error")),
+                other => panic!("unknown role {other}"),
+            }
+        }
+    }
+    let reset = cat.ok(&["cluster", "edit", "dev", "--flags", "{}"]);
+    assert!(
+        reset["instances"][1]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--pain_asura_log_level=warn")
+    );
+    cat.fails(
+        &[
+            "instance",
+            "flags",
+            "asura-1",
+            "--cluster",
+            "dev",
+            "--persist",
+        ],
+        "invalid_argument",
+    );
+}
+
+#[test]
+fn invalid_flags_never_replace_a_draft_or_create_a_template() {
+    let cat = Catalog::new();
+    let old = cat.draft();
+    for flags in [
+        r#"{"other":{"enable_rpcz":"false"}}"#,
+        r#"{"asura":{"pain_oni_log_level":"info"}}"#,
+        r#"{"asura":{"pain_asura_listen_address":"127.0.0.1:9999"}}"#,
+        r#"{"asura":{"pain_asura_data_path":"/tmp/shared"}}"#,
+        r#"{"oni":{"pain_common_cluster_rs_address":"127.0.0.1:8201"}}"#,
+        r#"{"oni":{"pain_oni_store":"local://../outside"}}"#,
+        r#"{"yama":{"flagfile":"/tmp/flags"}}"#,
+        r#"{"yama":{"pain_yama_log_level":"verbose"}}"#,
+        r#"{"yama":{"pain_yama_heartbeat_timeout_ms":"1000"}}"#,
+        r#"{"asura":{"pain_common_cluster_heartbeat_interval_ms":"0"}}"#,
+        r#"{"asura":{"pain_asura_raft_disable_cli":"yes"}}"#,
+        r#"{"asura":{"pain_asura_raft_election_timeout_ms":"010"}}"#,
+        r#"{"oni":{"pain_oni_idle_timeout_s":"-2"}}"#,
+        r#"{"oni":{"pain_oni_idle_timeout_s":"2147483648"}}"#,
+        r#"{"oni":{"pain_oni_idle_timeout_s":123}}"#,
+        r#"{"oni":{"pain_oni_log_level":"warn\n--help"}}"#,
+    ] {
+        cat.fails(
+            &["cluster", "edit", "dev", "--flags", flags],
+            "invalid_argument",
+        );
+        cat.fails(
+            &[
+                "template",
+                "create",
+                "bad",
+                "--roles",
+                r#"[{"yama":1,"asura":3,"oni":1}]"#,
+                "--flags",
+                flags,
+            ],
+            "invalid_argument",
+        );
+    }
+    assert_eq!(cat.ok(&["cluster", "show", "dev"])["config"], old["config"]);
+    assert!(
+        cat.ok(&["template", "list"])["templates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

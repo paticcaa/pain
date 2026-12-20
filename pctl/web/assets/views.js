@@ -179,6 +179,9 @@ function instance(c, row) {
   const draft = c.state === 'draft';
   const extra = [];
   if (!draft) extra.push(button('args',t.arguments,null,'ghost',c.name,row.id));
+  if (!c.busy && c.installed && row.health === 'running') {
+    extra.push(button('flags',t.runtimeFlags,'edit','ghost',c.name,row.id));
+  }
   if (!c.busy && c.installed && row.health !== 'unknown') {
     if (active) {
       extra.push(button('restart',t.restart,'refresh','ghost',c.name,row.id));

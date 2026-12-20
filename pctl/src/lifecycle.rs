@@ -4,7 +4,7 @@ use crate::model::{
     Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, check_ip, now_ms,
 };
 use crate::store::{Entry, Store, available, lock};
-use crate::{events, node, process};
+use crate::{events, flags, node, process};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -40,7 +40,7 @@ fn inactive(entry: &Entry, instance: &Instance) -> Status {
         uptime_seconds: None,
         error: None,
         directory: Default::default(),
-        args: core::args(entry, instance),
+        args: core::args(entry, instance, Default::default()),
     }
 }
 
@@ -48,6 +48,15 @@ pub fn local_status(entry: &Entry, instance: &Instance) -> Status {
     let dir = entry.work(instance);
     let mut result = inactive(entry, instance);
     result.directory = dir.clone();
+    match flags::instance_values(entry, instance) {
+        Ok(values) if !values.is_empty() => result.args = core::args(entry, instance, values),
+        Ok(_) => {}
+        Err(error) => {
+            // A damaged override must not hide a running process or prevent a stop.
+            result.args.clear();
+            result.error = Some(error.to_string());
+        }
+    }
     match process::inspect(&dir, &entry.bin().join(instance.role.binary())) {
         Ok(Some(task)) => {
             result.pid = Some(task.pid);
@@ -113,6 +122,8 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
                     }
                     Err(e) => {
                         row.health = Health::Unknown;
+                        // Only the owning worker knows this instance's restart overrides.
+                        row.args.clear();
                         row.error = Some(e.to_string());
                     }
                 }
@@ -252,7 +263,7 @@ pub fn start_local(entry: &Entry, i: &Instance) -> Result<()> {
             )));
         }
         let mut command = Command::new(&binary);
-        command.args(core::args(entry, i));
+        command.args(core::args(entry, i, flags::instance_values(entry, i)?));
         // stdout.log is append-only. Keep output from this attempt only, and
         // return it in the same response even when the launcher is a worker.
         let path = dir.join("stdout.log");

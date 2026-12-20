@@ -279,6 +279,14 @@ impl Store {
             tracing: settings
                 .tracing
                 .unwrap_or_else(|| template.is_some_and(|c| c.tracing)),
+            template_flags: settings
+                .template_flags
+                .or_else(|| template.map(|c| c.template_flags.clone()))
+                .unwrap_or_default(),
+            flags: settings
+                .flags
+                .or_else(|| template.map(|c| c.flags.clone()))
+                .unwrap_or_default(),
             package,
             instances,
         };

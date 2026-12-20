@@ -79,6 +79,7 @@ function description(event) {
     case 'step': return stepMessage(event.step);
     case 'finish': return operationLabel(event.operation) + ' · ' + summary(event.operation);
     case 'copy': return labels.copy(event.source);
+    case 'flag': return labels.flag(event.flag,event.persist,event.error);
     case 'health': return labels.health(t.states[event.health]);
     case 'heartbeat': return event.online ? t.online : t.offline;
     case 'agent_upgrade': return event.error ? t.upgradeFailed : t.upgradeComplete;

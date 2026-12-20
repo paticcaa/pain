@@ -77,6 +77,7 @@ fn manager_routes() -> Router<Console> {
         .route("/events.js", js(include_str!("../assets/events.js")))
         .route("/views.js", js(include_str!("../assets/views.js")))
         .route("/forms.js", js(include_str!("../assets/forms.js")))
+        .route("/flags.js", js(include_str!("../assets/flags.js")))
         .route("/logs.js", js(include_str!("../assets/logs.js")))
         .route(
             "/logo.svg",
@@ -108,6 +109,10 @@ fn manager_routes() -> Router<Console> {
         .route("/api/v1/clusters/:name/pools/:pool", get(api::show_pool))
         .route("/api/v1/clusters/:name/:action", post(api::cluster_action))
         .route("/api/v1/clusters/:name/instances/:id/logs", get(api::logs))
+        .route(
+            "/api/v1/clusters/:name/instances/:id/flags",
+            get(api::flags).post(api::set_flag),
+        )
         .route(
             "/api/v1/clusters/:name/instances/:id/:action",
             post(api::instance_action),

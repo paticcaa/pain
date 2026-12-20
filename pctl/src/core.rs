@@ -1,6 +1,7 @@
 //! The adapter for the Pain binary distribution. Keep gflags, sad's JSON
 //! format and the supported core contract out of the generic lifecycle code.
 use crate::error::{Error, Result};
+use crate::flags::{self, Values};
 use crate::model::{Instance, Release, Role};
 use crate::store::{Entry, Store, read_json};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 3;
+const MANAGEMENT_API: u32 = 4;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -73,16 +74,15 @@ pub fn install(entry: &Entry, store: &Store) -> Result<()> {
     Ok(())
 }
 
-pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
+pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String> {
     let module = instance.role.binary();
     let mut args = vec![
         format!(
-            "--{module}_listen_address={}",
+            "--pain_{module}_listen_address={}",
             entry.config.endpoint(instance)
         ),
-        format!("--{module}_log_level=info"),
         format!(
-            "--base_tracer_otlp_http_exporter_enable={}",
+            "--pain_base_tracer_otlp_http_exporter_enable={}",
             entry.config.tracing
         ),
     ];
@@ -92,8 +92,19 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
         } else {
             format!("file://{}", entry.dir.join(DISCOVERY).display())
         };
-        args.push(format!("--common_cluster_rs_address={address}"));
+        args.push(format!("--pain_common_cluster_rs_address={address}"));
     }
+    let mut values = flags::resolve(
+        instance.role,
+        &entry.config.template_flags,
+        &entry.config.flags,
+    );
+    values.extend(overrides);
+    args.extend(
+        values
+            .into_iter()
+            .map(|(name, value)| format!("--{name}={value}")),
+    );
     args
 }
 

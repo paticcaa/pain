@@ -88,11 +88,14 @@ pub async fn templates(State(app): State<Console>) -> Reply {
     app.call(vec!["template".into(), "list".into()]).await
 }
 
+type RoleFlags = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
     name: String,
     roles: Option<Vec<BTreeMap<String, u8>>>,
+    flags: Option<RoleFlags>,
 }
 
 pub async fn template_action(
@@ -102,8 +105,13 @@ pub async fn template_action(
 ) -> Reply {
     let mut args = vec!["template".into(), action.clone()];
     match (action.as_str(), form.roles) {
-        ("create", Some(roles)) => args.push(format!("--roles={}", json!(roles))),
-        ("delete", None) => (),
+        ("create", Some(roles)) => {
+            args.push(format!("--roles={}", json!(roles)));
+            if let Some(flags) = form.flags {
+                args.push(format!("--flags={}", json!(flags)));
+            }
+        }
+        ("delete", None) if form.flags.is_none() => (),
         _ => return invalid(),
     }
     args.extend(["--".into(), form.name]);
@@ -171,7 +179,7 @@ pub async fn node_action(
     if !ident(&key)
         || !matches!(
             op["action"].as_str(),
-            Some("check" | "status" | "start" | "stop" | "logs" | "delete")
+            Some("check" | "status" | "start" | "stop" | "logs" | "flags" | "delete")
         )
     {
         return invalid();
@@ -278,6 +286,8 @@ pub struct Form {
     machines: Vec<Machine>,
     placements: BTreeMap<String, String>,
     tracing: Option<bool>,
+    template_flags: Option<RoleFlags>,
+    flags: Option<RoleFlags>,
     asuras: Option<u16>,
     onis: Option<u16>,
     ports: BTreeMap<String, u16>,
@@ -298,6 +308,12 @@ impl Form {
         }
         if let Some(enabled) = self.tracing {
             args.push(format!("--tracing={enabled}"));
+        }
+        if let Some(flags) = &self.template_flags {
+            args.push(format!("--template-flags={}", json!(flags)));
+        }
+        if let Some(flags) = &self.flags {
+            args.push(format!("--flags={}", json!(flags)));
         }
         self.layout(args);
     }
@@ -344,7 +360,9 @@ pub async fn cluster_action(
     Path((name, action)): Path<(String, String)>,
     Json(form): Json<Form>,
 ) -> Reply {
-    if !ident(&name) {
+    if !ident(&name)
+        || (action != "edit" && (form.flags.is_some() || form.template_flags.is_some()))
+    {
         return invalid();
     }
     let mut args = vec!["cluster".into(), action.clone(), name];
@@ -439,6 +457,59 @@ pub async fn instance_action(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct FlagChange {
+    name: String,
+    value: String,
+    persist: bool,
+    pid: u32,
+    expected: String,
+}
+
+pub async fn flags(app: State<Console>, path: Path<(String, String)>) -> Reply {
+    instance_flags(app, path, None).await
+}
+
+pub async fn set_flag(
+    app: State<Console>,
+    path: Path<(String, String)>,
+    Json(change): Json<FlagChange>,
+) -> Reply {
+    instance_flags(app, path, Some(change)).await
+}
+
+async fn instance_flags(
+    State(app): State<Console>,
+    Path((name, id)): Path<(String, String)>,
+    change: Option<FlagChange>,
+) -> Reply {
+    if !ident(&name) || !ident(&id) {
+        return invalid();
+    }
+    let mut args = vec![
+        "instance".into(),
+        "flags".into(),
+        id,
+        "--cluster".into(),
+        name,
+    ];
+    if let Some(change) = change {
+        if !ident(&change.name) {
+            return invalid();
+        }
+        args.extend([
+            format!("--set={}={}", change.name, change.value),
+            format!("--pid={}", change.pid),
+            format!("--expected={}", change.expected),
+        ]);
+        if change.persist {
+            args.push("--persist".into());
+        }
+    }
+    app.call(args).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LogOptions {
     source: Option<String>,
     tail: Option<u16>,
@@ -478,6 +549,30 @@ fn edit_forwards_explicit_false_and_omits_unspecified_settings() {
     let mut args = Vec::new();
     form.settings(&mut args);
     assert_eq!(args, ["--tracing=false", "--port=asura-1=8501"]);
+}
+
+#[test]
+fn role_flags_keep_template_values_separate_and_allow_resetting_overrides() {
+    let form: Form = serde_json::from_value(json!({
+        "template_flags": {"asura": {"pain_asura_log_level": "warn"}},
+        "flags": {}
+    }))
+    .unwrap();
+    let mut args = Vec::new();
+    form.settings(&mut args);
+    assert_eq!(
+        args,
+        [
+            r#"--template-flags={"asura":{"pain_asura_log_level":"warn"}}"#,
+            "--flags={}"
+        ]
+    );
+    assert!(
+        serde_json::from_value::<Form>(json!({
+            "flags": {"asura": {"pain_asura_raft_disable_cli": false}}
+        }))
+        .is_err()
+    );
 }
 
 #[test]

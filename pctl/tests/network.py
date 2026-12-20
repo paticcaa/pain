@@ -72,8 +72,9 @@ class PrivateNetwork(unittest.TestCase):
 
         self.assertEqual(request("")["clusters"], [])
         machines = [{"host": host}, remote]
-        draft = request("", {"name": "dev", "machines": machines, "placements": {
-            "asura-3": remote["host"], "oni-1": remote["host"]}})
+        draft = request("", {"name": "dev", "machines": machines,
+                             "placements": {"asura-3": remote["host"], "oni-1": remote["host"]},
+                             "template_flags": {"asura": {"pain_asura_log_level": "warn"}}})
         self.assertEqual(draft["config"]["machines"][0]["host"], host)
         self.assertEqual(len({host, remote["host"], extra["host"]}), 3)
         deployed = request("/dev/deploy", {})
@@ -84,6 +85,12 @@ class PrivateNetwork(unittest.TestCase):
         self.assertTrue(deployed["initialized"])
         self.assertEqual(deployed["pools"], [])
         self.assertEqual(deployed["instances"][-1]["endpoint"].split(":")[0], remote["host"])
+        path = "/dev/instances/asura-3/flags"
+        original = request(path)
+        changed = request(path, {"name": "pain_asura_log_level", "value": "info", "expected": "warn",
+                                 "pid": original["pid"], "persist": True})
+        level = next(f for f in changed["flags"] if f["name"] == "pain_asura_log_level")
+        self.assertEqual((level["value"], level["startup"], level["role_value"]), ("info", "info", "warn"))
         pool = pctl("pool", "create", "default", "--cluster", "dev")
         self.assertTrue(pool["ready"])
         self.assertTrue(any(p.startswith(remote["host"] + ":") for p in pool["partitions"][0]["peers"]))
@@ -93,6 +100,8 @@ class PrivateNetwork(unittest.TestCase):
         self.assertEqual(expanded["cluster_id"], deployed["cluster_id"])
         self.assertEqual(expanded["pools"][0]["id"], pool["id"])
         current = {i["id"]: i for i in expanded["instances"]}
+        self.assertIn("--pain_asura_log_level=info", current["asura-3"]["args"])
+        self.assertIn("--pain_asura_log_level=warn", current["asura-4"]["args"])
         for name in ["asura-4", "oni-2"]:
             self.assertTrue(current[name]["endpoint"].startswith(extra["host"] + ":"))
             self.assertTrue(current[name]["membership"]["online"])
@@ -101,7 +110,7 @@ class PrivateNetwork(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             client = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
                                      "--pain_demo_filesystem", deployed["endpoint"],
-                                     "--base_tracer_otlp_http_exporter_enable=false"],
+                                     "--pain_base_tracer_otlp_http_exporter_enable=false"],
                                     cwd=tmp, timeout=45, text=True, capture_output=True)
             self.assertEqual(client.returncode, 0, (client.stdout, client.stderr))
             self.assertIn("opened default /hello.txt", client.stdout)

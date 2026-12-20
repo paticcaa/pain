@@ -7,8 +7,8 @@
 #include "common/cluster/range.h"
 #include "common/rocksdb_store.h"
 
-DEFINE_bool(asura_raft_disable_cli, false, "Disallow raft_cli access to this node");
-DEFINE_int32(asura_raft_snapshot_interval_s, 30, "Interval between snapshots in seconds");
+DEFINE_bool(pain_asura_raft_disable_cli, false, "Disallow raft_cli access to this node");
+DEFINE_int32(pain_asura_raft_snapshot_interval_s, 30, "Interval between snapshots in seconds");
 
 namespace pain::asura {
 
@@ -70,11 +70,11 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     const auto base = fmt::format("{}/{}", _data_path, group);
     options.election_timeout_ms = _election_timeout_ms;
     options.node_owns_fsm = false;
-    options.snapshot_interval_s = FLAGS_asura_raft_snapshot_interval_s;
+    options.snapshot_interval_s = FLAGS_pain_asura_raft_snapshot_interval_s;
     options.log_uri = "local://" + base + "/log";
     options.raft_meta_uri = "local://" + base + "/raft_meta";
     options.snapshot_uri = "local://" + base + "/snapshot";
-    options.disable_cli = FLAGS_asura_raft_disable_cli;
+    options.disable_cli = FLAGS_pain_asura_raft_disable_cli;
     common::RocksdbStorePtr store;
     auto status = common::RocksdbStore::open((base + "/db").c_str(), &store);
     if (!status.ok()) {

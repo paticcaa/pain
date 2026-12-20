@@ -1,12 +1,12 @@
 #include "oni/bank.h"
 #include <pain/base/plog.h>
 
-DEFINE_string(oni_store, "memory://", "The path to store the data of oni");
+DEFINE_string(pain_oni_store, "memory://", "The path to store the data of oni");
 
 namespace pain::oni {
 
 Bank& Bank::instance() {
-    static Bank s_bank(Store::create(FLAGS_oni_store.c_str()));
+    static Bank s_bank(Store::create(FLAGS_pain_oni_store.c_str()));
     return s_bank;
 }
 

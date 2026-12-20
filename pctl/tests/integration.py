@@ -96,8 +96,8 @@ class InstalledManager(unittest.TestCase):
         self.assertFalse((Path(result["instances"][0]["directory"]) / "data").exists())
         for node in result["instances"]:
             module = node["role"]
-            self.assertIn(f"--{module}_listen_address={node['endpoint']}", node["args"])
-            self.assertIn(f"--{module}_log_level=info", node["args"])
+            self.assertIn(f"--pain_{module}_listen_address={node['endpoint']}", node["args"])
+            self.assertIn(f"--pain_{module}_log_level=info", node["args"])
         for node in result["instances"][1:]:
             member = node["membership"]
             self.assertTrue(member["online"])
@@ -121,7 +121,7 @@ class InstalledManager(unittest.TestCase):
                                  "--pain_demo_filesystem", uri, "--pain_demo_pool", pool,
                                  "--pain_demo_path", path,
                                  f"--pain_demo_create={str(create).lower()}",
-                                 "--base_tracer_otlp_http_exporter_enable=false"],
+                                 "--pain_base_tracer_otlp_http_exporter_enable=false"],
                                 cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0 if success else 1, (result.stdout, result.stderr))
         if success:
@@ -398,7 +398,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=3, extra=None, skip=None):
+        def archive(*, api=4, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -425,7 +425,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=2), 409)
+        self.post(upload, archive(api=3), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -524,9 +524,10 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
 
 
 class LocalClusters(InstalledManager):
-    def check_registration_log(self, cluster):
+    def check_registration_log(self, cluster, expected=None):
         # Yama may finish registration before the async logger's next flush.
-        expected = sum(i["role"] != "yama" for i in cluster["instances"])
+        if expected is None:
+            expected = sum(i["role"] != "yama" for i in cluster["instances"])
         deadline = time.monotonic() + 5
         while True:
             log = self.call("instance", "logs", "yama-1", "--cluster", cluster["name"])["text"]
@@ -536,6 +537,120 @@ class LocalClusters(InstalledManager):
             time.sleep(.1)
         self.assertEqual(count, expected, log)
         self.assertNotIn("hget failed", log)
+
+    def test_template_overrides_and_live_flags(self):
+        self.start_console()
+        template = {"name": "quiet", "roles": [{"yama": 1, "asura": 2, "oni": 1}],
+                    "flags": {"yama": {"pain_yama_log_level": "warn"},
+                              "oni": {"pain_oni_store": "local://data"},
+                              "asura": {"pain_asura_log_level": "warn", "pain_asura_raft_snapshot_interval_s": "60"}}}
+        self.post("/templates/create", {**template, "flags": {"oni": {"pain_yama_log_level": "info"}}}, 400)
+        self.post("/templates/create", template)
+        listing = self.get("/templates")
+        self.assertEqual(listing["templates"], [template])
+        self.assertTrue(any(s["name"] == "pain_asura_log_level" and s["runtime"] for s in listing["flag_specs"]["asura"]))
+        draft = self.post("/clusters", {"name": "dev", "machines": [{"host": "127.0.0.1"}], "asuras": 2,
+                                         "template_flags": template["flags"], "flags": {"asura": {"pain_asura_log_level": "info"}}})
+        self.post("/templates/delete", {"name": "quiet"})
+        path = "/clusters/dev/instances/asura-1/flags"
+        self.call("instance", "flags", "asura-1", "--cluster", "dev", error="conflict")
+        running = self.post("/clusters/dev/deploy", {})
+        self.assertEqual(running["state"], "running")
+        self.assertEqual(running["config"], draft["config"])
+        self.assertTrue((self.root / "clusters/dev/oni-1/data").is_dir())
+        for row in running["instances"][1:3]:
+            args = Path(f"/proc/{row['pid']}/cmdline").read_bytes().decode().split("\0")
+            self.assertEqual([a for a in args if a.startswith("--pain_asura_log_level=")], ["--pain_asura_log_level=info"])
+            self.assertIn("--pain_asura_raft_snapshot_interval_s=60", args)
+        first = self.get(path)
+        pid = first["pid"]
+        self.assertEqual(pid, running["instances"][1]["pid"])
+
+        def flag(data, name="pain_asura_log_level"):
+            return next(f for f in data["flags"] if f["name"] == name)
+
+        def check(data, value, startup):
+            f = flag(data)
+            self.assertTrue(f["reloadable"])
+            self.assertEqual((f["value"], f["startup"], f["role_value"]), (value, startup, "info"))
+
+        check(first, "info", "info")
+        change = {"name": "pain_asura_log_level", "value": "debug", "pid": pid, "expected": "info", "persist": False}
+        for bad in [{"name": "pain_asura_listen_address"}, {"name": "pain_asura_idle_timeout_s", "value": "10"},
+                    {"name": "pain_oni_log_level"}, {"value": "warn&setvalue=debug"}]:
+            self.post(path, {**change, **bad}, 400)
+        self.post(path, {**change, "pid": pid + 1}, 409)
+        check(self.post(path, change), "debug", "info")
+        self.post(path, change, 409)
+        change.update(expected="debug", persist=True)
+        check(self.post(path, change), "debug", "debug")
+        check(self.post(path, {**change, "value": "error", "persist": False}), "error", "debug")
+        for name, persist in [("log_connected", True), ("log_connection_close", False)]:
+            update = self.post(path, {"name": name, "value": "true", "expected": "false",
+                                      "pid": pid, "persist": persist})
+            self.assertEqual(flag(update, name)["value"], "true")
+        self.assertEqual(self.get(path)["pid"], pid)
+        check(self.get(path.replace("asura-1", "asura-2")), "info", "info")
+        copy = self.call("cluster", "copy", "dev", "test")
+        self.assertIn("--pain_asura_log_level=info", copy["instances"][1]["args"])
+        self.call("instance", "restart", "asura-1", "--cluster", "dev")
+        restarted = self.get(path)
+        self.assertNotEqual(restarted["pid"], pid)
+        check(restarted, "debug", "debug")
+        self.assertEqual(flag(restarted, "log_connected")["value"], "true")
+        self.assertEqual(flag(restarted, "log_connection_close")["value"], "false")
+        self.post(path, change, 409)
+        reset = self.call("instance", "flags", "asura-1", "--cluster", "dev",
+                          "--set", "pain_asura_log_level=info", "--persist")
+        check(reset, "info", "info")
+        saved = self.root / "clusters/dev/asura-1/flags.json"
+        self.assertEqual(json.loads(saved.read_text()), {"log_connected": "true"})
+        self.call("instance", "flags", "asura-1", "--cluster", "dev", "--set", "log_connected=false", "--persist")
+        self.assertEqual(json.loads(saved.read_text()), {})
+        rs = self.call("instance", "flags", "yama-1", "--cluster", "dev", "--set", "pain_yama_log_level=info")
+        self.assertEqual(flag(rs, "pain_yama_log_level")["startup"], "warn")
+        after = self.post("/clusters/dev/scale", {"asuras": 3})
+        self.assertIn("--pain_asura_raft_snapshot_interval_s=60", after["instances"][3]["args"])
+        # Only registration after the live level change should reach spdlog.
+        self.check_registration_log(after, expected=1)
+        events = self.get("/clusters/dev/events")["events"]
+        self.assertTrue(any(e["kind"] == "flag" and e["instance"] == "asura-1" and e["persist"]
+                            and e["level"] == "success" for e in events))
+
+    def test_instance_flag_storage_failures(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        row = self.deploy("dev")["instances"][1]
+        directory = Path(row["directory"])
+        overrides = directory / "flags.json"
+        args = ("instance", "flags", "asura-1", "--cluster", "dev")
+        # Deny the atomic save on this disposable instance. A failed save must
+        # restore the running level too. Root can still write read-only dirs.
+        if os.geteuid() != 0:
+            mode = directory.stat().st_mode
+            try:
+                directory.chmod(0o500)
+                self.call(*args, "--set", "pain_asura_log_level=debug", "--persist", error="io_error")
+            finally:
+                directory.chmod(mode)
+            self.assertFalse(overrides.exists())
+            live = self.call(*args)
+            level = next(f for f in live["flags"] if f["name"] == "pain_asura_log_level")
+            self.assertEqual((level["value"], level["startup"]), ("info", "info"))
+
+        # A bad file must never inject extra switches, hide a process from
+        # the operator, or make it impossible to stop that process.
+        overrides.write_text('{"pain_asura_listen_address":"127.0.0.1:9999"}')
+        self.call(*args, error="invalid_argument")
+        current = self.call("cluster", "show", "dev")["instances"][1]
+        self.assertEqual(current["pid"], row["pid"])
+        self.assertEqual(current["args"], [])
+        self.assertIn("pain_asura_listen_address", current["error"])
+        self.call("instance", "stop", "asura-1", "--cluster", "dev")
+        self.call("instance", "start", "asura-1", "--cluster", "dev", error="invalid_argument")
+        overrides.write_text("{}")
+        self.call(*args, error="conflict")
+        self.call("instance", "start", "asura-1", "--cluster", "dev")
+        self.assertNotEqual(self.call(*args)["pid"], row["pid"])
 
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.
@@ -571,6 +686,18 @@ class LocalClusters(InstalledManager):
         key = before["config"]["deployment_id"]
         self.assertEqual(Path(before["instances"][0]["directory"]), remote / "nodes" / key / "yama-1")
         self.assertTrue((remote / "nodes" / key / "bin" / "oni").is_file())
+        path = "/clusters/dev/instances/oni-1/flags"
+        pid = self.get(path)["pid"]
+        self.post(path, {"name": "enable_rpcz", "value": "true", "persist": True,
+                         "pid": pid, "expected": "false"})
+        self.assertEqual(json.loads((remote / "nodes" / key / "oni-1/flags.json").read_text()),
+                         {"enable_rpcz": "true"})
+        self.assertFalse((self.root / "clusters/dev/oni-1/flags.json").exists())
+        before = self.call("instance", "restart", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
+        self.assertNotEqual(before["instances"][-1]["pid"], pid)
+        remote_flags = self.get(path)["flags"]
+        rpcz = next(f for f in remote_flags if f["name"] == "enable_rpcz")
+        self.assertEqual((rpcz["value"], rpcz["startup"], rpcz["role_value"]), ("true", "true", "false"))
         # A single agent owns different directories for the same manager's clusters.
         self.call("cluster", "copy", "dev", "test")
         other = self.deploy("test")
@@ -643,7 +770,9 @@ class LocalClusters(InstalledManager):
         self.assertEqual(self.get("/clusters/dev")["state"], "running")
         worker("stop")
         for _ in range(2):
-            self.assertEqual(self.get("/clusters/dev")["instances"][0]["health"], "unknown")
+            offline = self.get("/clusters/dev")["instances"]
+            self.assertEqual(offline[0]["health"], "unknown")
+            self.assertEqual(next(i for i in offline if i["id"] == "oni-1")["args"], [])
         events = self.get("/clusters/dev/events")["events"]
         lost = [e for e in events if e["kind"] == "health" and e["instance"] == "yama-1"]
         self.assertEqual([(e["health"], e["level"]) for e in lost], [("unknown", "warning")])
@@ -678,10 +807,10 @@ class LocalClusters(InstalledManager):
         self.assertEqual(member["node"], registration["node"])
         self.assertFalse(member["online"])
         self.assertEqual(member["last_heartbeat_ms"], 0)
-        cmd = [self.bin / binary, f"--{binary}_listen_address={endpoint}",
-               "--common_cluster_rs_address=consul://pain-dev-yama",
+        cmd = [self.bin / binary, f"--pain_{binary}_listen_address={endpoint}",
+               "--pain_common_cluster_rs_address=consul://pain-dev-yama",
                f"--consul_agent_addr=http://127.0.0.1:{discovery.server_port}",
-               "--base_tracer_otlp_http_exporter_enable=false"]
+               "--pain_base_tracer_otlp_http_exporter_enable=false"]
         log = directory / "stdout.log"
         with log.open("w") as output:
             proc = subprocess.Popen(cmd, cwd=directory, stdout=output, stderr=subprocess.STDOUT)
@@ -761,9 +890,9 @@ class LocalClusters(InstalledManager):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
-        cmd = [self.bin / "oni", f"--oni_listen_address={endpoint}",
-               f"--common_cluster_rs_address={dev['endpoint']}",
-               "--base_tracer_otlp_http_exporter_enable=false"]
+        cmd = [self.bin / "oni", f"--pain_oni_listen_address={endpoint}",
+               f"--pain_common_cluster_rs_address={dev['endpoint']}",
+               "--pain_base_tracer_otlp_http_exporter_enable=false"]
         # Neither an unknown address nor an MS registration permits this CS to join.
         self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
@@ -873,7 +1002,7 @@ class LocalClusters(InstalledManager):
     def test_full_lifecycle(self):
         addr = self.start_console()
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 3)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 4)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
@@ -924,7 +1053,7 @@ class LocalClusters(InstalledManager):
         self.assertNotEqual(other["id"], pool["id"])
         # Use the same exported endpoint that an SDK client on the LAN sees.
         demo = subprocess.run(["bash", Path("scripts/test_pain_demo.sh").resolve(),
-                               "--base_tracer_otlp_http_exporter_enable=false"],
+                               "--pain_base_tracer_otlp_http_exporter_enable=false"],
                               cwd=self.root, env=dict(self.env, PCTL_CLUSTER="dev", PCTL_BIN=str(self.bin / "pctl")),
                               timeout=45, capture_output=True, text=True)
         self.assertEqual(demo.returncode, 0, (demo.stdout, demo.stderr))

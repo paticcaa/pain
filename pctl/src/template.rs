@@ -1,6 +1,7 @@
-//! Templates map role counts to machine positions. Concrete addresses, ports
-//! and package choices belong to the cluster that applies the template.
+//! Templates carry machine-relative role counts and role-wide gflags.
+//! Addresses, ports, instance overrides and packages belong to deployments.
 use crate::error::{Error, Result};
+use crate::flags::{self, RoleFlags};
 use crate::model::validate_counts;
 use crate::store::{Store, lock, read_json, write_json};
 use clap::Subcommand;
@@ -15,6 +16,9 @@ pub enum Command {
         name: String,
         #[arg(long)]
         roles: String,
+        /// Role defaults as JSON, e.g. '{"yama":{"pain_yama_log_level":"warn"}}'.
+        #[arg(long, default_value = "{}")]
+        flags: String,
     },
     Delete {
         name: String,
@@ -33,6 +37,8 @@ struct Roles {
 struct Template {
     name: String,
     roles: Vec<Roles>,
+    #[serde(default, skip_serializing_if = "RoleFlags::is_empty")]
+    flags: RoleFlags,
 }
 
 pub fn run(store: &Store, command: Command) -> Result<Value> {
@@ -41,7 +47,7 @@ pub fn run(store: &Store, command: Command) -> Result<Value> {
     let mut templates: Vec<Template> = read_json(&path)?.unwrap_or_default();
     match command {
         Command::List => {}
-        Command::Create { name, roles } => {
+        Command::Create { name, roles, flags } => {
             if name.is_empty()
                 || name.trim() != name
                 || name.chars().count() > 48
@@ -65,7 +71,9 @@ pub fn run(store: &Store, command: Command) -> Result<Value> {
                 roles.iter().map(|r| usize::from(r.asura)).sum(),
                 roles.iter().map(|r| usize::from(r.oni)).sum(),
             )?;
-            templates.push(Template { name, roles });
+            let flags = flags::parse(&flags)?;
+            flags::validate(&flags, &RoleFlags::new())?;
+            templates.push(Template { name, roles, flags });
             write_json(&path, &templates)?;
         }
         Command::Delete { name } => {
@@ -77,5 +85,5 @@ pub fn run(store: &Store, command: Command) -> Result<Value> {
             write_json(&path, &templates)?;
         }
     }
-    Ok(json!({"templates": templates}))
+    Ok(json!({"templates": templates, "flag_specs": flags::catalog()}))
 }

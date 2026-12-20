@@ -113,7 +113,7 @@ export function instanceInfo(row) {
   open(t.arguments + ' · ' + row.id, `<dl>
     <dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
     <dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd>
-    <dt>${t.arguments}</dt><dd>${row.args.map(esc).join('<br>')}</dd>
+    <dt>${t.nextArguments}</dt><dd>${row.args.length ? row.args.map(esc).join('<br>') : esc(row.error)}</dd>
   </dl>`, t.ok, () => {});
 }
 

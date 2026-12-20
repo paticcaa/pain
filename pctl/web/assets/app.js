@@ -2,6 +2,7 @@ import { impactMessage, setLocale, t } from './i18n.js';
 import { $, copyText, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
+import { runtimeFlags } from './flags.js';
 import { approveUpgrade, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
 import { closeSelect, setValue } from './select.js';
@@ -232,6 +233,7 @@ async function handleClick(event) {
   const c = current || list.clusters.find(item => item.name === name);
   if (!c || pending.has(name)) return;
   const url = path + (id ? '/instances/'+id : '') + '/' + action;
+  if (action === 'flags') return runtimeFlags(url,id,refresh);
   const run = data => operate(url,data,name,action,id);
   if (action === 'scale') return configure(c,info,run,true);
   if (['stop','restart','delete'].includes(action)) return destructive(c,action,id,run);
