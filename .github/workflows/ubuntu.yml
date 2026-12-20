@@ -3,17 +3,18 @@ name: Linux
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '**.txt']
+    paths-ignore: ['**.md']
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', '**.txt']
-env:
-  proc_num: $(nproc)
+    paths-ignore: ['**.md']
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   pctl:
     runs-on: ubuntu-24.04
-    env:
-      PAIN_BAZEL_CACHE_DIR: bazel-disk
     steps:
       - uses: actions/checkout@v4
       - name: Check the management package without building the core
@@ -27,87 +28,44 @@ jobs:
           docker compose -f deploy/monitoring/compose.yml config --quiet
 
   build:
-    strategy:
-      matrix:
-        os: [ubuntu-24.04]
-        mode: [dbg, opt]
-
-    runs-on: ${{ matrix.os }}
-
-    concurrency:
-        group: ${{ github.ref }}-${{github.base_ref}}-${{github.head_ref}}-Linux-${{matrix.mode}}
-        cancel-in-progress: true
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache/restore@v4
-        with:
-          path: bazel-disk
-          key: bazel-disk-basic-${{matrix.mode}}-${{github.sha}}
-          restore-keys: bazel-disk-basic-${{matrix.mode}}-
-      - name: Installation
-        run: .github/scripts/install-deps.sh
-
+      - uses: ./.github/actions/setup-build
       - name: Format
         run: |
           ./z.py format
           git diff --exit-code
-
-      - name: Test
-        env:
-          CC: gcc-13
-          CXX: g++-13
+      - name: Build all targets including hardware examples
         run: |
-          bazel test --disk_cache=bazel-disk -c ${{matrix.mode}} --verbose_failures=true --test_output=errors --jobs=${{env.proc_num}} //src/...
+          ./z.py config --hardware -DVCPKG_INSTALL_OPTIONS=--clean-after-build
+          ./z.py build
+      - name: Test with AddressSanitizer
+        run: ./z.py test
+      - name: Install the SDK from a local port and test a standalone consumer
+        run: ./z.py test test_sdk
 
-      - name: Exercise real clusters and snapshot recovery
-        if: matrix.mode == 'dbg'
-        env:
-          CC: gcc-13
-          CXX: g++-13
-          PAIN_BAZEL_CACHE_DIR: bazel-disk
-        run: |
-          ./z.py install
-          ./z.py build pain_demo
-          ./z.py test test_pctl_integration
-
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: bazel-disk
-          key: bazel-disk-basic-${{matrix.mode}}-${{github.sha}}
-  coverage:
+  test:
+    needs: build
+    strategy:
+      matrix:
+        preset: [cov, relwithdbg]
     runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/cache/restore@v4
-      with:
-        path: bazel-disk
-        key: bazel-disk-coverage-${{github.sha}}
-        restore-keys: bazel-disk-coverage-
-    - name: Free disk space
-      run: |
-        .github/workflows/free_disk_space.sh
-
-    - name: Installation
-      run: .github/scripts/install-deps.sh
-    
-    - name: Coverage
-      env:
-        CC: gcc-13
-        CXX: g++-13
-      run: |
-        bazel coverage --disk_cache=bazel-disk --verbose_failures --test_output=errors --combined_report=lcov --instrumentation_filter='include/,src/' //src/...
-    
-    - name: Filter LCOV
-      run: .github/workflows/filter_lcov.sh
-    
-    - uses: coverallsapp/github-action@v2
-      with:
-        github-token: ${{github.token}}
-        file: bazel-out/_coverage/_coverage_report.lcov
-    
-    - uses: actions/cache/save@v4
-      if: always()
-      with:
-        path: bazel-disk
-        key: bazel-disk-coverage-${{github.sha}}
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build
+      - name: Collect GCC coverage
+        if: matrix.preset == 'cov'
+        run: ./z.py test --preset cov
+      - uses: coverallsapp/github-action@v2
+        if: matrix.preset == 'cov'
+        with:
+          github-token: ${{ github.token }}
+          file: build/cov/coverage.lcov
+      - name: Test optimized binaries, real clusters and snapshot recovery
+        if: matrix.preset == 'relwithdbg'
+        run: |
+          ./z.py test --preset relwithdbg
+          ./z.py install
+          ./z.py build --preset relwithdbg pain_demo
+          ./z.py test --preset relwithdbg test_pctl_integration

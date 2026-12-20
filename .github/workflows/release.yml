@@ -10,20 +10,11 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-24.04
-    env:
-      CC: gcc-13
-      CXX: g++-13
-      PAIN_BAZEL_CACHE_DIR: bazel-disk
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@v4
-        with:
-          path: bazel-disk
-          key: bazel-disk-basic-opt-${{ github.sha }}
-          restore-keys: bazel-disk-basic-opt-
-      - run: .github/scripts/install-deps.sh
+      - uses: ./.github/actions/setup-build
       - run: ./z.py install
       - name: Build and verify the Rinne archive
         run: |

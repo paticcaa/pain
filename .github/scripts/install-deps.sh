@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 
 sudo apt-get update
-sudo apt-get install -y \
-    p7zip clang-format-16 ccache clang-tidy libcunit1-dev libaio-dev libssl-dev libjson-c-dev \
-    libcmocka-dev uuid-dev libiscsi-dev liblz4-dev libkeyutils-dev libncurses5-dev libncursesw5-dev \
-    python3 python3-pip python3-dev unzip libfuse3-dev patchelf libibverbs-dev librdmacm-dev \
-    libelf-dev libnuma-dev python3-pyelftools meson nasm autoconf automake libtool pkg-config
+sudo apt-get install -y --no-install-recommends \
+    build-essential gcc-13 g++-13 git curl zip unzip tar cmake ninja-build pkg-config \
+    autoconf autoconf-archive automake libtool libltdl-dev flex bison nasm yasm \
+    python3 python3-venv python3-pip libelf-dev clang-format-16 lcov
 sudo ln -sf /usr/bin/clang-format-16 /usr/bin/clang-format
