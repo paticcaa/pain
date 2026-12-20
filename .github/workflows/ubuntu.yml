@@ -16,7 +16,7 @@ jobs:
   pctl:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Check the management package without building the core
         run: |
           ./z.py lint pctl
@@ -31,7 +31,7 @@ jobs:
     name: debug+asan
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-build
         with:
           packages: full
@@ -49,7 +49,7 @@ jobs:
   sdk:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-build
         with:
           packages: sdk
@@ -59,7 +59,7 @@ jobs:
   cov:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-build
       - name: Collect GCC coverage
         run: ./z.py test --preset cov
@@ -71,7 +71,7 @@ jobs:
   relwithdbg:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-build
       - name: Test optimized binaries
         run: |

@@ -11,7 +11,7 @@ jobs:
   package:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-build
@@ -23,7 +23,7 @@ jobs:
           archive=pain-core-linux-x86_64.tar.gz
           bin/pctl --home "$RUNNER_TEMP/verify" --json package import --name "$archive" < "$archive" > import.json
           test "$(jq -er .data.id import.json)" = "$(cut -d' ' -f1 "$archive.sha256")"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: pain-core
           path: |
@@ -39,7 +39,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: pain-core
       - name: Attach the deployment package to the published release

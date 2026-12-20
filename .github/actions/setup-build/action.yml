@@ -17,7 +17,7 @@ runs:
           echo "VCPKG_ROOT="
           echo "VCPKG_DEFAULT_BINARY_CACHE=$GITHUB_WORKSPACE/build/vcpkg-cache"
         } >> "$GITHUB_ENV"
-    - uses: actions/cache@v4
+    - uses: actions/cache@v6
       with:
         path: build/vcpkg-cache
         key: vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-${{ hashFiles('vcpkg*.json', 'CMakePresets.json', 'ports/**') }}
