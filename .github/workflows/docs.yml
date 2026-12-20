@@ -41,7 +41,7 @@ jobs:
           DOCS_BROWSER_EXECUTABLE="$(command -v google-chrome)" ./z.py test test_docs_browser
       - name: Save the site and screenshots for review
         if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: docs-preview
           path: |
