@@ -1,0 +1,43 @@
+#include <pain/base/object_id.h>
+#include <pain/base/scope_exit.h>
+#include <pain/base/tracer.h>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+int main() {
+    pain::ObjectId id(42, pain::UUID::generate());
+    if (pain::ObjectId::from_str(id.str()) != id) {
+        std::cerr << "Object ID did not round-trip\n";
+        return 1;
+    }
+
+    FLAGS_pain_base_tracer_otlp_http_exporter_enable = false;
+    FLAGS_pain_base_tracer_otlp_file_exporter_enable = true;
+    FLAGS_pain_base_tracer_otlp_file_exporter_path = "trace";
+    std::string trace_id;
+    {
+        pain::init_tracer("base_client");
+        SCOPE_EXIT {
+            pain::cleanup_tracer();
+        };
+        auto tracer = pain::get_tracer("consumer");
+        auto span = tracer->StartSpan("sdk-smoke");
+        auto scope = pain::Tracer::WithActiveSpan(span);
+        trace_id = pain::get_current_trace_id();
+        span->End();
+    }
+    if (trace_id == std::string(32, '0') || pain::get_current_trace_id() != std::string(32, '0')) {
+        std::cerr << "Unexpected trace IDs before and after cleanup: " << trace_id << ' '
+                  << pain::get_current_trace_id() << '\n';
+        return 2;
+    }
+    std::ifstream input("trace.base_client.otlp");
+    std::string output(std::istreambuf_iterator<char>{input}, {});
+    if (!output.contains("sdk-smoke") || !output.contains(trace_id)) {
+        std::cerr << "Missing exported span for " << trace_id << " in " << output.size() << " bytes\n";
+        return 3;
+    }
+    return 0;
+}

@@ -1,0 +1,28 @@
+add_compile_options(-Wall -Wextra -fno-omit-frame-pointer)
+# Keep project logging and assertion policies local to Pain builds.
+add_compile_definitions(BOOST_ENABLE_ASSERT_HANDLER SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_TRACE)
+if(PAIN_ENABLE_ASAN)
+    add_compile_options(-fsanitize=address)
+    add_link_options(-fsanitize=address)
+endif()
+if(PAIN_ENABLE_COVERAGE)
+    add_compile_options(--coverage -fprofile-update=atomic)
+    add_link_options(--coverage)
+endif()
+
+include_directories("${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_subdirectory(base)
+add_subdirectory(yama/sdk)
+add_subdirectory(asura/sdk)
+add_subdirectory(pain)
+
+if(NOT PAIN_SDK_ONLY)
+    add_subdirectory(common)
+    add_subdirectory(yama)
+    add_subdirectory(asura)
+    add_subdirectory(oni)
+    add_subdirectory(sad)
+    add_subdirectory(examples)
+    install(FILES pain-core.json DESTINATION bin COMPONENT pain-binary)
+endif()

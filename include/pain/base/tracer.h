@@ -1,24 +1,10 @@
 #pragma once
 
-#include <gflags/gflags.h>
-#include <opentelemetry/context/propagation/global_propagator.h>
-#include <opentelemetry/context/propagation/text_map_propagator.h>
-#include <opentelemetry/exporters/ostream/span_exporter_factory.h>
-#include <opentelemetry/exporters/otlp/otlp_http_exporter_factory.h>
-#include <opentelemetry/exporters/otlp/otlp_http_exporter_options.h>
-#include <opentelemetry/ext/http/client/http_client.h>
-#include <opentelemetry/nostd/shared_ptr.h>
-#include <opentelemetry/sdk/common/global_log_handler.h>
-#include <opentelemetry/sdk/trace/exporter.h>
-#include <opentelemetry/sdk/trace/processor.h>
-#include <opentelemetry/sdk/trace/simple_processor_factory.h>
-#include <opentelemetry/sdk/trace/tracer_context.h>
-#include <opentelemetry/sdk/trace/tracer_context_factory.h>
-#include <opentelemetry/sdk/trace/tracer_provider_factory.h>
-#include <opentelemetry/trace/propagation/http_trace_context.h>
-#include <opentelemetry/trace/provider.h>
-
 #include <brpc/controller.h>
+#include <gflags/gflags.h>
+#include <opentelemetry/trace/provider.h>
+#include <opentelemetry/trace/tracer.h>
+#include <memory>
 #include <string>
 
 DECLARE_string(pain_base_tracer_otlp_http_exporter_url);
@@ -27,13 +13,17 @@ DECLARE_bool(pain_base_tracer_otlp_file_exporter_enable);
 DECLARE_string(pain_base_tracer_otlp_file_exporter_path);
 
 namespace pain {
-class TraceLogHandle : public opentelemetry::sdk::common::internal_log::LogHandler {
-    void Handle(opentelemetry::sdk::common::internal_log::LogLevel level,
-                const char* file,
-                int line,
-                const char* msg,
-                const opentelemetry::sdk::common::AttributeMap&) noexcept override;
-};
+
+using Tracer = opentelemetry::trace::Tracer;
+
+/// Install Pain's process-wide OpenTelemetry provider and bthread context storage.
+/// Call once before starting workers or creating spans. Applications that already
+/// manage OpenTelemetry should skip both init_tracer() and cleanup_tracer().
+/// @param service_name Service name included in exported spans.
+void init_tracer(const std::string& service_name);
+
+/// Stop exporting after all worker threads, spans and scopes have finished.
+void cleanup_tracer();
 
 inline std::shared_ptr<opentelemetry::trace::Tracer> get_tracer(const std::string& tracer_name) {
     auto provider = opentelemetry::trace::Provider::GetTracerProvider();
@@ -53,9 +43,6 @@ inline std::string get_current_trace_id() {
     return get_trace_id(opentelemetry::trace::Tracer::GetCurrentSpan());
 }
 
-void init_tracer(const std::string& service_name);
-void cleanup_tracer();
 void inject_tracer(brpc::Controller* cntl);
 opentelemetry::context::Context extract_context(brpc::Controller* cntl);
-using Tracer = opentelemetry::trace::Tracer;
 } // namespace pain

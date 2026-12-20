@@ -1,49 +1,55 @@
 #pragma once
 
-#include <butil/logging.h>
+#include <glog/logging.h>
+#include <string_view>
 #include <spdlog/spdlog.h>
 
 namespace pain {
-class SpdlogSink : public logging::LogSink {
-public:
-    /*
-      const LogSeverity BLOG_INFO = 0;
-      const LogSeverity BLOG_NOTICE = 1;
-      const LogSeverity BLOG_WARNING = 2;
-      const LogSeverity BLOG_ERROR = 3;
-      const LogSeverity BLOG_FATAL = 4;
-      spdlog:
-      enum level_enum : int
-      {
-          trace = SPDLOG_LEVEL_TRACE,
-          debug = SPDLOG_LEVEL_DEBUG,
-          info = SPDLOG_LEVEL_INFO,
-          warn = SPDLOG_LEVEL_WARN,
-          err = SPDLOG_LEVEL_ERROR,
-          critical = SPDLOG_LEVEL_CRITICAL,
-          off = SPDLOG_LEVEL_OFF,
-          n_levels
-      };
-    */
-    // Called when a log is ready to be written out.
-    // Returns true to stop further processing.
-    const spdlog::level::level_enum severity_to_level[5] = {spdlog::level::debug,
-                                                            spdlog::level::info,
-                                                            spdlog::level::warn,
-                                                            spdlog::level::err,
-                                                            spdlog::level::critical};
 
-    bool OnLogMessage(int severity, const char* file, int line, const butil::StringPiece& log_content) override {
-        if (severity < 0) [[unlikely]] {
-            severity = 0;
+class SpdlogSink final : public google::LogSink {
+public:
+    SpdlogSink() {
+        if (_owns_logging) {
+            google::InitGoogleLogging("pain");
+            // The rotating spdlog sink owns the log files.
+            for (int level = 0; level < google::NUM_SEVERITIES; ++level) {
+                google::SetLogDestination(static_cast<google::LogSeverity>(level), "");
+            }
         }
-        spdlog::level::level_enum level = severity_to_level[severity];
-        std::string_view log_content_view(log_content.data(), log_content.size());
-        spdlog::default_logger_raw()->log(spdlog::source_loc{file, line, nullptr}, level, "{}", log_content_view);
-        if (severity == logging::BLOG_FATAL) {
-            spdlog::default_logger_raw()->flush();
+        google::AddLogSink(this);
+    }
+
+    ~SpdlogSink() override {
+        google::RemoveLogSink(this);
+        if (_owns_logging) {
+            google::ShutdownGoogleLogging();
         }
-        return true;
+    }
+
+    void send(google::LogSeverity severity,
+              const char* file,
+              const char*,
+              int line,
+              const google::LogMessageTime&,
+              const char* message,
+              size_t size) override {
+        static constexpr spdlog::level::level_enum levels[] = {
+            spdlog::level::debug, spdlog::level::warn, spdlog::level::err, spdlog::level::critical};
+        write(levels[severity], file, line, {message, size});
+    }
+
+private:
+    const bool _owns_logging = !google::IsGoogleLoggingInitialized();
+
+    SpdlogSink(const SpdlogSink&) = delete;
+    SpdlogSink& operator=(const SpdlogSink&) = delete;
+
+    static void write(spdlog::level::level_enum level, const char* file, int line, std::string_view message) {
+        auto* logger = spdlog::default_logger_raw();
+        logger->log(spdlog::source_loc{file, line, ""}, level, "{}", message);
+        if (level == spdlog::level::critical) {
+            logger->flush();
+        }
     }
 };
 

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <brpc/channel.h>
 #include <brpc/health_reporter.h>
+#include <pain/status.h>
 #include <atomic>
-#include "common/cluster/rpc.h"
+#include "pain/proto/yama.pb.h"
 
 namespace pain::common {
 

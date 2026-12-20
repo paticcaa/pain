@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
-#include "common/cluster/rpc.h"
+#include "yama/sdk/rpc_client.h"
 
 namespace pain {
 namespace {
@@ -22,7 +22,7 @@ Status get_pool(brpc::Channel& channel,
     brpc::Controller controller;
     controller.set_timeout_ms(timeout.count());
     request.set_name(name);
-    auto status = common::call_yama(channel, controller, &YamaService::GetPool, request, &response);
+    auto status = yama::call_rpc(channel, controller, &YamaService::GetPool, request, &response);
     if (status.ok()) {
         routes->Swap(response.mutable_pool());
     }
@@ -38,7 +38,7 @@ Status FileSystem::create(const char* uri, FileSystem** fs) {
         return Status(EINVAL, "RootServer address and output are required");
     }
     auto channel = std::make_unique<brpc::Channel>();
-    auto status = common::connect_yama(channel.get(), uri, RPC_TIMEOUT.count());
+    auto status = yama::connect(channel.get(), uri, RPC_TIMEOUT.count());
     if (status.ok()) {
         *fs = new FileSystem(std::move(channel));
     }
@@ -61,7 +61,7 @@ Status FileSystem::create_pool(const char* name, const PoolOptions& options, Poo
         request.set_replica_count(*options.replica_count);
     }
     request.mutable_split_keys()->Assign(options.split_keys.begin(), options.split_keys.end());
-    auto status = common::call_yama(*_yama, controller, &YamaService::CreatePool, request, &response);
+    auto status = yama::call_rpc(*_yama, controller, &YamaService::CreatePool, request, &response);
     if (!status.ok()) {
         return status;
     }

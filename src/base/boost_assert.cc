@@ -2,7 +2,6 @@
 
 #include <butil/debug/debugger.h>
 #include <butil/debug/stack_trace.h>
-#include <boost/stacktrace.hpp>
 #include <spdlog/spdlog.h>
 
 namespace boost {

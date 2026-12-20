@@ -1,3 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-bazel run @hedron_compile_commands//:refresh_all
+cd "$(dirname "$0")/.."
+./z.py config --hardware
+ln -sfn build/debug+asan/compile_commands.json compile_commands.json

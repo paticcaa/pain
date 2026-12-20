@@ -1,0 +1,57 @@
+{
+  "name": "pain",
+  "builtin-baseline": "9818f30a97c7d9a6e00fc86708cd065773d16ec8",
+  "dependencies": [
+    "boost-assert",
+    "boost-preprocessor",
+    "braft",
+    "brpc",
+    "fmt",
+    "gflags",
+    "glog",
+    {
+      "name": "opentelemetry-cpp",
+      "features": [
+        "abi-v2",
+        "otlp-http",
+        "stl-cxx23"
+      ]
+    },
+    "protobuf",
+    "spdlog",
+    "uuid-v4"
+  ],
+  "features": {
+    "hardware": {
+      "description": "Build the DPDK, ISA-L and SPDK examples",
+      "dependencies": [
+        "dpdk",
+        "isal",
+        "spdk"
+      ]
+    },
+    "servers": {
+      "description": "Build the Pain core services and sad",
+      "dependencies": [
+        "argparse",
+        "boost-intrusive",
+        "boost-smart-ptr",
+        "magic-enum",
+        "nlohmann-json",
+        "rocksdb"
+      ]
+    },
+    "tests": {
+      "description": "Build GoogleTest suites",
+      "dependencies": [
+        "gtest"
+      ]
+    }
+  },
+  "overrides": [
+    {
+      "name": "dpdk",
+      "version": "26.7"
+    }
+  ]
+}

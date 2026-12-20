@@ -7,6 +7,7 @@
 #include <mutex>
 #include <thread>
 #include "common/cluster/server.h"
+#include "yama/sdk/rpc_client.h"
 
 DEFINE_string(pain_common_cluster_rs_address, "", "RootServer endpoint or brpc naming URI");
 DEFINE_int32(pain_common_cluster_heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
@@ -21,14 +22,14 @@ Status Heartbeat::configure(proto::yama::Role role, const std::string& endpoint,
     _node.set_endpoint(endpoint);
     _replicas = replicas;
     auto status =
-        connect_yama(&_channel, FLAGS_pain_common_cluster_rs_address, FLAGS_pain_common_cluster_heartbeat_interval_ms);
+        yama::connect(&_channel, FLAGS_pain_common_cluster_rs_address, FLAGS_pain_common_cluster_heartbeat_interval_ms);
     return status.ok() ? lookup_membership() : status;
 }
 
 Status Heartbeat::lookup_membership() {
     proto::yama::GetClusterResponse cluster;
     brpc::Controller controller;
-    auto status = call_yama(
+    auto status = yama::call_rpc(
         _channel, controller, &proto::yama::YamaService::GetCluster, proto::yama::GetClusterRequest{}, &cluster);
     if (!status.ok()) {
         return status;
@@ -58,7 +59,7 @@ Status Heartbeat::send() {
     }
     proto::yama::HeartbeatResponse response;
     brpc::Controller controller;
-    auto status = call_yama(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
+    auto status = yama::call_rpc(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
     if (!status.ok()) {
         // A fresh RS can reuse partition IDs. Stop old groups before rejoining.
         if (!controller.Failed() && status.error_code() == ESTALE) {

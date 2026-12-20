@@ -1,0 +1,36 @@
+{
+  "name": "pain",
+  "version": "0.2.0",
+  "description": "C++ SDK for the Pain distributed storage system",
+  "homepage": "https://github.com/paticcaa/pain",
+  "license": "MIT",
+  "supports": "x64 & linux",
+  "dependencies": [
+    "boost-assert",
+    "boost-preprocessor",
+    "braft",
+    "brpc",
+    "fmt",
+    "gflags",
+    "glog",
+    {
+      "name": "opentelemetry-cpp",
+      "features": [
+        "abi-v2",
+        "otlp-http",
+        "stl-cxx23"
+      ]
+    },
+    "protobuf",
+    "spdlog",
+    "uuid-v4",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}

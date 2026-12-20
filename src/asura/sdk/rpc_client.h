@@ -12,7 +12,6 @@
 #include <string>
 #include <type_traits>
 
-#include <pain/base/brpc_text_map_carrier.h>
 #include <pain/base/future.h>
 #include <pain/base/macro.h>
 #include <pain/base/plog.h>
@@ -47,8 +46,8 @@ butil::Status call_rpc(const char* group,
     SPAN("asura", span);
 
     // A redirect is safe to retry. Never replay an ambiguous transport failure.
-    constexpr int kAttempts = 3;
-    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    constexpr int max_attempts = 3;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
         braft::PeerId leader;
         if (braft::rtb::select_leader(group, &leader) != 0) {
             auto status = braft::rtb::refresh_leader(group, connect_timeout_ms);
@@ -76,10 +75,7 @@ butil::Status call_rpc(const char* group,
         options.kind = opentelemetry::trace::SpanKind::kClient;
         SPAN("asura", span, "pain-rpc-call")
 
-        auto current_ctx = opentelemetry::context::RuntimeContext::GetCurrent();
-        BrpcTextMapCarrier carrier(&cntl);
-        auto prop = opentelemetry::context::propagation::GlobalTextMapPropagator::GetGlobalPropagator();
-        prop->Inject(carrier, current_ctx);
+        inject_tracer(&cntl);
         // sync call
         std::invoke(call_func, &stub, &cntl, request, response, nullptr);
 

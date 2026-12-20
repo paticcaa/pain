@@ -1,0 +1,48 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "linux",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VCPKG_HOST_TRIPLET": "x64-linux-release"
+      }
+    },
+    {
+      "name": "debug",
+      "inherits": "linux",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "debug+asan",
+      "inherits": "debug",
+      "cacheVariables": { "PAIN_ENABLE_ASAN": "ON" }
+    },
+    {
+      "name": "cov",
+      "inherits": "debug",
+      "cacheVariables": { "PAIN_ENABLE_COVERAGE": "ON" }
+    },
+    {
+      "name": "relwithdbg",
+      "inherits": "linux",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "debug+asan", "configurePreset": "debug+asan" },
+    { "name": "cov", "configurePreset": "cov" },
+    { "name": "relwithdbg", "configurePreset": "relwithdbg" }
+  ],
+  "testPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "debug+asan", "configurePreset": "debug+asan" },
+    { "name": "cov", "configurePreset": "cov" },
+    { "name": "relwithdbg", "configurePreset": "relwithdbg" }
+  ]
+}

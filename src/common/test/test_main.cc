@@ -9,9 +9,6 @@ int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     gflags::ParseCommandLineFlags(&argc, &argv, false);
 
-    static pain::SpdlogSink s_spdlog_sink;
-    logging::SetLogSink(&s_spdlog_sink);
-
     pain::LoggerOptions logger_options = {
         .file_name = "test_common.log",
         .name = "asura",
@@ -20,5 +17,6 @@ int main(int argc, char** argv) {
     };
 
     static auto s_flush_log = pain::make_logger(logger_options);
+    static pain::SpdlogSink s_spdlog_sink;
     return RUN_ALL_TESTS();
 }

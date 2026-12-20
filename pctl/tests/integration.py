@@ -117,7 +117,7 @@ class InstalledManager(unittest.TestCase):
 
     def sdk(self, cluster, pool, path, create=True, success=True):
         uri = (Path(cluster["directory"]) / "yama.servers").as_uri()
-        result = subprocess.run([Path("bazel-bin/src/examples/pain_demo/pain_demo").resolve(),
+        result = subprocess.run([Path(os.environ["PAIN_DEMO"]),
                                  "--pain_demo_filesystem", uri, "--pain_demo_pool", pool,
                                  "--pain_demo_path", path,
                                  f"--pain_demo_create={str(create).lower()}",

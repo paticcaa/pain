@@ -32,7 +32,6 @@ int main(int argc, char* argv[]) {
     static auto s_flush_log = pain::make_logger(logger_options);
 
     static pain::SpdlogSink s_spdlog_sink;
-    logging::SetLogSink(&s_spdlog_sink);
     PLOG_WARN(("desc", "sad start"));
     if (pain::sad::program().get<bool>("--no-trace-export")) {
         FLAGS_pain_base_tracer_otlp_http_exporter_enable = false;
