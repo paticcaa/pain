@@ -15,7 +15,7 @@ public:
                  const std::string& address,
                  const std::vector<std::string>& peers) :
         _address(address),
-        _partitions(address, data_path, 1000) {
+        _partitions(address, data_path, ELECTION_TIMEOUT_MS) {
         _partition.set_id(1);
         _partition.set_group(group);
         _partition.mutable_peers()->Assign(peers.begin(), peers.end());
@@ -58,6 +58,8 @@ public:
     }
 
 private:
+    static constexpr int ELECTION_TIMEOUT_MS = 1000;
+
     std::string _address;
     PartitionManager _partitions;
     proto::Partition _partition;

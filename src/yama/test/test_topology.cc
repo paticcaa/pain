@@ -41,7 +41,7 @@ protected:
     Status
     beat(const Node& member, const std::map<uint32_t, bool>& reports = {}, HeartbeatResponse* response = nullptr) {
         HeartbeatRequest request;
-        request.set_cluster_id(cluster_id);
+        request.set_cluster_id(_cluster_id);
         *request.mutable_node() = member;
         for (const auto& [id, leader] : reports) {
             auto* report = request.add_replicas();
@@ -69,7 +69,7 @@ protected:
     Topology _topology{5s, [this] {
                            return _now;
                        }};
-    const std::string cluster_id = describe().cluster_id();
+    const std::string _cluster_id = describe().cluster_id();
     std::vector<Node> _ms;
     Node _cs;
 };
@@ -216,7 +216,7 @@ TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomical
 
     _now += 4s;
     HeartbeatRequest duplicate;
-    duplicate.set_cluster_id(cluster_id);
+    duplicate.set_cluster_id(_cluster_id);
     *duplicate.mutable_node() = _ms[0];
     duplicate.add_replicas()->set_partition_id(right);
     duplicate.add_replicas()->set_partition_id(right);
@@ -247,7 +247,7 @@ TEST_F(TopologyTest, FreshRootServerStartsEmptyAndRejectsOldHeartbeats) {
     GetClusterResponse cluster;
     restarted.describe(&cluster);
     EXPECT_TRUE(UUID::valid(cluster.cluster_id()));
-    EXPECT_NE(cluster.cluster_id(), cluster_id);
+    EXPECT_NE(cluster.cluster_id(), _cluster_id);
     EXPECT_FALSE(cluster.initialized());
     EXPECT_TRUE(cluster.nodes().empty());
     EXPECT_TRUE(cluster.pools().empty());
@@ -255,7 +255,7 @@ TEST_F(TopologyTest, FreshRootServerStartsEmptyAndRejectsOldHeartbeats) {
 
     HeartbeatRequest heartbeat;
     *heartbeat.mutable_node() = _cs;
-    heartbeat.set_cluster_id(cluster_id);
+    heartbeat.set_cluster_id(_cluster_id);
     HeartbeatResponse response;
     ASSERT_TRUE(restarted.register_node(_cs).ok());
     EXPECT_EQ(restarted.heartbeat(heartbeat, &response).error_code(), ESTALE);
@@ -427,7 +427,7 @@ TEST_F(TopologyTest, ReconcileMissingReplicasAfterTimeout) {
     EXPECT_EQ(pool.SerializeAsString(), original.SerializeAsString());
 
     auto cluster = describe();
-    EXPECT_EQ(cluster.cluster_id(), cluster_id);
+    EXPECT_EQ(cluster.cluster_id(), _cluster_id);
     EXPECT_TRUE(cluster.initialized());
     ASSERT_EQ(cluster.nodes_size(), 4);
     for (const auto& member : cluster.nodes()) {

@@ -149,21 +149,22 @@ CheckOptions:
   - key: readability-identifier-naming.LocalConstantCase
     value: lower_case
 
-  - key: readability-identifier-naming.LocalConstantCase
-    value: lower_case
-
-  # 成员变量添加 '_' 前缀并使用蛇形小写
+  # 成员按可见性命名，const 成员沿用相同规则。
   - key: readability-identifier-naming.MemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberCase
     value: lower_case
   - key: readability-identifier-naming.PrivateMemberPrefix
     value: '_'
+  - key: readability-identifier-naming.ProtectedMemberCase
+    value: lower_case
   - key: readability-identifier-naming.ProtectedMemberPrefix
     value: '_'
-  - key: readability-identifier-naming.ConstantMemberCase
-    value: lower_case
 
-  # 常量使用 'k' 前缀和大驼峰式 (如 Google 风格)
-  - key: readability-identifier-naming.ConstantCase
+  # 全局和类静态常量使用大写。ConstantCase 会覆盖 const 成员的可见性规则。
+  - key: readability-identifier-naming.GlobalConstantCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.ClassConstantCase
     value: UPPER_CASE
 
   - key: readability-identifier-naming.GlobalVariableCase

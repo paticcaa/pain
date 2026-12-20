@@ -45,7 +45,7 @@ Future<Status> MemStore::open(const char* path, int flags, FileHandlePtr* fh) {
     return make_ready_future(Status::OK());
 }
 
-Future<Status> MemStore::append(FileHandlePtr fh, uint64_t offset, IOBuf buf) {
+Future<Status> MemStore::append(FileHandlePtr fh, uint64_t /*offset*/, IOBuf buf) {
     SPAN(span);
     if (fh == nullptr) {
         return make_ready_future(Status(EINVAL, "fh is nullptr"));

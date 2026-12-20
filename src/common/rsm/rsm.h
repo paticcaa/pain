@@ -15,7 +15,7 @@ public:
         const std::string& group,
         const braft::NodeOptions& node_options,
         ContainerPtr container);
-    ~Rsm();
+    ~Rsm() override;
 
     int start();
 

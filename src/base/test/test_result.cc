@@ -426,12 +426,7 @@ TEST(TestResultNormal, NestedResultError) {
     EXPECT_EQ(outer.err(), "Outer error");
 
     // 测试在错误状态下调用 value() 会导致 abort
-    EXPECT_DEATH(
-        {
-            volatile auto& val = outer.value();
-            (void)val; // 避免未使用变量警告
-        },
-        "value error");
+    EXPECT_DEATH(outer.value(), "value error");
 }
 
 // 测试相同类型的 Result（T == E）

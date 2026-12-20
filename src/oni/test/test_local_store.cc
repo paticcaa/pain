@@ -215,9 +215,9 @@ TEST_F(TestLocalStore, SealFile) {
     status = seal_future.get();
     ASSERT_TRUE(status.ok());
 
-    // 验证文件权限已更改（只读）
-    std::filesystem::perms perms = std::filesystem::status(_test_dir / "test_file1").permissions();
-    // 注意：在Windows上可能无法检测权限变化
+    using std::filesystem::perms;
+    const auto permissions = std::filesystem::status(_test_dir / "test_file1").permissions();
+    EXPECT_EQ(permissions & perms::mask, perms::owner_read | perms::group_read | perms::others_read);
 }
 
 TEST_F(TestLocalStore, RemoveFile) {

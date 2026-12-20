@@ -16,18 +16,17 @@ namespace pain {
 
 class Controller;
 
-// NOLINTNEXTLINE(cppcoreguidelines-virtual-class-destructor)
-class FileStreamImpl : public pain::proto::FileService {
+class FileStreamImpl final : public pain::proto::FileService {
 public:
+    ~FileStreamImpl() override = default;
     FILE_STREAM_METHOD(Append);
     FILE_STREAM_METHOD(Read);
 
 private:
     friend class Pool;
-    ~FileStreamImpl() override = default;
+    FileStreamImpl() = default;
     proto::FileInfo _file_info;
     std::string _file_id;
-    friend class FileStream;
 };
 
 } // namespace pain
