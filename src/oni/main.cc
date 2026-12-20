@@ -4,17 +4,18 @@
 #include "oni/bank.h"
 #include "oni/oni_service_impl.h"
 
-DEFINE_string(oni_listen_address, "127.0.0.1:8101", "ChunkServer (CS) listen address");
-DEFINE_int32(oni_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
-DEFINE_string(oni_log_level, "debug", "Log level");
+DEFINE_string(pain_oni_listen_address, "127.0.0.1:8101", "ChunkServer (CS) listen address");
+DEFINE_int32(pain_oni_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
+DEFINE_string(pain_oni_log_level, "debug", "Log level");
+DEFINE_validator(pain_oni_log_level, pain::common::set_log_level);
 
 int main(int argc, char* argv[]) {
     gflags::ParseCommandLineFlags(&argc, &argv, true);
 
-    pain::common::ServerRuntime runtime("oni", FLAGS_oni_log_level);
+    pain::common::ServerRuntime runtime("oni", FLAGS_pain_oni_log_level);
 
     pain::common::Heartbeat heartbeat;
-    auto status = heartbeat.configure(pain::proto::yama::CS, FLAGS_oni_listen_address);
+    auto status = heartbeat.configure(pain::proto::yama::CS, FLAGS_pain_oni_listen_address);
     if (!status.ok()) {
         LOG(ERROR) << status;
         return -1;
@@ -33,7 +34,7 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    status = heartbeat.run(server, FLAGS_oni_idle_timeout_s);
+    status = heartbeat.run(server, FLAGS_pain_oni_idle_timeout_s);
     if (!status.ok()) {
         LOG(ERROR) << "Cannot join cluster: " << status;
         return 1;

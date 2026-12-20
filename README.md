@@ -120,8 +120,11 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
-Use matching pctl and core packages (management API 3). Create clusters with
-Rinne or `pctl cluster create` to generate the required schema 2 configuration.
+Use matching pctl and core packages (management API 4). Pain-defined gflags now
+use `pain_<module>_<name>`, for example `--pain_asura_log_level=info`. Update
+manual launch scripts too. Third-party flags keep their original names.
+Create clusters with Rinne or `pctl cluster create` to generate the required
+schema 2 configuration.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console uses your browser’s preferred language when available
@@ -141,10 +144,12 @@ Choose **Create cluster** and follow the two steps.
    only on the manager, for example `node01`. Mark it as local and add
    `node02` and `node03` as remote machines. The manager resolves hostnames
    and saves their IPv4 addresses.
-2. Choose the Yama root server (RS), then select machines and counts for Asura
-   metadata servers (MS) and Oni chunk servers (CS). Ports are editable.
-   The default on one machine is 1 RS, 3 MS and 1 CS. Save a layout as a
-   template to reuse the role counts in machine order with new IPs and ports.
+2. Choose a template, then open the Yama (RS), Asura (MS) and Oni (CS) tabs
+   in turn. Each tab shows machines, ports and searchable role settings. The
+   default on one machine is 1 RS, 3 MS and 1 CS. Changes to a setting apply to
+   all instances of that role, including future additions. **Save as template**
+   records counts in machine order and all role values for reuse with new
+   addresses and ports.
 
 Save the configuration, review the endpoints, then choose **Deploy and start**.
 The manager starts an agent on each remote machine over passwordless SSH
@@ -166,6 +171,22 @@ confirmation and recovery.
 **Events** shows up to 500 recent events per cluster, including configuration
 changes, lifecycle operations and observed health changes. Filter by level,
 instance or text. Click a row to inspect the recorded details.
+
+### Runtime settings
+
+Open **Runtime settings** in a running instance's menu to compare its current
+value, next startup value and role setting. You can change the log level and
+the brpc flags `enable_rpcz`, `log_connected` and `log_connection_close` live
+when the process supports them. Changes are temporary by default. Select
+**Save for this instance** to keep a value across restarts of that instance.
+**Restore role value** followed by **Apply changes** clears its saved override.
+Other instances and copies of the cluster keep their role settings.
+
+```bash
+pctl --json instance flags asura-1 --cluster dev
+pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=debug
+pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=warn --persist
+```
 
 ### Deployment packages
 

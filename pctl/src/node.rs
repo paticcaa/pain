@@ -28,6 +28,10 @@ pub enum Operation {
     Stop {
         id: String,
     },
+    Flags {
+        id: String,
+        change: Option<crate::runtime::Change>,
+    },
     Logs {
         id: String,
         stdout: bool,
@@ -219,6 +223,8 @@ fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Ent
             || old.config.yama() != config.yama()
             || old.config.package != config.package
             || old.config.tracing != config.tracing
+            || old.config.template_flags != config.template_flags
+            || old.config.flags != config.flags
             || !config.machines.starts_with(&old.config.machines)
             || assigned(&old.config, addr).any(|i| !config.instances.contains(i)))
     {
@@ -320,6 +326,9 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
             lifecycle::start_local(&entry, instance(&id)?)?;
         }
         Operation::Stop { id } => lifecycle::stop_local(&entry, instance(&id)?)?,
+        Operation::Flags { id, change } => {
+            return crate::runtime::local(&entry, instance(&id)?, change.as_ref());
+        }
         Operation::Logs { id, stdout, lines } => {
             return lifecycle::local_logs(&entry, instance(&id)?, stdout, lines);
         }

@@ -4,10 +4,10 @@
 #include <fstream>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(base_tracer_otlp_http_exporter_url, "http://localhost:4318/v1/traces", "OTLP exporter URL");
-DEFINE_bool(base_tracer_otlp_http_exporter_enable, true, "Enable OTLP HTTP exporter");
-DEFINE_bool(base_tracer_otlp_file_exporter_enable, false, "Enable OTLP file exporter");
-DEFINE_string(base_tracer_otlp_file_exporter_path, "trace_exporter", "OTLP file exporter path");
+DEFINE_string(pain_base_tracer_otlp_http_exporter_url, "http://localhost:4318/v1/traces", "OTLP exporter URL");
+DEFINE_bool(pain_base_tracer_otlp_http_exporter_enable, true, "Enable OTLP HTTP exporter");
+DEFINE_bool(pain_base_tracer_otlp_file_exporter_enable, false, "Enable OTLP file exporter");
+DEFINE_string(pain_base_tracer_otlp_file_exporter_path, "trace_exporter", "OTLP file exporter path");
 namespace otlp = opentelemetry::exporter::otlp;
 
 namespace pain {
@@ -33,17 +33,17 @@ void init_tracer(const std::string& service_name) {
     opentelemetry::context::RuntimeContext::SetRuntimeContextStorage(storage);
 
     std::vector<std::unique_ptr<opentelemetry::sdk::trace::SpanProcessor>> processors;
-    if (FLAGS_base_tracer_otlp_http_exporter_enable) {
+    if (FLAGS_pain_base_tracer_otlp_http_exporter_enable) {
         otlp::OtlpHttpExporterOptions opts;
-        opts.url = FLAGS_base_tracer_otlp_http_exporter_url;
+        opts.url = FLAGS_pain_base_tracer_otlp_http_exporter_url;
         auto exporter = otlp::OtlpHttpExporterFactory::Create(opts);
 
         auto processor = opentelemetry::sdk::trace::SimpleSpanProcessorFactory::Create(std::move(exporter));
         processors.push_back(std::move(processor));
     }
 
-    if (FLAGS_base_tracer_otlp_file_exporter_enable) {
-        std::string filename = FLAGS_base_tracer_otlp_file_exporter_path + "." + service_name + ".otlp";
+    if (FLAGS_pain_base_tracer_otlp_file_exporter_enable) {
+        std::string filename = FLAGS_pain_base_tracer_otlp_file_exporter_path + "." + service_name + ".otlp";
         static std::ofstream s_out(filename, std::ios::binary | std::ios::app);
         auto exporter = opentelemetry::exporter::trace::OStreamSpanExporterFactory::Create(s_out);
         auto processor = opentelemetry::sdk::trace::SimpleSpanProcessorFactory::Create(std::move(exporter));

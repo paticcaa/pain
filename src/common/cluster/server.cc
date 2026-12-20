@@ -7,6 +7,17 @@
 
 namespace pain::common {
 
+bool set_log_level(const char*, const std::string& value) {
+    auto level = spdlog::level::from_str(value);
+    if (level == spdlog::level::off && value != "off") {
+        return false;
+    }
+    // The server reads the string flag only during startup. Logging threads
+    // use the logger's atomic level, including after a live change.
+    spdlog::default_logger_raw()->set_level(level);
+    return true;
+}
+
 ServerRuntime::ServerRuntime(const std::string& name, const std::string& log_level) {
     static auto s_flush_log = make_logger({
         .file_name = name + ".log",

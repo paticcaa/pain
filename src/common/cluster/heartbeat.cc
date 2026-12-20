@@ -8,19 +8,20 @@
 #include <thread>
 #include "common/cluster/server.h"
 
-DEFINE_string(common_cluster_rs_address, "", "RootServer endpoint or brpc naming URI");
-DEFINE_int32(common_cluster_heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
+DEFINE_string(pain_common_cluster_rs_address, "", "RootServer endpoint or brpc naming URI");
+DEFINE_int32(pain_common_cluster_heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
 
 namespace pain::common {
 
 Status Heartbeat::configure(proto::yama::Role role, const std::string& endpoint, ReplicaHost* replicas) {
-    if (FLAGS_common_cluster_heartbeat_interval_ms <= 0) {
+    if (FLAGS_pain_common_cluster_heartbeat_interval_ms <= 0) {
         return Status(EINVAL, "Heartbeat interval must be positive");
     }
     _node.set_role(role);
     _node.set_endpoint(endpoint);
     _replicas = replicas;
-    auto status = connect_yama(&_channel, FLAGS_common_cluster_rs_address, FLAGS_common_cluster_heartbeat_interval_ms);
+    auto status =
+        connect_yama(&_channel, FLAGS_pain_common_cluster_rs_address, FLAGS_pain_common_cluster_heartbeat_interval_ms);
     return status.ok() ? lookup_membership() : status;
 }
 
@@ -95,7 +96,7 @@ Status Heartbeat::run(brpc::Server& server, int idle_timeout_s) {
         std::unique_lock lock(mutex);
         std::condition_variable_any cv;
         while (!stop.stop_requested()) {
-            cv.wait_for(lock, stop, std::chrono::milliseconds(FLAGS_common_cluster_heartbeat_interval_ms), [] {
+            cv.wait_for(lock, stop, std::chrono::milliseconds(FLAGS_pain_common_cluster_heartbeat_interval_ms), [] {
                 return false;
             });
             if (!stop.stop_requested()) {

@@ -60,6 +60,9 @@ export function updateDrawer(cluster) {
   if (!row) return closeDrawer();
   $('.log-panel h2',drawer).innerHTML = esc(row.id) + ' ' + badge(row.transition || row.health);
   $('#log-pid',drawer).textContent = row.pid || '—';
+  const code = $('.log-info details code',drawer);
+  const args = row.args.map(esc).join('<br>');
+  if (code.innerHTML !== args) code.innerHTML = args;
   const error = $('.log-info .alert',drawer);
   error.textContent = row.error || '';
   error.hidden = !row.error;
@@ -70,7 +73,7 @@ export function showLogs(trigger, cluster, row) {
       <div class="log-info">
         <dl><dt>${t.cluster}</dt><dd>${esc(cluster)}</dd><dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
         <dt>${t.pid}</dt><dd id="log-pid">${row.pid || '—'}</dd><dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd></dl>
-        <details><summary>${t.arguments}</summary><code>${row.args.map(esc).join('<br>')}</code></details>
+        <details><summary>${t.nextArguments}</summary><code>${row.args.map(esc).join('<br>')}</code></details>
         <p class="alert" ${row.error?'':'hidden'}>${esc(row.error)}</p>
       </div>
       <div class="log-switch">

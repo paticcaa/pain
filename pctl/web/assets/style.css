@@ -262,7 +262,7 @@ dialog:has(.agent-plan) { width: min(584px, calc(100% - 32px)); }
 dialog:has(.deployment-steps) { width: min(800px, calc(100% - 24px)); }
 dialog fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 dialog :disabled:is(input, .select) { color: var(--quiet); background: var(--light); cursor: default; }
-.deployment-steps, .deployment-steps span, .plan-summary, .role-group h3 { display: flex; align-items: center; gap: 9px; }
+.deployment-steps, .deployment-steps span, .plan-summary { display: flex; align-items: center; gap: 9px; }
 .deployment-steps { gap: 16px; color: var(--quiet); padding-bottom: 21px; }
 .deployment-steps b, .machine b { border-radius: 50%; background: #edf2f6; width: 24px; height: 24px;
   font-size: 13px; display: grid; place-items:center; color: var(--quiet); }
@@ -285,8 +285,11 @@ dialog :disabled:is(input, .select) { color: var(--quiet); background: var(--lig
 .dialog-body small.warn { color: var(--red); }
 .plan-summary { justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: 17px;
   font-size: 13px; background: var(--mint); color: #076755; border-radius: 7px; padding: 11px 14px; }
-.role-group { border: 1px solid var(--line); border-radius: 9px; margin-top: 13px; }
-.role-group h3 { margin: 0; padding: 10px 14px; font-size: 14px; font-weight: 600; background: #f7fafb; border-radius: 9px 9px 0 0; }
+.role-tabs { margin-top: 12px; border-bottom: 1px solid var(--line); position: sticky; top: -16px; z-index: 1; background: white; }
+.role-tabs .tab { min-height: 44px; }
+.role-tabs .role-dot { width: 32px; height: 24px; }
+.role-group { border: 1px solid var(--line); border-radius: 8px; margin-top: 12px; }
+.assignment:first-child { border-top: 0; }
 .assignment { padding: 12px 14px; border-top: 1px solid var(--line); display: grid; gap: 10px 14px;
   grid-template-columns: minmax(152px,1fr) 72px minmax(0,2fr); align-items: start; }
 .assignment label.check { min-height: 36px; font-family: "SFMono-Regular", Consolas, monospace; font-size: 13px; align-self: center; }
@@ -305,7 +308,6 @@ dialog :disabled:is(input, .select) { color: var(--quiet); background: var(--lig
   .template-field :is(small,#template-editor) { grid-column: 1 / -1; }
   .plan-summary { margin-top: 11px; padding-block: 8px; }
   .role-group { margin-top: 10px; }
-  .role-group h3 { padding-block: 7px; }
   .role-group .assignment { padding-block: 6px; grid-template-columns: 162px 108px minmax(0,1fr); align-items: center; }
   .assignment label:not(.check) { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
   .assignment label:not(.check) input { margin: 0; }
@@ -313,6 +315,51 @@ dialog :disabled:is(input, .select) { color: var(--quiet); background: var(--lig
   .port-fields { grid-template-columns: repeat(auto-fill, minmax(134px,1fr)); }
   .port-fields input { max-width: 95px; }
   .tracing { margin-top: 13px; }
+}
+/* Role defaults and live process overrides */
+.role-flags { margin-top: 20px; scroll-margin-top: 56px; }
+.role-flags .search { min-width: 0; width: min(60%, 256px); }
+.role-flags input, .flag-row small { margin: 0; }
+.role-flags :is(input,.select) { width: 100%; }
+.role-flags .flag-hint { margin: 4px 0 12px; }
+.flag-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(120px, 21%) 180px;
+  gap: 12px; align-items: center; border-top: 1px solid var(--line); padding: 10px 0; scroll-margin-top: 56px; }
+.flag-row:last-child { border-bottom: 1px solid var(--line); }
+.flag-row code { display: block; overflow-wrap: anywhere; font-weight: 400; color: var(--quiet); }
+.flag-row .tag { font-size: 11px; padding: 0 6px; margin-left: 8px; vertical-align: middle; font-weight: 400; }
+.flag-source { display: flex; gap: 4px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.flag-source button { padding-inline: 4px; font-size: 13px; gap: 4px; }
+.runtime-flags .select { width: 100%; margin-top: 8px; }
+.runtime-flags .check { margin-top: 20px; }
+.runtime-flags .link { padding-right: 0; }
+.flag-values { margin-top: 16px; margin-bottom: 12px; display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 8px; background: var(--light); border-radius: 8px; padding: 14px 16px; font-size: 13px; color: var(--quiet); }
+.flag-values code { display: block; font-size: 14px; color: var(--ink); font-weight: 600; margin-top: 4px; }
+@media (max-width: 759px) {
+  .role-tabs { top: -24px; gap: 16px; }
+  .flag-row { grid-template-columns: minmax(0,1fr) minmax(116px,30%); gap: 4px 12px; }
+  .flag-source { grid-column: 1 / -1; justify-content: start; gap: 12px; }
+}
+@media (max-width: 540px) {
+  dialog:has(:is(.deployment-steps,.runtime-flags)) .dialog-body { padding: 16px; }
+  .template-field { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 0 6px; align-items: center; }
+  .template-field .line:first-of-type { display: contents; }
+  .template-field #template { grid-column: 1 / -1; grid-row: 2; margin-top: 6px; }
+  .template-field :is(small,#template-editor) { grid-column: 1 / -1; }
+  .template-field [data-action=save-template] { padding-inline: 8px; }
+  .role-tabs { justify-content: space-between; gap: 4px; top: -16px; }
+  .role-tabs .tab { gap: 4px; padding-inline: 2px; }
+  .role-tabs .count { padding-inline: 6px; }
+  .flag-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; padding: 12px 0; }
+  .flag-row label { grid-column: 1 / -1; }
+  .flag-source { grid-column: auto; gap: 0 8px; }
+  .role-flags .search { width: 56%; }
+  .role-flags .search input { padding-right: 6px; font-size: 13px; }
+  .flag-values { padding: 12px; }
+}
+@media (max-width: 400px) {
+  .role-tabs .role-dot { display: none; }
+  .runtime-flags .link { padding-left: 0; }
 }
 #import-package { width: min(584px,calc(100% - 24px)); }
 #import-package fieldset { margin: 16px 0; }

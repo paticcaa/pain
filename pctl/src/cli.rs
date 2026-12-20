@@ -37,7 +37,7 @@ enum Command {
     /// Local handoff from the manager's staged executable over SSH.
     #[command(hide = true)]
     InstallAgent { plan: String },
-    /// Save and reuse role layouts in machine list order.
+    /// Save and reuse role layouts and gflags.
     #[command(subcommand)]
     Template(crate::template::Command),
     /// Local worker for the machine API. Never forward these requests to another host.
@@ -165,6 +165,12 @@ struct Options {
     /// Export OTLP traces to the local Jaeger collector.
     #[arg(long)]
     tracing: Option<bool>,
+    /// Role defaults from a deployment template as a JSON object.
+    #[arg(long)]
+    template_flags: Option<String>,
+    /// Role overrides as JSON, e.g. '{"asura":{"pain_asura_log_level":"warn"}}'.
+    #[arg(long)]
+    flags: Option<String>,
     /// Uploaded package ID from "package list", or "default" for the local core.
     #[arg(long)]
     package: Option<String>,
@@ -176,6 +182,12 @@ impl Options {
     fn settings(self) -> Result<Settings> {
         Ok(Settings {
             tracing: self.tracing,
+            template_flags: self
+                .template_flags
+                .as_deref()
+                .map(crate::flags::parse)
+                .transpose()?,
+            flags: self.flags.as_deref().map(crate::flags::parse).transpose()?,
             package: self.package,
             layout: self.layout.parse()?,
         })
@@ -267,6 +279,21 @@ enum InstanceCommand {
         target: Target,
         #[arg(long)]
         confirm: Option<String>,
+    },
+    /// Read runtime gflags, or change one on a running instance.
+    Flags {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_name = "NAME=VALUE")]
+        set: Option<String>,
+        /// Also save this value for future starts of this instance only.
+        #[arg(long, requires = "set")]
+        persist: bool,
+        /// Reject the change if the process or its value has changed.
+        #[arg(long, requires = "set")]
+        pid: Option<u32>,
+        #[arg(long, requires = "set")]
+        expected: Option<String>,
     },
     Logs {
         #[command(flatten)]
@@ -386,6 +413,30 @@ fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
         Start(t) => run(t, Action::Start, None),
         Stop { target, confirm } => run(target, Action::Stop, confirm),
         Restart { target, confirm } => run(target, Action::Restart, confirm),
+        Flags {
+            target,
+            set,
+            persist,
+            pid,
+            expected,
+        } => {
+            let change = match set {
+                Some(spec) => {
+                    let (name, value) = spec
+                        .split_once('=')
+                        .ok_or_else(|| Error::Invalid("Use --set NAME=VALUE".into()))?;
+                    Some(crate::runtime::Change {
+                        name: name.into(),
+                        value: value.into(),
+                        persist,
+                        pid,
+                        expected,
+                    })
+                }
+                None => None,
+            };
+            crate::runtime::run(store, &target.cluster, &target.id, change)
+        }
         Logs {
             target,
             source,

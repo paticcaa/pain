@@ -3,7 +3,7 @@
 #include <pain/base/plog.h>
 #include <pain/base/spdlog_sink.h>
 
-DEFINE_string(common_test_log_level, "debug", "Log level");
+DEFINE_string(pain_common_test_log_level, "debug", "Log level");
 
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
     pain::LoggerOptions logger_options = {
         .file_name = "test_common.log",
         .name = "asura",
-        .level_log = spdlog::level::from_str(FLAGS_common_test_log_level),
+        .level_log = spdlog::level::from_str(FLAGS_pain_common_test_log_level),
         .async_threads = 1,
     };
 

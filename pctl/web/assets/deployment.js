@@ -3,6 +3,7 @@ import { $, button, esc, icon, request, roleLabels, roleNames } from './ui.js';
 import { confirmAction, nameField, open } from './forms.js';
 import { select, setValue } from './select.js';
 import { packageField, setupPackages } from './packages.js';
+import { roleFlags } from './flags.js';
 
 const roles = Object.keys(roleLabels);
 const limits = {yama:1, asura:31, oni:64};
@@ -86,7 +87,7 @@ function machineList(form, config, scale, defaultHost) {
 
 // Templates describe role counts by position. Swapping a machine never copies
 // the template author's IP addresses, reserved ports or deployment package.
-function templatesPanel(form, machines, saved, draw, validate, first) {
+function templatesPanel(form, machines, saved, flags, draw, validate, first) {
   const select = $('#template',form);
   const remove = $('[data-action=delete-template]',form);
   const editor = $('#template-editor',form);
@@ -120,6 +121,7 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
     machines.forEach((m,index) => {
       for (const role of roles) m.slots[role] = blanks(template.roles[index]?.[role] || 0);
     });
+    flags.load(template.flags);
     draw();
   }
   function message(text,failed = false) {
@@ -147,16 +149,16 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
     }
   };
   control.onclick = async () => {
-    for (const amount of form.querySelectorAll('.amount')) {
-      if (!amount.reportValidity()) return;
-    }
     control.disabled = true;
     try {
-      validate();
+      if (!validate(true)) return;
       const name = input.value.trim();
       if (!name) throw new Error(t.required);
       const slots = machines.map(m => Object.fromEntries(roles.map(role => [role,m.slots[role].length])));
-      await change('create',{name,roles:slots});
+      const values = flags.snapshot();
+      await change('create',{name,roles:slots,flags:values});
+      flags.load(values);
+      draw();
       setValue(select,String(templates.findIndex((item,i) => i >= presets.length && item.name === name)));
       remove.hidden = false;
       input.value = '';
@@ -176,11 +178,37 @@ function templatesPanel(form, machines, saved, draw, validate, first) {
   return custom;
 }
 
-function roleEditor(form, machines, existing, scale, templates, first) {
+function roleEditor(form, machines, existing, scale, templates, flags, first) {
   const panel = $('#roles',form);
+  const body = $('.dialog-body',form);
+  const positions = {};
   const base = counts(existing);
   const editable = scale ? ['asura','oni'] : roles;
   let custom, totals, assignments;
+
+  function show(role) {
+    const previous = panel.dataset.active;
+    if (previous) positions[previous] = body.scrollTop;
+    panel.dataset.active = role;
+    for (const tab of panel.querySelectorAll('[role=tab]')) {
+      const active = tab.dataset.role === role;
+      tab.setAttribute('aria-selected',active);
+      tab.tabIndex = active ? 0 : -1;
+      $('#' + tab.getAttribute('aria-controls'),panel).hidden = !active;
+    }
+    body.scrollTop = positions[role] ?? 0;
+  }
+
+  function reveal(field) {
+    const group = field.closest('[data-group]');
+    show(group.dataset.group);
+    if (field.closest('.flag-row[hidden]')) {
+      const search = $('input[type=search]',group);
+      search.value = '';
+      search.oninput();
+    }
+    field.focus();
+  }
 
   function ports() {
     totals = {...base};
@@ -204,15 +232,19 @@ function roleEditor(form, machines, existing, scale, templates, first) {
         area.append(label);
         assignments.push({id,host,field});
       }
-      $(`[data-group="${role}"] .count`,panel).textContent = scale ? '+' + slots.length : slots.length;
+      $(`[data-role="${role}"] .count`,panel).textContent = scale ? '+' + slots.length : slots.length;
     }
-    $('#summary',form).textContent = roles.map(r => `${totals[r]} ${roleLabels[r]}`).join(' · ');
+    if (scale) $('#summary',form).textContent = roles.map(r => `${totals[r]} ${roleLabels[r]}`).join(' · ');
   }
 
   function draw() {
-    panel.innerHTML = editable.map(role => `<section class="role-group" data-group="${role}">
-      <h3><span class="role-dot ${role}">${roleNames[role]}</span>${roleLabels[role]}
-        <span class="count"></span></h3>
+    panel.innerHTML = `<div class="tabs role-tabs" role="tablist" aria-label="${t.configureRoles}">
+      ${editable.map(role => `<button type="button" class="tab" role="tab" data-role="${role}"
+        id="tab-${role}" aria-controls="role-${role}" aria-label="${roleLabels[role]}">
+        <span class="role-dot ${role}">${roleNames[role]}</span>${roleLabels[role].split(' ')[0]}
+        <span class="count"></span></button>`).join('')}</div>` +
+      editable.map(role => `<section data-group="${role}" id="role-${role}" role="tabpanel" aria-labelledby="tab-${role}">
+        <div class="role-group">
       ${machines.map((m,i) => {
         const n = m.slots[role].length;
         const old = existing.filter(row => row.machine === i && row.role === role).length;
@@ -227,9 +259,13 @@ function roleEditor(form, machines, existing, scale, templates, first) {
               name="${role}-count-${i}" required ${n ? '' : 'disabled'}></label>`}
           <div class="port-fields"></div>
         </div>`;
-      }).join('')}</section>`).join('');
-    for (const group of panel.querySelectorAll('.role-group')) {
+      }).join('')}</div>${scale ? '' : '<div class="role-flags"></div>'}</section>`).join('');
+    for (const tab of panel.querySelectorAll('[role=tab]')) {
+      tab.onclick = () => show(tab.dataset.role);
+    }
+    for (const group of panel.querySelectorAll('[data-group]')) {
       const role = group.dataset.group;
+      if (!scale) flags.render($('.role-flags',group),role);
       for (const row of group.querySelectorAll('.assignment')) {
         const index = Number(row.dataset.index);
         const check = $('.check input',row);
@@ -254,18 +290,36 @@ function roleEditor(form, machines, existing, scale, templates, first) {
       }
     }
     ports();
+    show(panel.dataset.active || editable[0]);
   }
 
-  function validate() {
+  function validate(template = false) {
+    // Reveal a hidden role or filtered-out flag before showing the native error.
+    const bad = $(template ? '.amount:invalid,.flag-row input:invalid' : 'input:invalid',panel);
+    if (bad) {
+      reveal(bad);
+      return bad.reportValidity();
+    }
     if (totals.yama !== 1 || totals.asura < 1 || totals.asura > 31 || totals.oni < 1 || totals.oni > 64) {
+      show(editable.find(role => !totals[role] || totals[role] > limits[role]));
       throw new Error(t.invalidRoles);
     }
     if (scale && !assignments.length) throw new Error(t.noGrowth);
+    if (!scale) {
+      const values = flags.snapshot();
+      for (const role of ['asura','oni']) {
+        if (Number(values[role].pain_common_cluster_heartbeat_interval_ms) >= Number(values.yama.pain_yama_heartbeat_timeout_ms)) {
+          reveal($('#flag-' + role + '-pain_common_cluster_heartbeat_interval_ms',panel));
+          throw new Error(t.heartbeatRange(roleLabels[role]));
+        }
+      }
+    }
+    return true;
   }
   draw();
-  if (!scale) custom = templatesPanel(form,machines,templates,draw,validate,first);
+  if (!scale) custom = templatesPanel(form,machines,templates,flags,draw,validate,first);
   return () => {
-    validate();
+    if (!validate()) return;
     const reserved = new Map(existing.map(i => [`${machines[i.machine].host}:${i.port}`,i.id]));
     for (const m of machines) if (m.pctl_port) reserved.set(`${m.host}:${m.pctl_port}`,'pctl');
     const data = {
@@ -276,7 +330,7 @@ function roleEditor(form, machines, existing, scale, templates, first) {
       const port = Number(field.value);
       const key = host + ':' + port;
       if (port && reserved.has(key)) {
-        field.focus();
+        reveal(field);
         throw new Error(t.duplicatePort(reserved.get(key),id));
       }
       if (port) reserved.set(key,id);
@@ -306,7 +360,8 @@ function templateField() {
 
 export async function configure(cluster, info, submit, scale = false) {
   const config = cluster?.config;
-  const [{packages},{templates}] = scale ? [{},{}] : await Promise.all([request('/packages'),request('/templates')]);
+  const [{packages},{templates,flag_specs}] = scale ? [{},{}] : await Promise.all([request('/packages'),request('/templates')]);
+  const flags = scale ? null : roleFlags(config,flag_specs);
   const title = scale ? t.scale : config ? t.editCluster : t.createCluster;
   const form = open(title + (config ? ' · ' + config.name : ''), `
     <div class="deployment-steps"><span aria-current="step"><b>1</b>${t.machines}</span>
@@ -321,9 +376,8 @@ export async function configure(cluster, info, submit, scale = false) {
       ${scale ? '' : packageField()}
     </fieldset>
     <fieldset id="roles-step" hidden disabled>
-      ${scale ? `<p class="muted scale-plan">${t.scaleHint}</p>` : templateField()}
-      <div class="plan-summary"><strong>${scale ? t.scalePlan : t.planTitle}</strong>
-        <span id="summary"></span></div>
+      ${scale ? `<p class="muted scale-plan">${t.scaleHint}</p>
+        <div class="plan-summary"><strong>${t.scalePlan}</strong><span id="summary"></span></div>` : templateField()}
       <small>${t.roleHint}</small>
       <div id="roles"></div>
       ${scale ? '' : `<label class="check tracing"><input type="checkbox" name="tracing"
@@ -331,12 +385,14 @@ export async function configure(cluster, info, submit, scale = false) {
     </fieldset>`, t.next, async () => {
     if (!stepOne.hidden) {
       const machines = readMachines();
-      readRoles = roleEditor(form,machines,scale ? config.instances : [],scale,templates,!config && !readRoles);
+      readRoles = roleEditor(form,machines,scale ? config.instances : [],scale,templates,flags,!config && !readRoles);
       step(true);
       return false;
     }
     const data = readRoles();
+    if (!data) return false;
     if (!scale) {
+      Object.assign(data,flags.data());
       if (!config) data.name = form.elements.name.value.trim();
       data.package = $('#package',form).value;
       data.tracing = form.elements.tracing.checked;
@@ -358,6 +414,7 @@ export async function configure(cluster, info, submit, scale = false) {
   let readRoles;
   if (!scale) setupPackages(form,info,packages,config?.package);
   function step(second) {
+    form.noValidate = second;
     stepOne.hidden = stepOne.disabled = second;
     stepTwo.hidden = stepTwo.disabled = back.hidden = !second;
     $('.alert',form).hidden = true;

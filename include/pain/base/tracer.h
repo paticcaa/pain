@@ -21,10 +21,10 @@
 #include <brpc/controller.h>
 #include <string>
 
-DECLARE_string(base_tracer_otlp_http_exporter_url);
-DECLARE_bool(base_tracer_otlp_http_exporter_enable);
-DECLARE_bool(base_tracer_otlp_file_exporter_enable);
-DECLARE_string(base_tracer_otlp_file_exporter_path);
+DECLARE_string(pain_base_tracer_otlp_http_exporter_url);
+DECLARE_bool(pain_base_tracer_otlp_http_exporter_enable);
+DECLARE_bool(pain_base_tracer_otlp_file_exporter_enable);
+DECLARE_string(pain_base_tracer_otlp_file_exporter_path);
 
 namespace pain {
 class TraceLogHandle : public opentelemetry::sdk::common::internal_log::LogHandler {

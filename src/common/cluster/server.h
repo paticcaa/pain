@@ -5,6 +5,9 @@
 
 namespace pain::common {
 
+// gflags validator used at startup and by brpc's live flag service.
+bool set_log_level(const char* flag, const std::string& value);
+
 // Construct before any stores, RPC services or workers. They may log through
 // the current tracing context even while they are being destroyed.
 class ServerRuntime {
