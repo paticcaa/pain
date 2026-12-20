@@ -1,5 +1,5 @@
-common --registry=file://%workspace%/registry
 common --registry=https://bcr.bazel.build
+common --registry=https://raw.githubusercontent.com/paticcaa/bazel-registry/83ddffb0ac1f0c88662fca4cd541bb05caaada17/registry
 build --cxxopt=-std=c++23
 build --compilation_mode=dbg
 # Give Rust link actions a PATH so compiler wrappers such as ccache can find GCC.
