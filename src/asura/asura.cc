@@ -43,7 +43,7 @@ Status Asura::execute(Namespace ns, const store::GetFileInfoRequest& request, st
 
 Status Asura::load() {
     std::string value;
-    auto status = _store->hget(kMeta, kAppliedIndex, &value);
+    auto status = _store->hget(META_KEY, APPLIED_INDEX_KEY, &value);
     if (status.error_code() == ENOENT && Namespace(*_store).empty()) {
         _applied_index = 0;
         return Status::OK();

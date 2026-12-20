@@ -38,7 +38,7 @@ public:
         }
         auto status = execute(Namespace(*txn), *request, response);
         if (status.ok()) {
-            status = txn->hset(kMeta, kAppliedIndex, std::to_string(index));
+            status = txn->hset(META_KEY, APPLIED_INDEX_KEY, std::to_string(index));
         }
         if (!status.ok()) {
             txn->rollback();
@@ -70,8 +70,8 @@ private:
         return Status(ENOTSUP, "Unsupported metadata operation");
     }
 
-    static constexpr std::string_view kMeta = "meta";
-    static constexpr std::string_view kAppliedIndex = "applied_index";
+    static constexpr std::string_view META_KEY = "meta";
+    static constexpr std::string_view APPLIED_INDEX_KEY = "applied_index";
     common::StorePtr _store;
     int64_t _applied_index = 0;
 };

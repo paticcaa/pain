@@ -9,6 +9,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <format>
+#include <utility>
 #include <boost/assert.hpp>
 #include "butil/iobuf.h"
 #include "oni/file_handle.h"
@@ -75,7 +76,7 @@ Future<Status> LocalStore::append(FileHandlePtr fh, uint64_t offset, IOBuf buf) 
         return make_ready_future(Status(errno, "failed to write to file"));
     }
 
-    BOOST_ASSERT(nw == buf_size);
+    BOOST_ASSERT(std::cmp_equal(nw, buf_size));
 
     return make_ready_future(Status::OK());
 }
@@ -103,7 +104,7 @@ Future<Status> LocalStore::read(FileHandlePtr fh, uint64_t offset, uint64_t size
         return make_ready_future(Status(errno, "failed to read from file"));
     }
 
-    if (nr != size) {
+    if (std::cmp_not_equal(nr, size)) {
         return make_ready_future(Status(EINVAL, "invalid size"));
     }
 

@@ -10,7 +10,7 @@ class FileStreamImpl;
 class FileStream : public google::protobuf::RpcChannel {
 public:
     /// Close the stream and destroy its handle.
-    virtual ~FileStream();
+    ~FileStream() override;
 
     /// @internal
     void CallMethod(const google::protobuf::MethodDescriptor* method,

@@ -10,7 +10,7 @@
 
 namespace pain::common {
 
-inline constexpr bool need_apply(uint32_t type) {
+constexpr bool need_apply(uint32_t type) {
     return (type & 1) == 1;
 }
 

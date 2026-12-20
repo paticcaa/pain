@@ -14,6 +14,8 @@
 namespace pain::oni {
 
 class Chunk;
+void intrusive_ptr_add_ref(Chunk* chunk);
+void intrusive_ptr_release(Chunk* chunk);
 using ChunkPtr = boost::intrusive_ptr<Chunk>;
 
 struct ChunkOptions {};
