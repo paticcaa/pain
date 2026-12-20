@@ -1,5 +1,9 @@
 name: Set up the Linux build
 description: Install the native toolchain and reuse vcpkg binary packages
+inputs:
+  packages:
+    description: Dependency set to cache (core, full or sdk)
+    default: core
 runs:
   using: composite
   steps:
@@ -16,5 +20,7 @@ runs:
     - uses: actions/cache@v4
       with:
         path: build/vcpkg-cache
-        key: vcpkg-ubuntu24-gcc13-${{ hashFiles('vcpkg*.json', 'CMakePresets.json') }}
-        restore-keys: vcpkg-ubuntu24-gcc13-
+        key: vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-${{ hashFiles('vcpkg*.json', 'CMakePresets.json', 'ports/**') }}
+        restore-keys: |
+          vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-
+          vcpkg-ubuntu24-gcc13-
