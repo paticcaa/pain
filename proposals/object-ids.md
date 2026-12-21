@@ -1,8 +1,15 @@
 # Pain 对象 ID 提案
 
-> **首版布局暂定，尚未实现**　`FileID` 固定为 16 字节，`ChunkID` 固定为 24 字节，已达到约定的长度上限。
+> **已实现首版编号与编解码。** `FileID` 固定为 16 字节，`ChunkID` 固定为 24 字节。当前实现覆盖部署编号、成员与 Pool 目录、分片内文件分配和 Oni 按指定 ID 幂等创建。完整分配、PG 选择与盘位授权随放置和磁盘提案继续实现。
 
-**MS（Asura）统一分配 FileID 和 ChunkID。** 创建文件时，MS 把集群号、Pool 号、创建分片号和分片内序号编码进 `FileID`。分配 Chunk 时，MS 先选 PG，再为每个副本或 EC 分片分配一个完整的 `ChunkID`。胖 SDK 按分配结果并行访问 CS（Oni），CS 直接用收到的 ID 创建和查找数据。
+**设计目标是由 MS（Asura）统一分配 FileID 和 ChunkID。** 创建文件时，MS 把集群号、Pool 号、创建分片号和分片内序号编码进 `FileID`。分配 Chunk 时，MS 先选 PG，再为每个副本或 EC 分片分配一个完整的 `ChunkID`。胖 SDK 按分配结果并行访问 CS（Oni），CS 直接用收到的 ID 创建和查找数据。
+
+## 当前实现范围
+
+- [pctl](../pctl/src/store.rs) 在同一管理目录下保存集群号分配进度。不同管理端需要自行协调互认集群的编号。[Yama](../src/yama/topology.cc) 持久化集群、成员、初始化状态、Pool 和分片放置方案。心跳会话随进程重启更新。
+- [Asura](../src/asura/namespace.cc) 把分片内最后分配的 FileID 和文件记录放在同一次提交中。删除不回退进度。重放、快照恢复和跨 Pool 路由都校验所属编号。拆分、迁移和改名仍属后续设计。
+- [FileID](../src/base/file_id.cc) 和 [ChunkID](../src/base/chunk_id.cc) 使用下述布局编解码。[Oni](../src/oni/bank.cc) 的 `CreateChunk` 接收指定 ID 和目标 CSID，校验集群和 CS，保留已有负载。低层接口可通过 [sad](../src/sad/oni.cc) 验证。现有本地 Store 的记录格式见[集群与 Pool](../docs/cn/cluster-and-pools.md)。
+- `NewChunk`、`CheckInChunk`、PG 成员版本、盘位授权和 SDK 数据流尚未实现。下文涉及这些步骤的内容描述目标行为。
 
 ## FileID 和 ChunkID
 
@@ -100,6 +107,8 @@ SDK 按路径和最新分片表定位当前 MS。仅凭 `FileSeq` 中的创建�
 3. **创建副本。** SDK 把 MS 返回的 `ChunkID` 原样送给对应 CS。CS 校验集群、PG 成员版本、目标盘位、绑定版本和创建权限，按该 ID 执行 `CreateChunk`。CS 不生成 ID，也无需在响应里回传新 ID。
 4. **确认就绪。** SDK 通过 `CheckInChunk` 回报创建结果。MS 按已提交的分配记录核对副本，确认就绪后才发布可写尾部。换尾时仍需把旧尾部的最终长度和新尾部引用一起提交。
 
+[分配响应](../protocols/pain/proto/asura.proto)中的 `chunk_info` 描述一个逻辑 Chunk。`chunk_info.replicas` 的[每一项](../protocols/pain/proto/common.proto)把一个 `chunk_id` 和它对应的 `location` 放在一起。三副本对应三个不同的 ID，SDK 按每一项指定的目标发起创建。
+
 **创建重试沿用原 ID。** 若只创建了部分副本，SDK 可以单独重试失败或结果未知的请求。相同的有效请求重复到达时，CS 返回已有结果并保留已写数据。相同 ID 携带冲突参数时拒绝创建。若 MS 放弃本次分配，需撤销创建权限、保留已用序号并清理残留副本，防止迟到的创建请求恢复旧副本。创建幂等不保证追加写幂等。
 
 文件元数据只需保存一次 `FileID`，每个逻辑 Chunk 记录 `ChunkIndex`、`PGID`、布局及版本等信息。MS 可以据此还原整组 ID，无需为每个副本重复持久化相同的前缀。
@@ -122,8 +131,8 @@ SDK 按路径和最新分片表定位当前 MS。仅凭 `FileSeq` 中的创建�
 - 每个集群累计最多分配 16,777,215 个 PG。每个 PG 最多有 256 个副本或 EC 分片位置。副本数或 `k + m` 超过 256 时返回 `PAIN_ERR_INVALID_ARGUMENT`。
 - 编号耗尽时，按[错误码提案](error-codes.md)返回 `PAIN_ERR_RESOURCE_EXHAUSTED`。禁止截断或回绕。最后一个合法编号分配成功后，重试该请求仍返回原结果。
 
-[现有集群和 Pool 使用 UUID](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/yama/topology.cc#L73-L95)。迁移时为它们分配独立的 32 位编号并持久化对应关系，直接截断 UUID 会产生碰撞风险。
+[基线版本的集群和 Pool 使用 UUID](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/yama/topology.cc#L73-L95)。迁移时为它们分配独立的 32 位编号并持久化对应关系，直接截断 UUID 会产生碰撞风险。
 
-Pain `cef62a9` 的 [`ObjectId`](../include/pain/base/object_id.h) 只用分片号和 UUID 标识对象，[CS 创建 Chunk 时还会自行生成 ID](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/oni/bank.cc#L32-L42)。旧 ID 本身无法还原集群、Pool、PG 和副本位置。迁移时需结合权威元数据建立对应关系，不能直接把旧 ID 解释成新格式。
+Pain `cef62a9` 的 [`ObjectId`](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/include/pain/base/object_id.h) 只用分片号和 UUID 标识对象，[CS 创建 Chunk 时还会自行生成 ID](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/oni/bank.cc#L32-L42)。旧 ID 本身无法还原集群、Pool、PG 和副本位置。迁移时需结合权威元数据建立对应关系，不能直接把旧 ID 解释成新格式。
 
-[当前 RS 重启会丢失内存状态](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/docs/cn/cluster-and-pools.md)。要在重启后沿用同一集群身份，需一并恢复 Pool、分片、存储类、PG 映射及分配进度。心跳另用会话版本识别进程重启。仅恢复 `ClusterID` 无法保证旧 ID 仍指向原对象。
+[基线版本的 RS 重启会丢失内存状态](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/docs/cn/cluster-and-pools.md)。当前版本已持久化现有目录和编号，暂不提供从旧 UUID 格式就地迁移的工具。引入存储类和 PG 时，还需持久化它们的映射和分配进度。

@@ -1,6 +1,5 @@
 #include "oni/local_store.h"
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <pain/base/future.h>
 #include <pain/base/plog.h>
@@ -8,6 +7,7 @@
 #include <sys/types.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <filesystem>
 #include <format>
 #include <utility>
 #include <boost/assert.hpp>
@@ -234,23 +234,18 @@ Future<Status> LocalStore::list_attrs(FileHandlePtr fh, std::map<std::string, st
     return make_ready_future(Status::OK());
 }
 
-void LocalStore::for_each(std::function<void(const char* path)> cb) {
-    DIR* dir = opendir(_data_path.c_str());
-    if (dir == nullptr) {
-        return;
-    }
-
-    struct dirent* entry = nullptr;
-    while ((entry = readdir(dir)) != nullptr) {
-        if (entry->d_type == DT_REG) {
-            try {
-                cb(entry->d_name);
-            } catch (...) {
-                continue;
-            }
+Status LocalStore::for_each(std::function<void(const char* path)> cb) {
+    std::error_code error;
+    std::filesystem::directory_iterator it(_data_path, error);
+    while (!error && it != std::filesystem::directory_iterator{}) {
+        if (std::filesystem::is_regular_file(it->symlink_status(error))) {
+            cb(it->path().filename().c_str());
+        }
+        if (!error) {
+            it.increment(error);
         }
     }
-    closedir(dir);
+    return error ? Status(error.value(), error.message()) : Status::OK();
 }
 
-}; // namespace pain::oni
+} // namespace pain::oni

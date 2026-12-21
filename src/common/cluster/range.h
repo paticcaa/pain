@@ -1,11 +1,29 @@
 #pragma once
 
-#include <pain/status.h>
+#include <pain/base/file_id.h>
 #include <algorithm>
 #include <string_view>
 #include "pain/proto/yama.pb.h"
 
 namespace pain::common {
+
+struct PartitionKey {
+    uint32_t cluster_id;
+    uint32_t pool_id;
+    uint32_t partition_id;
+
+    auto operator<=>(const PartitionKey&) const = default;
+    bool valid() const {
+        return cluster_id != 0 && pool_id != 0 && partition_id != 0 && partition_id <= FileID::MAX_PARTITION;
+    }
+    std::string group() const {
+        return std::to_string(cluster_id) + "-" + std::to_string(pool_id) + "-" + std::to_string(partition_id);
+    }
+};
+
+inline PartitionKey partition_key(const proto::Partition& part) {
+    return {part.cluster_id(), part.pool_id(), part.id()};
+}
 
 // The same byte sequence must be used for routing and for storage. Collapse
 // redundant slashes before routing and reject ambiguous traversal components.

@@ -36,7 +36,9 @@ pctl web start --open
 
 仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在机器列表中将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。使用远程机器时请保持管理端地址不变。
 
-**数据保留**　Yama 当前只在内存中保存注册记录、初始化状态和 Pool 路由。停止或重启 Yama 会丢失这些信息。pctl 再次启动 Yama 时会按配置重新注册成员，等心跳到齐后初始化一个空集群。Asura 的分片日志和快照仍在磁盘上，但重新创建同名 Pool 无法访问旧数据。Oni 停止或重启后也会丢失本进程的内存数据。
+**数据保留**　Yama 将集群号、成员编号、初始化状态、Pool 分片方案和编号分配进度保存在实例的 `data/` 目录。重启后等待新心跳与选主，再按原路径访问文件。已部署集群缺少目录时会拒绝启动，请恢复原目录及配套的 Asura 数据。单机目录损坏仍会影响服务，Yama 当前没有多副本容灾。
+
+Oni 默认使用 `memory://`，停止或重启会丢失内存数据。选择 `local://data` 时，Oni 重启会校验副本所属的集群、CS 编号和完整 ChunkID，按已封存状态恢复副本。删除集群会清除配置、可执行文件、日志和数据。
 
 ## 部署包、机器和模板
 
@@ -52,7 +54,7 @@ scripts/package_core.sh
 (cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 5`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 6`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
 
 | 导入来源 | 读取方式 |
 | --- | --- |
@@ -212,7 +214,7 @@ pctl pool create scratch --cluster dev --replicas 1
 
 `--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。就绪检查和客户端配置见[管理 Pool](pools.md)。
 
-Yama 在内存中保存放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
+Yama 先持久化放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
 
 ### 停止与删除
 
@@ -230,7 +232,7 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-使用匹配的 pctl 和核心包（管理 API 5）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
+使用匹配的 pctl 和核心包（管理 API 6）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
 
 `sad` 的 JSON 用 `header.status` 返回错误编号，用 `header.message` 提供诊断信息。pctl 根据编号判断错误类别。转发核心调用失败时，`pctl --json` 在 `error.status` 中保留原始编号，`error.code` 表示管理端错误类别。重试条件见 [SDK 概览](sdk/index.md)。
 
@@ -246,19 +248,20 @@ Yama 是 RS，Asura 是 MS，Oni 是 CS。pctl 将 Yama 地址写入管理端集
 
 手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和受管 MS 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
-注册只需角色和监听地址。同一地址只能注册一种角色。MS 和 CS 通过服务发现找到 RS 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
+首次注册只需角色和监听地址。MS 和 CS 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号。仍有 Raft 副本分配的 MS 不能直接换址。MS 和 CS 通过服务发现找到 RS 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
-MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 RS 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。每次重启 RS 都会更换 `cluster_id`。pctl 只重新注册集群配置中的实例，外部节点需要手动重新注册。
+MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 RS 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。RS 重启后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
 
 ### 手动管理独立实例
 
 使用 pctl 时，部署命令会完成注册和初始化。手动部署时，将 `output/bin` 的绝对路径加入两个终端的 `PATH`，在同一个空目录中操作。每个进程使用独立的子目录。
 
-先在第一个终端启动 RS，保持进程运行。
+先在第一个终端启动 RS，保持进程运行。这里给独立测试集群分配编号 1。首次部署在空目录使用 `--pain_yama_create_if_missing`。重启时移除此参数，保留原 `--pain_yama_cluster_id` 和原工作目录。可用 `--pain_yama_data_path` 指定目录，默认是 `data`。
 
 ```bash
 mkdir -p rs
-(cd rs && exec yama --pain_yama_listen_address=127.0.0.1:8201 --pain_base_tracer_otlp_http_exporter_enable=false)
+(cd rs && exec yama --pain_yama_cluster_id=1 --pain_yama_create_if_missing \
+    --pain_yama_listen_address=127.0.0.1:8201 --pain_base_tracer_otlp_http_exporter_enable=false)
 ```
 
 等 RS 开始监听后，在第二个终端注册一个 MS 和一个 CS，再启动这两个节点。
@@ -287,6 +290,19 @@ rootserver get-pool --name streams
 
 `sad yama create-pool` 返回当前 RS 中的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error asura leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
 
+### 核对文件与副本编号
+
+从 `get-pool` 结果获取集群号、Pool 号、目标路径所在的分片号及其 Leader 地址。`sad asura open` 在 `file_info.file_id` 中返回 32 位十六进制字符串。以下命令用于独立测试，传入的 ChunkID 必须是 48 位十六进制字符串，CS 编号来自 `get-cluster` 中目标成员的 `node.id`。
+
+```bash
+sad asura open --host "$ms_leader" --cluster-id "$cluster_id" --pool-id "$pool_id" \
+    --partition-id "$partition_id" --path /db/t042/wal
+sad oni create-chunk --host "$cs_address" --cs-id "$cs_id" --chunk-id "$chunk_id"
+sad oni query-chunk --host "$cs_address" --chunk-id "$chunk_id"
+```
+
+重复创建相同副本会保留已写内容。`CreateChunk` 不返回新编号。当前可用这些命令诊断单个副本，SDK 的端到端分配、PG 放置与盘位授权仍在设计中。
+
 ## 版本与目录
 
 | 内容 | 版本来源 | 安装或更新 |
@@ -297,11 +313,13 @@ rootserver get-pool --name streams
 
 `./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 5` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 6` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
-核心管理接口第 4 版使用带 `pain_` 前缀的启动参数。已固定第 3 版核心的集群需要继续使用匹配的旧版 pctl。要试用新版，可用独立的 `PCTL_HOME` 和配套的核心包创建新集群。
+管理 API 6 和配置格式 3 引入了持久化编号。旧版 UUID 元数据、Raft 组和 Chunk 文件与新版不兼容，暂不提供就地迁移。保留旧数据和配套程序，用独立的 `PCTL_HOME` 创建测试集群。
 
-`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 使用 schema 2，包含部署 ID、机器列表和每个实例所属的机器。
+`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 使用 schema 3，包含部署 ID、集群号、机器列表和每个实例所属的机器。
+
+创建或复制配置时，pctl 在管理端的 `PCTL_HOME/cluster-sequence.json` 中预留一个正的 32 位集群号。编辑保留编号，删除后不回收。请和配置一起保留此文件，避免从旧备份单独回退计数器。不同管理目录独立编号，需要互认对象 ID 的集群必须协调编号空间。
 
 ```text
 $PCTL_HOME/

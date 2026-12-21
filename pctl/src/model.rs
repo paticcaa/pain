@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 pub fn now() -> u64 {
     now_ms() / 1000
@@ -191,6 +191,8 @@ pub struct Cluster {
     pub created_at: u64,
     /// Stable across Yama restarts. A copy gets its own worker directories.
     pub deployment_id: String,
+    /// Stable numeric identity used in file IDs. Independent of the worker directory key.
+    pub cluster_id: u32,
     pub machines: Vec<Machine>,
     pub tracing: bool,
     /// Snapshot the template so editing or deleting it cannot affect a cluster.
@@ -236,7 +238,7 @@ impl Cluster {
         if let Some(package) = &self.package {
             crate::package::validate_id(&package.id)?;
         }
-        if self.schema != SCHEMA_VERSION || self.name != name {
+        if self.schema != SCHEMA_VERSION || self.name != name || self.cluster_id == 0 {
             return Err(Error::Invalid(format!(
                 "Invalid identity or unsupported cluster schema for {name}"
             )));

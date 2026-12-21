@@ -75,11 +75,19 @@ REGISTER_YAMA_CMD(register_node, [](argparse::ArgumentParser& parser) {
     parser.add_description("Register an MS or CS before starting it");
     parser.add_argument("--role").required().choices("ms", "cs");
     parser.add_argument("--endpoint").required();
+    parser.add_argument("--id").scan<'u', uint32_t>().help("Rebind an existing offline node of this role");
 });
 COMMAND(register_node) {
     RegisterNodeRequest request;
     request.mutable_node()->set_role(args.get<std::string>("--role") == "ms" ? MS : CS);
     request.mutable_node()->set_endpoint(args.get<std::string>("--endpoint"));
+    if (args.is_used("--id")) {
+        const auto id = args.get<uint32_t>("--id");
+        if (id == 0) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Node ID must be positive");
+        }
+        request.mutable_node()->set_id(id);
+    }
     return execute_rpc(args, &YamaService::RegisterNode, request);
 }
 

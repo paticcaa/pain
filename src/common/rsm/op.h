@@ -5,6 +5,7 @@
 #include <fmt/format.h>
 #include <boost/intrusive_ptr.hpp>
 #include <magic_enum/magic_enum.hpp>
+#include "common/rsm/apply_result.h"
 
 #define DEFINE_RSM_OP(code, name, need_apply) k##name = ((code << 1) | (need_apply ? 1 : 0))
 
@@ -32,10 +33,10 @@ public:
     virtual ~Op() = default;
     virtual uint32_t type() const = 0;
     virtual void apply() = 0;
-    virtual Status on_apply(int64_t index) = 0;
+    virtual ApplyResult on_apply(int64_t index) = 0;
     virtual void on_finish(Status status) = 0;
     virtual void encode(IOBuf* buf) = 0;
-    virtual void decode(IOBuf* buf) = 0;
+    virtual bool decode(IOBuf* buf) = 0;
 
 private:
     std::atomic<int> _use_count = 0;

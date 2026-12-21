@@ -141,7 +141,7 @@ export default {
   memberCounts: (replicas, leaders) => `${count(replicas, 'replica')} · ${count(leaders, 'leader')}`,
   externalMembers: 'External members',
   externalHint: 'These members register with the RS and run outside pctl.',
-  dataWarning: 'After a Yama restart, you must recreate pools. New pools cannot access the old data. Stopping or restarting Oni discards its in-memory data.',
+  dataWarning: 'Yama restores membership and pool assignments after a restart. Stopping or restarting Oni discards its in-memory data.',
 
   editCluster: 'Edit cluster',
   nameExample: 'e.g. dev or staging',
@@ -277,8 +277,8 @@ export default {
   confirmStop: 'Stop this cluster?',
   confirmInstance: (action, id) => `${action} process ${id}? This instance will be unavailable during the operation.`,
   impact: {
-    stop_cluster: ({cluster, active}) => `This will stop ${count(active, 'active process', 'active processes')} in ${cluster}. Yama will lose membership and pool routes. Oni will lose its in-memory data.`,
-    stop_yama: ({cluster, instance}) => `Stopping or restarting ${instance} in ${cluster} will erase membership and all pool routes. You must recreate pools after restart. New pools cannot access the old data.`,
+    stop_cluster: ({cluster, active}) => `This will stop ${count(active, 'active process', 'active processes')} in ${cluster}. Yama will retain membership and pool assignments. Oni will lose its in-memory data.`,
+    stop_yama: ({cluster, instance}) => `Stopping or restarting ${instance} in ${cluster} will temporarily interrupt pool route lookups. After restart, wait for heartbeats and partition leaders.`,
     stop_oni: ({cluster, instance}) => `Stopping or restarting ${instance} in ${cluster} will discard all of its in-memory data.`,
     unknown_quorum: ({cluster, instance}) => `Yama could not verify partition quorums for ${cluster}. Stopping ${instance} may affect availability.`,
     lose_quorum: ({cluster, instance, affected}) => `If you stop ${instance} in ${cluster}, ${count(affected, 'partition')} will lose Raft quorum.`,

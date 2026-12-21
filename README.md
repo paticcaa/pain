@@ -141,7 +141,7 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
-Use matching pctl and core packages (management API 5). Upgrade the servers,
+Use matching pctl and core packages (management API 6). Upgrade the servers,
 sad and SDK clients together. Older servers report errors in a response header
 that newer clients ignore, which can turn failures into apparent successes.
 See [SDK error handling](docs/en/sdk/index.md#error-handling) for retry rules.
@@ -150,7 +150,8 @@ Pain-defined gflags now
 use `pain_<module>_<name>`, for example `--pain_asura_log_level=info`. Update
 manual launch scripts too. Third-party flags keep their original names.
 Create clusters with Rinne or `pctl cluster create` to generate the required
-schema 2 configuration.
+schema 3 configuration. Older UUID-based metadata, Raft groups and chunk files
+cannot be opened by this version. Use a fresh deployment for testing.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
 printed URL. The console uses your browser’s preferred language when available
@@ -262,9 +263,12 @@ delete clusters. Use a trusted network or specify `--listen 127.0.0.1:8080`
 for local use. Set the service IP in the machine list separately. Stopping an
 Oni instance loses its in-memory data.
 
-**Yama keeps cluster state in memory.** When Yama restarts, pctl registers
-the configured members again. The cluster starts without pools. Creating a
-pool with the same name creates new Raft groups and cannot recover old data.
+**Yama recovers the same cluster and pools on restart.** Keep the Yama
+`data/` directory, Asura data and the manager's `cluster-sequence.json`.
+Wait for heartbeats and leaders before opening streams. Each pctl home allocates
+its own cluster numbers. Deployments that exchange object IDs must coordinate
+their numbers. See the [deployment guide](docs/en/deployment.md) and the
+[object ID proposal](proposals/object-ids.md).
 
 ### CLI and automation
 

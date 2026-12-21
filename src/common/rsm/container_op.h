@@ -14,9 +14,9 @@ class OpClosure : public braft::Closure {
 public:
     OpClosure(OpPtr op, std::shared_ptr<opentelemetry::trace::Span> span) : _op(op), _span(span) {}
 
-    void apply(int64_t index) {
+    ApplyResult apply(int64_t index) {
         opentelemetry::trace::Scope scope(_span);
-        status() = _op->on_apply(index);
+        return _op->on_apply(index);
     }
 
     void Run() override {
@@ -70,11 +70,11 @@ public:
             task.expected_term = -1;
             _rsm->apply(task);
         } else {
-            on_finish(on_apply(0));
+            on_finish(on_apply(0).status);
         }
     }
 
-    Status on_apply(int64_t index) override {
+    ApplyResult on_apply(int64_t index) override {
         PLOG_DEBUG(("desc", "on apply op")("type", _type)("index", index));
         auto container = _rsm->container();
         auto c = static_cast<ContainerType*>(container.get());
@@ -88,11 +88,9 @@ public:
         }
     }
 
-    void decode(IOBuf* buf) override {
+    bool decode(IOBuf* buf) override {
         butil::IOBufAsZeroCopyInputStream wrapper(*buf);
-        if (!_request.ParseFromZeroCopyStream(&wrapper)) {
-            BOOST_ASSERT_MSG(false, "parse request failed");
-        }
+        return _request.ParseFromZeroCopyStream(&wrapper);
     }
 
     void on_finish(Status status) override {

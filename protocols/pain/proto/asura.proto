@@ -28,94 +28,91 @@ enum OpenFlag {
 }
 
 message OpenFileRequest {
-    string path = 1;
-    uint32 flags = 2;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
     uint32 partition_id = 3;
+    string path = 4;
+    uint32 flags = 5;
 }
 
 message OpenFileResponse {
-    reserved 1;
-    FileInfo file_info = 2;
+    FileInfo file_info = 1;
 }
 
 message MkdirRequest {
-    string path = 1;
-    uint32 partition_id = 2;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
+    uint32 partition_id = 3;
+    string path = 4;
 }
 
 message MkdirResponse {
-    reserved 1;
-    FileInfo file_info = 2;
+    FileInfo file_info = 1;
 }
 
 message ReadDirRequest {
-    string path = 1;
-    uint32 partition_id = 2;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
+    uint32 partition_id = 3;
+    string path = 4;
 }
 
 message ReadDirResponse {
-    reserved 1;
-    repeated DirEntry entries = 2;
+    repeated DirEntry entries = 1;
 }
 
 message CloseFileRequest {
-    ObjectId file_id = 1;
+    FileID file_id = 1;
 }
 
 message CloseFileResponse {}
 
 message RemoveFileRequest {
-    string path = 1;
-    uint32 partition_id = 2;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
+    uint32 partition_id = 3;
+    string path = 4;
 }
 
-message RemoveFileResponse {
-    reserved 1;
-}
+message RemoveFileResponse {}
 
 message SealFileRequest {
-    string path = 1;
-    uint32 partition_id = 2;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
+    uint32 partition_id = 3;
+    string path = 4;
 }
 
-message SealFileResponse {
-    reserved 1;
-}
+message SealFileResponse {}
 
 message SealAndNewChunkRequest {
-    ObjectId chunk_id = 1;
+    ChunkID chunk_id = 1;
     uint64 length = 2;
 }
 
 message SealAndNewChunkResponse {
-    reserved 1;
-    string chunk_id = 2;
-    repeated Location locations = 3;
+    ChunkInfo chunk_info = 1;
 }
 
 message NewChunkRequest {}
 
 message NewChunkResponse {
-    reserved 1;
-    string chunk_id = 2;
-    repeated Location locations = 3;
+    ChunkInfo chunk_info = 1;
 }
 
 message CheckInChunkRequest {
-    string chunk_id = 1;
-    repeated ReplicaInfo replicas = 2;
+    FileID file_id = 1;
+    uint32 chunk_index = 2;
+    repeated ReplicaInfo replicas = 3;
 }
 
 message CheckInChunkResponse {
-    reserved 1;
-    ChunkInfo chunk_info = 2;
+    ChunkInfo chunk_info = 1;
 }
 
 message SealChunkRequest {
-    ObjectId chunk_id = 1;
+    ChunkID chunk_id = 1;
     uint64 length = 2;
 }
 
-message SealChunkResponse {
-    reserved 1;
-}
+message SealChunkResponse {}

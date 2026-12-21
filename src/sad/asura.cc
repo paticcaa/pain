@@ -1,17 +1,13 @@
 #include <braft/route_table.h>
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-#include <butil/guid.h>
-#include <butil/status.h>
-#include <json2pb/pb_to_json.h>
-#include <fstream>
 #include <fmt/format.h>
 #include <argparse/argparse.hpp>
 
 #include <pain/base/tracer.h>
 #include <pain/base/types.h>
-#include <pain/base/uuid.h>
 #include "pain/proto/asura.pb.h"
+#include "common/object_id_util.h"
 #include "sad/common.h"
 #include "sad/macro.h"
 
@@ -84,6 +80,8 @@ COMMAND(leader) {
 }
 
 REGISTER_ASURA_CMD(open, [](argparse::ArgumentParser& parser) {
+    parser.add_argument("--cluster-id").required().scan<'u', uint32_t>();
+    parser.add_argument("--pool-id").required().scan<'u', uint32_t>();
     parser.add_argument("--partition-id").required().scan<'u', uint32_t>();
     parser.add_argument("--path").required();
     parser.add_argument("-c", "--create").default_value(false).implicit_value(true);
@@ -110,6 +108,8 @@ COMMAND(open) {
 
     using pain::proto::asura::OpenFlag;
     request.set_path(path);
+    request.set_cluster_id(args.get<uint32_t>("--cluster-id"));
+    request.set_pool_id(args.get<uint32_t>("--pool-id"));
     request.set_partition_id(args.get<uint32_t>("--partition-id"));
     if (create) {
         request.set_flags(OpenFlag::OPEN_CREATE | OpenFlag::OPEN_APPEND);
@@ -120,7 +120,14 @@ COMMAND(open) {
         return Status(cntl.ErrorCode(), cntl.ErrorText());
     }
 
-    print(cntl, &response);
+    FileID id;
+    auto status = common::from_proto(response.file_info().file_id(), &id);
+    if (!status.ok()) {
+        return status;
+    }
+    print(cntl, &response, [&](Json& out) {
+        out["file_info"]["file_id"] = id.str();
+    });
     return Status::OK();
 }
 

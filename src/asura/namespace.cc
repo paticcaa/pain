@@ -7,6 +7,7 @@ namespace pain::asura {
 namespace {
 constexpr std::string_view PATH_INDEX = "paths";
 constexpr std::string_view FILE_INFO = "file_info";
+constexpr std::string_view LAST_FILE_ID = "last_file_id";
 } // namespace
 
 Status Namespace::find(std::string_view path, proto::DirEntry* entry) const {
@@ -18,32 +19,86 @@ Status Namespace::find(std::string_view path, proto::DirEntry* entry) const {
     if (!status.ok()) {
         return status;
     }
+    return decode_entry(bytes, entry);
+}
+
+Status Namespace::decode_entry(std::string_view bytes, proto::DirEntry* entry) const {
     if (!entry->ParseFromString(bytes) || !entry->has_file_id()) {
         return Status(PAIN_ERR_INTERNAL, "Invalid path entry");
+    }
+    FileID id;
+    auto status = common::from_proto(entry->file_id(), &id);
+    if (!status.ok()) {
+        return status;
+    }
+    // A split changes the serving partition, never the file's creation ID.
+    if (id.cluster_id() != _partition.cluster_id || id.pool_id() != _partition.pool_id) {
+        return Status(PAIN_ERR_INTERNAL, "Path entry belongs to a different pool");
     }
     return Status::OK();
 }
 
-Status Namespace::create(std::string_view path, const proto::FileInfo& info) {
+Status Namespace::last_sequence(uint64_t* sequence) const {
+    std::string bytes;
+    auto status = _store.hget("meta", LAST_FILE_ID, &bytes);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND && (!empty() || _store.hgetall("meta")->valid())) {
+        return Status(PAIN_ERR_INTERNAL, "Missing file sequence in a nonempty partition");
+    }
+    if (!status.ok()) {
+        return status;
+    }
+    proto::FileID record;
+    FileID id;
+    if (!record.ParseFromString(bytes)) {
+        return Status(PAIN_ERR_INTERNAL, "Invalid file sequence record");
+    }
+    status = common::from_proto(record, &id);
+    if (!status.ok()) {
+        return status;
+    }
+    if (common::PartitionKey{id.cluster_id(), id.pool_id(), id.partition_id()} != _partition) {
+        return Status(PAIN_ERR_INTERNAL, "File sequence belongs to another partition");
+    }
+    *sequence = id.local_seq();
+    return Status::OK();
+}
+
+common::ApplyResult Namespace::create(std::string_view path, proto::FileInfo* info) {
     if (path == "/") {
-        return Status(PAIN_ERR_FAILED_PRECONDITION, "Cannot create the root path");
+        return {Status(PAIN_ERR_FAILED_PRECONDITION, "Cannot create the root path")};
     }
     proto::DirEntry entry;
     auto status = find(path, &entry);
     if (status.ok()) {
-        return Status(PAIN_ERR_ALREADY_EXISTS, fmt::format("Path '{}' already exists", path));
+        return {Status(PAIN_ERR_ALREADY_EXISTS, fmt::format("Path '{}' already exists", path))};
     }
     if (status.error_code() != PAIN_ERR_NOT_FOUND) {
-        return status;
+        return {status, true};
     }
 
-    *entry.mutable_file_id() = info.file_id();
-    entry.set_type(info.type());
-    status = _store.hset(PATH_INDEX, path, entry.SerializeAsString());
-    if (!status.ok()) {
-        return status;
+    // This write, the two indexes and the Raft applied index share the
+    // caller's transaction. A deletion never rolls the sequence back.
+    uint64_t last = 0;
+    status = last_sequence(&last);
+    if (!status.ok() && status.error_code() != PAIN_ERR_NOT_FOUND) {
+        return {status, true};
     }
-    return _store.hset(FILE_INFO, common::from_proto(info.file_id()).str(), info.SerializeAsString());
+    FileID id;
+    status = FileID::make(_partition.cluster_id, _partition.pool_id, _partition.partition_id, last + 1, &id);
+    if (!status.ok()) {
+        return {status, status.error_code() != PAIN_ERR_RESOURCE_EXHAUSTED};
+    }
+    common::to_proto(id, info->mutable_file_id());
+    *entry.mutable_file_id() = info->file_id();
+    entry.set_type(info->type());
+    status = _store.hset("meta", LAST_FILE_ID, entry.file_id().SerializeAsString());
+    if (status.ok()) {
+        status = _store.hset(PATH_INDEX, path, entry.SerializeAsString());
+    }
+    if (status.ok()) {
+        status = _store.hset(FILE_INFO, id.bytes(), info->SerializeAsString());
+    }
+    return common::ApplyResult::storage(status);
 }
 
 Status Namespace::lookup(std::string_view path, proto::FileInfo* info) const {
@@ -53,30 +108,31 @@ Status Namespace::lookup(std::string_view path, proto::FileInfo* info) const {
         return status;
     }
     std::string bytes;
-    status = _store.hget(FILE_INFO, common::from_proto(entry.file_id()).str(), &bytes);
+    status = _store.hget(FILE_INFO, entry.file_id().value(), &bytes);
     if (status.error_code() == PAIN_ERR_NOT_FOUND) {
         return Status(PAIN_ERR_INTERNAL, fmt::format("Missing file metadata for path '{}'", path));
     }
     if (!status.ok()) {
         return status;
     }
-    if (!info->ParseFromString(bytes) || !info->has_file_id()) {
+    if (!info->ParseFromString(bytes) || info->file_id().value() != entry.file_id().value() ||
+        info->file_id().version() != entry.file_id().version()) {
         return Status(PAIN_ERR_INTERNAL, "Invalid file metadata");
     }
     return Status::OK();
 }
 
-Status Namespace::remove(std::string_view path) {
+common::ApplyResult Namespace::remove(std::string_view path) {
     proto::DirEntry entry;
     auto status = find(path, &entry);
     if (!status.ok()) {
-        return status;
+        return {status, status.error_code() != PAIN_ERR_NOT_FOUND};
     }
     status = _store.hdel(PATH_INDEX, path);
-    if (!status.ok()) {
-        return status;
+    if (status.ok()) {
+        status = _store.hdel(FILE_INFO, entry.file_id().value());
     }
-    return _store.hdel(FILE_INFO, common::from_proto(entry.file_id()).str());
+    return common::ApplyResult::storage(status);
 }
 
 Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField<proto::DirEntry>* entries) const {
@@ -90,8 +146,9 @@ Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField
             continue;
         }
         auto* entry = entries->Add();
-        if (!entry->ParseFromString(it->value()) || !entry->has_file_id()) {
-            return Status(PAIN_ERR_INTERNAL, "Invalid path entry");
+        auto status = decode_entry(it->value(), entry);
+        if (!status.ok()) {
+            return status;
         }
         entry->set_name(name);
     }

@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -93,7 +94,10 @@ class InstalledManager(unittest.TestCase):
         self.assertTrue(result["initialized"])
         self.assertTrue(result["cluster_id"])
         self.assertIsNone(result["instances"][0]["membership"])
-        self.assertFalse((Path(result["instances"][0]["directory"]) / "data").exists())
+        self.assertEqual(result["cluster_id"], result["config"]["cluster_id"])
+        rs = result["instances"][0]
+        self.assertIn(f"--pain_yama_cluster_id={result['cluster_id']}", rs["args"])
+        self.assertTrue((Path(rs["directory"]) / "data" / "CURRENT").is_file())
         for node in result["instances"]:
             module = node["role"]
             self.assertIn(f"--pain_{module}_listen_address={node['endpoint']}", node["args"])
@@ -101,6 +105,7 @@ class InstalledManager(unittest.TestCase):
         for node in result["instances"][1:]:
             member = node["membership"]
             self.assertTrue(member["online"])
+            self.assertGreater(member["node"]["id"], 0)
             self.assertGreater(member["last_heartbeat_ms"], 0)
             self.assertEqual(member["node"]["endpoint"], node["endpoint"])
             self.assertEqual(member["node"]["role"], "MS" if node["role"] == "asura" else "CS")
@@ -126,6 +131,7 @@ class InstalledManager(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if success else 1, (result.stdout, result.stderr))
         if success:
             self.assertIn(f"opened {pool} {path}", result.stdout)
+            self.assertRegex(result.stdout, r"file_id=[0-9a-f]{32}\b")
             self.assertNotIn("append success", result.stdout)
         return result
 
@@ -398,7 +404,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=5, extra=None, skip=None):
+        def archive(*, api=6, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -425,7 +431,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=4), 409)
+        self.post(upload, archive(api=5), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -884,6 +890,22 @@ class LocalClusters(InstalledManager):
         self.assertEqual(sorted(m["replica_count"] for m in current["external_members"]), [0, 2, 2])
         self.assertIsNone(current["instances"][1]["stop_warning"])
 
+    def test_restart_requires_the_original_catalog(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        dev = self.deploy("dev")
+        pool = self.call("pool", "create", "original", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
+        self.call("cluster", "stop", "dev", "--confirm", "dev")
+        data = Path(dev["instances"][0]["directory"]) / "data"
+        backup = data.rename(data.with_name("saved-catalog"))
+        try:
+            self.call("cluster", "start", "dev", error="operation_failed")
+            self.assertFalse(data.exists())
+        finally:
+            backup.rename(data)
+        recovered = self.call("cluster", "start", "dev")
+        self.assertEqual(recovered["cluster_id"], dev["cluster_id"])
+        self.assertEqual([p["id"] for p in recovered["pools"]], [pool["id"]])
+
     def test_membership_and_timeout(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
@@ -900,7 +922,7 @@ class LocalClusters(InstalledManager):
         args = ("yama", "register-node", "--host", dev["endpoint"], "--endpoint", endpoint)
         for _ in range(2):
             registered = self.sad(*args, "--role", "ms")
-            self.assertEqual(registered["node"], {"role": "MS", "endpoint": endpoint})
+            self.assertEqual(registered["node"], {"role": "MS", "endpoint": endpoint, "id": 2})
         self.sad(*args, "--role", "cs", success=False)
         self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
@@ -924,7 +946,8 @@ class LocalClusters(InstalledManager):
         self.assertGreater(current["last_heartbeat_ms"], original["last_heartbeat_ms"])
 
     def test_custom_topology(self):
-        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1", "--onis", "2")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1", "--onis", "2",
+                  "--flags", json.dumps({"oni": {"pain_oni_store": "local://data"}}))
         dev = self.deploy("dev")
         self.assertEqual(dev["running"], 4)
         self.assertEqual([i["id"] for i in dev["instances"]], ["yama-1", "asura-1", "oni-1", "oni-2"])
@@ -947,11 +970,35 @@ class LocalClusters(InstalledManager):
         self.assertTrue(all(p["leader"] == asura["endpoint"] for p in pool["partitions"]))
         self.assertEqual(self.call(*args), pool)
         groups = pool["partitions"]
-        chunk = self.sad("oni", "create-chunk", "--host", oni["endpoint"], "--partition-id",
-                         str(groups[0]["id"]))
-        self.assertTrue(chunk["chunk_id"])
-        target = ("--host", oni["endpoint"], "--chunk-id", chunk["chunk_id"])
+        self.assertEqual(pool["cluster_id"], dev["cluster_id"])
+        self.assertEqual([p["id"] for p in groups], [1, 2, 3])
+        demo = self.sdk(dev, "streams", "/db/t042/wal")
+        route = ("asura", "open", "--host", asura["endpoint"], "--cluster-id", str(dev["cluster_id"]),
+                 "--pool-id", str(pool["id"]))
+        file_args = (*route, "--partition-id", str(groups[1]["id"]), "--path", "/db/t042/wal")
+        file_id = self.sad(*file_args)["file_info"]["file_id"]
+        self.assertIn("file_id=" + file_id, demo.stdout)
+        self.assertEqual(file_id, struct.pack(">IIQ", dev["cluster_id"], pool["id"], 2 << 40 | 1).hex())
+
+        # Exercise the low-level CS API with a known placement vector. The
+        # SDK does not yet request a placement or allocate its own ChunkIDs.
+        chunk_id = file_id + struct.pack(">II", 2, 7 << 8 | 1).hex()
+        cs_id = oni["membership"]["node"]["id"]
+        target = ("--host", oni["endpoint"], "--chunk-id", chunk_id)
+        create = ("oni", "create-chunk", *target, "--cs-id", str(cs_id))
+        self.assertNotIn("chunk_id", self.sad(*create))
         self.sad("oni", "append-chunk", *target, "--data", "hello")
+        self.sad(*create)
+        wrong = self.sad("oni", "create-chunk", *target, "--cs-id", str(cs_id + 1), success=False)
+        self.assertEqual(wrong["header"]["status"], 20011)
+        query = self.sad("oni", "query-chunk", *target)
+        self.assertEqual((query["chunk_options"]["cs_id"], int(query["size"]), query["sealed"]), (cs_id, 5, False))
+        listed = self.sad("oni", "list-chunk", "--host", oni["endpoint"], "--start", chunk_id, "--limit", "1")
+        self.assertEqual(listed["chunk_ids"], [chunk_id])
+        self.assertFalse(listed["has_more"])
+        self.call("instance", "restart", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
+        self.sad(*create)
+        self.assertTrue(self.sad("oni", "query-chunk", *target)["sealed"])
         output = self.root / "chunk.out"
         self.sad("oni", "read-chunk", *target, "--length", "5", "--output", str(output))
         self.assertEqual(output.read_bytes(), b"hello")
@@ -966,32 +1013,50 @@ class LocalClusters(InstalledManager):
         missing = self.sad("oni", "query-chunk", *target, success=False)
         self.assertEqual(missing["header"]["status"], 20001)
         self.assertNotIn("name", missing["header"])
-        self.assertIn(chunk["chunk_id"], missing["header"]["message"])
+        self.assertIn(chunk_id, missing["header"]["message"])
         self.assertNotIn("size", missing)
-        self.sdk(dev, "streams", "/db/t042/wal")
         self.sdk(dev, "streams", "/db//t042/wal", create=False)
         self.sdk(dev, "streams", "/z")
         duplicate = self.sdk(dev, "streams", "/z", success=False)
         self.assertIn("open file failed (20007)", duplicate.stderr)
-        invalid = self.sad("asura", "open", "--host", asura["endpoint"], "--path", "/z", "--partition-id",
+        invalid = self.sad(*route, "--path", "/z", "--partition-id",
                            str(groups[1]["id"]), success=False)
         self.assertEqual(invalid["header"]["status"], 20002)
         self.assertNotIn("file_info", invalid)
-        opened = self.sad("asura", "open", "--host", asura["endpoint"], "--path", "/z", "--partition-id",
+        opened = self.sad(*route, "--path", "/z", "--partition-id",
                           str(groups[2]["id"]))
-        self.assertEqual(opened["file_info"]["file_id"]["partition_id"], groups[2]["id"])
+        self.assertEqual(opened["file_info"]["file_id"],
+                         struct.pack(">IIQ", dev["cluster_id"], pool["id"], 3 << 40 | 1).hex())
         parallel = self.call("pool", "create", "parallel", "--cluster", "dev", "--replicas", "1",
                              "--split-key", "/db/t042/")
         self.sdk(dev, "parallel", "/db/t042/wal", create=False, success=False)
         self.sdk(dev, "parallel", "/db/t042/wal")
         self.assertNotEqual(parallel["id"], pool["id"])
+        self.assertEqual([p["id"] for p in parallel["partitions"]], [1, 2])
+        same_path = self.sad("asura", "open", "--host", asura["endpoint"], "--cluster-id", str(dev["cluster_id"]),
+                             "--pool-id", str(parallel["id"]), "--partition-id", "2", "--path", "/db/t042/wal")
+        self.assertEqual(same_path["file_info"]["file_id"],
+                         struct.pack(">IIQ", dev["cluster_id"], parallel["id"], 2 << 40 | 1).hex())
         self.assertEqual(len(self.call("pool", "list", "--cluster", "dev")["pools"]), 2)
         # Restarting just the MS reopens its local Raft groups under the same RS.
         restarted = self.call("instance", "restart", "asura-1", "--cluster", "dev", "--confirm", "asura-1")
         self.assertEqual(restarted["cluster_id"], dev["cluster_id"])
+        self.assertEqual(self.sad(*file_args)["file_info"]["file_id"], file_id)
+        self.assertIn("file_id=" + file_id, self.sdk(restarted, "streams", "/db/t042/wal", create=False).stdout)
+        next_file = self.sad(*route, "--path", "/next", "--partition-id", "2", "--create")
+        self.assertEqual(next_file["file_info"]["file_id"],
+                         struct.pack(">IIQ", dev["cluster_id"], pool["id"], 2 << 40 | 2).hex())
         self.assertEqual({p["id"] for p in restarted["pools"]}, {pool["id"], parallel["id"]})
-        for name in ("streams", "parallel"):
-            self.sdk(restarted, name, "/db/t042/wal", create=False)
+        self.sdk(restarted, "parallel", "/db/t042/wal", create=False)
+        script_id = next_file["file_info"]["file_id"] + struct.pack(">II", 0, 7 << 8).hex()
+        script = subprocess.run(["bash", Path("scripts/test_oni.sh").resolve(), script_id, str(cs_id)],
+                                cwd=self.root, env=dict(self.env, PCTL_CLUSTER="dev", PCTL_BIN=str(self.bin / "pctl"),
+                                                        SAD=str(self.bin / "sad")),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(script.returncode, 0, (script.stdout, script.stderr))
+        payload = script.stdout.splitlines()[-1]
+        self.assertTrue(payload.startswith("01234"))
+        self.assertEqual(len(payload), 4101)
         self.call("pool", "create", "streams", "--cluster", "dev", "--replicas", "1", error="conflict")
         self.assertIn("多数派", self.call("cluster", "show", "dev")["instances"][1]["stop_warning"])
         self.call("instance", "stop", "asura-1", "--cluster", "dev", error="confirmation_required")
@@ -1025,7 +1090,7 @@ class LocalClusters(InstalledManager):
     def test_full_lifecycle(self):
         addr = self.start_console()
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 5)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 6)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
@@ -1074,7 +1139,9 @@ class LocalClusters(InstalledManager):
             self.assertEqual(p["leader"], elected["leader"])
         self.assertEqual(self.call("pool", "show", "default", "--cluster", "dev")["id"], pool["id"])
         other = self.call("pool", "create", "other", "--cluster", "test", "--split-key", "/m")
-        self.assertNotEqual(other["id"], pool["id"])
+        self.assertEqual(other["id"], pool["id"])
+        self.assertNotEqual(other["cluster_id"], pool["cluster_id"])
+        self.assertNotEqual(other["partitions"][0]["group"], pool["partitions"][0]["group"])
         # Use the same exported endpoint that an SDK client on the LAN sees.
         demo = subprocess.run(["bash", Path("scripts/test_pain_demo.sh").resolve(),
                                "--pain_base_tracer_otlp_http_exporter_enable=false"],
@@ -1125,21 +1192,27 @@ class LocalClusters(InstalledManager):
         warning = self.call("instance", "restart", "yama-1", "--cluster", "dev", error="confirmation_required")
         self.assertIn("Pool", warning["reason"])
         self.assertEqual(warning["impact"], {"kind": "stop_yama", "cluster": "dev", "instance": "yama-1"})
+        previous_session = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"]
         fresh = self.call("instance", "restart", "yama-1", "--cluster", "dev", "--confirm", "yama-1")
-        self.assertNotEqual(fresh["cluster_id"], dev["cluster_id"])
+        self.assertEqual(fresh["cluster_id"], dev["cluster_id"])
+        self.assertNotEqual(self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"],
+                            previous_session)
         self.assertTrue(fresh["initialized"])
-        self.assertEqual(fresh["pools"], [])
+        self.assertEqual([p["id"] for p in fresh["pools"]], [pool["id"]])
+        self.assertTrue(fresh["pools"][0]["ready"])
         for before, after in zip(rejoined["instances"][1:], fresh["instances"][1:]):
             self.assertEqual(after["pid"], before["pid"])
             self.assertEqual(after["membership"]["node"], before["membership"]["node"])
             self.assertTrue(after["membership"]["online"])
-            self.assertEqual(after["membership"]["replica_count"], 0)
-        self.call("pool", "show", "default", "--cluster", "dev", error="not_found")
-        new_pool = self.call("pool", "create", "default", "--cluster", "dev", "--split-key", "/m")
-        self.assertNotEqual(new_pool["id"], pool["id"])
+            self.assertEqual(after["membership"]["replica_count"], before["membership"]["replica_count"])
+        restored = self.call("pool", "show", "default", "--cluster", "dev")
+        self.assertEqual([p["group"] for p in restored["partitions"]], [p["group"] for p in pool["partitions"]])
+        self.sdk(fresh, "default", "/hello.txt", create=False)
+        new_pool = self.call("pool", "create", "next", "--cluster", "dev", "--split-key", "/m")
+        self.assertEqual(new_pool["id"], pool["id"] + 1)
         self.assertTrue(new_pool["ready"])
-        self.sdk(fresh, "default", "/hello.txt", create=False, success=False)
-        self.sdk(fresh, "default", "/hello.txt")
+        self.sdk(fresh, "next", "/hello.txt", create=False, success=False)
+        self.sdk(fresh, "next", "/hello.txt")
         self.assertEqual(self.get("/clusters/dev")["running"], 5)
         # An unexpected exit must stay visible until explicitly recovered.
         os.kill(second["instances"][-1]["pid"], signal.SIGINT)
@@ -1171,10 +1244,11 @@ class LocalClusters(InstalledManager):
         started = self.call("cluster", "start", "test")
         self.assertEqual(started["running"], 5)
         self.assertEqual(started["core"], second["core"])
-        self.assertNotEqual(started["cluster_id"], second["cluster_id"])
+        self.assertEqual(started["cluster_id"], second["cluster_id"])
         self.assertTrue(started["initialized"])
         self.assertTrue(all(i["membership"]["online"] for i in started["instances"][1:]))
-        self.assertEqual(started["pools"], [])
+        self.assertEqual([p["id"] for p in started["pools"]], [other["id"]])
+        self.assertTrue(started["pools"][0]["ready"])
 
     def wait_for_snapshots(self, name):
         path = self.root / "clusters" / name

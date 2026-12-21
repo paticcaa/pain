@@ -22,17 +22,11 @@ void encode(int32_t version, OpPtr op, IOBuf* buf) {
 OpPtr decode(IOBuf* buf, std::move_only_function<OpPtr(int32_t, uint32_t, IOBuf*)> decode) {
     OpMeta op_meta = {};
     static_assert(sizeof(op_meta) == 64, "OpMeta size must be 64byte"); // NOLINT(readability-magic-numbers)
-    uint32_t op_size = 0;
-    buf->cutn(&op_meta, sizeof(op_meta));
-    op_size = op_meta.size;
-    if (buf->size() < op_size) {
-        PLOG_ERROR(("desc", "op size is too small") //
-                   ("op_size", op_size)             //
-                   ("buf_size", buf->size()));
+    if (buf->cutn(&op_meta, sizeof(op_meta)) != sizeof(op_meta) || buf->size() != op_meta.size ||
+        !need_apply(op_meta.type)) {
         return nullptr;
     }
-    auto op = decode(op_meta.version, op_meta.type, buf);
-    return op;
+    return decode(op_meta.version, op_meta.type, buf);
 }
 
 } // namespace pain::common

@@ -41,4 +41,4 @@ Copy **Endpoint** from Rinne or read `data.endpoint` in `pctl --json cluster sho
 
 Use the [C++ example](sdk/cpp/index.md) to open an existing pool. Applications can also create a pool with [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool).
 
-**Before restarting**, remember that Yama currently loses pool state on restart. Recreating a pool with the same name cannot recover old data. Check the [deployment guide](deployment.md) before stopping an instance.
+**Pool identity survives a restart.** The pool number is unique within its cluster. Partition numbers start at 1 in each pool. Use the cluster, pool and partition numbers together when inspecting a Raft group. After a Yama restart, wait for fresh heartbeats and leaders. If the catalog is missing, restore the original data directory. See the [deployment guide](deployment.md).

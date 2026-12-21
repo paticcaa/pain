@@ -15,6 +15,10 @@ void FileStream::CallMethod(const google::protobuf::MethodDescriptor* method,
     _impl->CallMethod(method, controller, request, response, done);
 }
 
+FileID FileStream::file_id() const {
+    return _file_id;
+}
+
 void FileStream::close() {
     delete _impl;
     _impl = nullptr;

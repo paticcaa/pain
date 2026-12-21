@@ -1,17 +1,14 @@
 #include <brpc/channel.h>
 #include <brpc/controller.h>
-#include <butil/guid.h>
-#include <butil/status.h>
-#include <json2pb/pb_to_json.h>
 #include <fstream>
 #include <fmt/format.h>
 #include <argparse/argparse.hpp>
 
-#include <pain/base/object_id.h>
+#include <pain/base/chunk_id.h>
 #include <pain/base/tracer.h>
-#include <pain/base/types.h>
 #include "pain/proto/oni.pb.h"
 #include "common/object_id_util.h"
+#include "common/rpc_status.h"
 #include "sad/common.h"
 #include "sad/macro.h"
 
@@ -57,317 +54,159 @@ Status execute(argparse::ArgumentParser& parser) {
     std::exit(1);
 }
 
-REGISTER_ONI_CMD(create_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("create chunk");
-    parser.add_argument("-p", "--partition-id").default_value(1U).scan<'i', uint32_t>();
-});
-COMMAND(create_chunk) {
-    SPAN(span);
-    auto host = args.get<std::string>("--host");
-    auto partition_id = args.get<uint32_t>("--partition-id");
+using namespace proto::oni;
+
+void chunk_argument(argparse::ArgumentParser& parser) {
+    parser.add_argument("-c", "--chunk-id").required().help("48 hexadecimal digits from the assigned ChunkID");
+}
+
+Status encode_id(const std::string& text, proto::ChunkID* result) {
+    ChunkID id;
+    auto status = ChunkID::from_str(text, &id);
+    if (status.ok()) {
+        common::to_proto(id, result);
+    }
+    return status;
+}
+
+template <class Request, class Response>
+using Method =
+    void (OniService::*)(google::protobuf::RpcController*, const Request*, Response*, google::protobuf::Closure*);
+
+template <class Request, class Response>
+Status call(argparse::ArgumentParser& args, Method<Request, Response> method, Request request) {
+    if constexpr (requires { request.mutable_chunk_id(); }) {
+        auto status = encode_id(args.get<std::string>("--chunk-id"), request.mutable_chunk_id());
+        if (!status.ok()) {
+            return status;
+        }
+    }
     brpc::Channel channel;
     brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
+    constexpr int connect_timeout_ms = 2000;
+    constexpr int timeout_ms = 10000;
+    options.connect_timeout_ms = connect_timeout_ms;
+    options.timeout_ms = timeout_ms;
     options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
+    if (channel.Init(args.get<std::string>("--host").c_str(), &options) != 0) {
         return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
-    pain::proto::oni::CreateChunkRequest request;
-    pain::proto::oni::CreateChunkResponse response;
-    pain::proto::oni::OniService_Stub stub(&channel);
-    pain::inject_tracer(&cntl);
-
-    request.set_partition_id(partition_id);
-    stub.CreateChunk(&cntl, &request, &response, nullptr);
+    inject_tracer(&cntl);
+    if constexpr (std::is_same_v<Request, AppendChunkRequest>) {
+        auto data = args.get<std::string>("--data");
+        request.set_length(data.size());
+        cntl.request_attachment().append(data);
+    }
+    Response response;
+    OniService::Stub stub(&channel);
+    (stub.*method)(&cntl, &request, &response, nullptr);
     if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
+        return common::rpc_status(cntl);
     }
 
-    print(cntl, &response, [&](Json& out) {
-        pain::ObjectId chunk_id = common::from_proto(response.chunk_id());
-        out["chunk_id"] = chunk_id.str();
-    });
+    if constexpr (std::is_same_v<Response, ListChunkResponse>) {
+        Json ids = Json::array();
+        for (const auto& encoded : response.chunk_ids()) {
+            ChunkID id;
+            auto status = common::from_proto(encoded, &id);
+            if (!status.ok()) {
+                return status;
+            }
+            ids.push_back(id.str());
+        }
+        print(cntl, &response, [&](Json& out) {
+            out["chunk_ids"] = std::move(ids);
+        });
+    } else if constexpr (std::is_same_v<Response, ReadChunkResponse>) {
+        const auto output = args.get<std::string>("--output");
+        auto bytes = cntl.response_attachment().to_string();
+        if (output != "-") {
+            std::ofstream file(output, std::ios::binary);
+            file.write(bytes.data(), bytes.size());
+            file.close();
+            if (!file) {
+                return Status(PAIN_ERR_IO_ERROR, "Cannot write %s", output.c_str());
+            }
+        }
+        print(cntl, &response);
+        if (output == "-") {
+            fmt::print("{}\n", bytes);
+        }
+    } else {
+        print(cntl, &response);
+    }
     return Status::OK();
+}
+
+REGISTER_ONI_CMD(create_chunk, [](argparse::ArgumentParser& parser) {
+    parser.add_description("create a replica with its assigned ID");
+    chunk_argument(parser);
+    parser.add_argument("--cs-id").required().scan<'u', uint32_t>();
+});
+COMMAND(create_chunk) {
+    CreateChunkRequest request;
+    request.mutable_chunk_options()->set_cs_id(args.get<uint32_t>("--cs-id"));
+    return call(args, &OniService::CreateChunk, std::move(request));
 }
 
 REGISTER_ONI_CMD(append_chunk, [](argparse::ArgumentParser& parser) {
     parser.add_description("append chunk");
-    parser.add_argument("-c", "--chunk-id").required().help("chunk uuid, such as 123e4567-e89b-12d3-a456-426655440000");
-    // NOLINTNEXTLINE(modernize-use-nullptr)
-    parser.add_argument("-o", "--offset").default_value(0UL).help("offset to append data").scan<'i', uint64_t>();
+    chunk_argument(parser);
+    parser.add_argument("-o", "--offset").default_value(0UL).scan<'u', uint64_t>();
     parser.add_argument("-d", "--data").required().help("data to append");
 });
 COMMAND(append_chunk) {
-    SPAN(span);
-    auto chunk_id = args.get<std::string>("--chunk-id");
-    auto host = args.get<std::string>("--host");
-    auto data = args.get<std::string>("--data");
-    auto offset = args.get<uint64_t>("--offset");
-
-    if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::AppendChunkRequest request;
-    pain::proto::oni::AppendChunkResponse response;
-    pain::proto::oni::OniService_Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(chunk_id);
-    request.set_offset(offset);
-    common::to_proto(id, request.mutable_chunk_id());
-    cntl.request_attachment().append(data);
-    stub.AppendChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response);
-    return Status::OK();
+    AppendChunkRequest request;
+    request.set_offset(args.get<uint64_t>("--offset"));
+    return call(args, &OniService::AppendChunk, std::move(request));
 }
 
 REGISTER_ONI_CMD(list_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("list chunk");
-    parser.add_argument("--start").default_value(std::string("00000000-0000-0000-0000-000000000000"));
-    parser.add_argument("--limit").default_value(10U).scan<'i', uint32_t>();
+    parser.add_description("list chunks starting at an inclusive ChunkID");
+    parser.add_argument("--start");
+    parser.add_argument("--limit").default_value(10U).scan<'u', uint32_t>();
 });
 COMMAND(list_chunk) {
-    SPAN(span);
-    auto host = args.get<std::string>("--host");
-    auto start = args.get<std::string>("--start");
-    auto limit = args.get<uint32_t>("--limit");
-
-    if (!pain::ObjectId::valid(start)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid start id: {}", start));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::ListChunkRequest request;
-    pain::proto::oni::ListChunkResponse response;
-    pain::proto::oni::OniService::Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(start);
-    common::to_proto(id, request.mutable_start());
-    request.set_limit(limit);
-
-    stub.ListChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response, [&](Json& out) {
-        out["chunk_ids"] = Json::array();
-        for (auto& chunk_id : response.chunk_ids()) {
-            pain::ObjectId id = common::from_proto(chunk_id);
-            out["chunk_ids"].push_back(id.str());
+    ListChunkRequest request;
+    if (args.is_used("--start")) {
+        auto status = encode_id(args.get<std::string>("--start"), request.mutable_start());
+        if (!status.ok()) {
+            return status;
         }
-    });
-
-    return Status::OK();
+    }
+    request.set_limit(args.get<uint32_t>("--limit"));
+    return call(args, &OniService::ListChunk, std::move(request));
 }
 
 REGISTER_ONI_CMD(read_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("read chunk")
-        .add_argument("-c", "--chunk-id")
-        .required()
-        .help("chunk uuid, such as 123e4567-e89b-12d3-a456-426655440000");
-    // NOLINTNEXTLINE(modernize-use-nullptr)
-    parser.add_argument("--offset").default_value(0UL).help("offset to read data").scan<'i', uint64_t>();
-    parser.add_argument("-l", "--length").default_value(1024U).help("length to read data").scan<'i', uint32_t>();
+    parser.add_description("read chunk");
+    chunk_argument(parser);
+    parser.add_argument("--offset").default_value(0UL).scan<'u', uint64_t>();
+    parser.add_argument("-l", "--length").default_value(1024U).scan<'u', uint32_t>();
     parser.add_argument("-o", "--output").default_value(std::string("-"));
 });
 COMMAND(read_chunk) {
-    SPAN(span);
-    auto chunk_id = args.get<std::string>("--chunk-id");
-    auto host = args.get<std::string>("--host");
-    auto offset = args.get<uint64_t>("--offset");
-    auto length = args.get<uint32_t>("--length");
-    auto output = args.get<std::string>("--output");
-
-    if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::ReadChunkRequest request;
-    pain::proto::oni::ReadChunkResponse response;
-    pain::proto::oni::OniService::Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(chunk_id);
-
-    request.set_offset(offset);
-    request.set_length(length);
-    common::to_proto(id, request.mutable_chunk_id());
-    stub.ReadChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response);
-
-    if (output == "-") {
-        fmt::print("{}\n", cntl.response_attachment().to_string());
-    } else {
-        std::ofstream ofs(output, std::ios::binary);
-        ofs.write(cntl.response_attachment().to_string().data(), cntl.response_attachment().size());
-    }
-    return Status::OK();
+    ReadChunkRequest request;
+    request.set_offset(args.get<uint64_t>("--offset"));
+    request.set_length(args.get<uint32_t>("--length"));
+    return call(args, &OniService::ReadChunk, std::move(request));
 }
 
-REGISTER_ONI_CMD(seal_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("seal chunk")
-        .add_argument("-c", "--chunk-id")
-        .required()
-        .help("chunk uuid, such as 123e4567-e89b-12d3-a456-426655440000");
-});
+REGISTER_ONI_CMD(seal_chunk, chunk_argument);
 COMMAND(seal_chunk) {
-    SPAN(span);
-    auto chunk_id = args.get<std::string>("--chunk-id");
-    auto host = args.get<std::string>("--host");
-
-    if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::QueryAndSealChunkRequest request;
-    pain::proto::oni::QueryAndSealChunkResponse response;
-    pain::proto::oni::OniService::Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(chunk_id);
-    common::to_proto(id, request.mutable_chunk_id());
-    stub.QueryAndSealChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response);
-    return Status::OK();
+    return call(args, &OniService::QueryAndSealChunk, QueryAndSealChunkRequest{});
 }
 
-REGISTER_ONI_CMD(remove_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("remove chunk")
-        .add_argument("-c", "--chunk-id")
-        .required()
-        .help("chunk uuid, such as 123e4567-e89b-12d3-a456-426655440000");
-});
+REGISTER_ONI_CMD(remove_chunk, chunk_argument);
 COMMAND(remove_chunk) {
-    SPAN(span);
-    auto chunk_id = args.get<std::string>("--chunk-id");
-    auto host = args.get<std::string>("--host");
-
-    if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::RemoveChunkRequest request;
-    pain::proto::oni::RemoveChunkResponse response;
-    pain::proto::oni::OniService::Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(chunk_id);
-    common::to_proto(id, request.mutable_chunk_id());
-    stub.RemoveChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response);
-    return Status::OK();
+    return call(args, &OniService::RemoveChunk, RemoveChunkRequest{});
 }
 
-REGISTER_ONI_CMD(query_chunk, [](argparse::ArgumentParser& parser) {
-    parser.add_description("query chunk")
-        .add_argument("-c", "--chunk-id")
-        .required()
-        .help("chunk uuid, such as 123e4567-e89b-12d3-a456-426655440000");
-});
+REGISTER_ONI_CMD(query_chunk, chunk_argument);
 COMMAND(query_chunk) {
-    SPAN(span);
-    auto chunk_id = args.get<std::string>("--chunk-id");
-    auto host = args.get<std::string>("--host");
-
-    if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
-    }
-
-    brpc::Channel channel;
-    brpc::ChannelOptions options;
-    options.connect_timeout_ms = 2000; // NOLINT(readability-magic-numbers)
-    options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
-    options.max_retry = 0;
-    if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
-    }
-
-    brpc::Controller cntl;
-    pain::proto::oni::QueryChunkRequest request;
-    pain::proto::oni::QueryChunkResponse response;
-    pain::proto::oni::OniService::Stub stub(&channel);
-    inject_tracer(&cntl);
-
-    auto id = pain::ObjectId::from_str_or_die(chunk_id);
-    common::to_proto(id, request.mutable_chunk_id());
-    stub.QueryChunk(&cntl, &request, &response, nullptr);
-    if (cntl.Failed()) {
-        return Status(cntl.ErrorCode(), cntl.ErrorText());
-    }
-
-    print(cntl, &response);
-    return Status::OK();
+    return call(args, &OniService::QueryChunk, QueryChunkRequest{});
 }
 
 } // namespace pain::sad::oni

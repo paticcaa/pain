@@ -149,12 +149,13 @@ Future<Status> MemStore::list_attrs(FileHandlePtr fh, std::map<std::string, std:
     return make_ready_future(Status::OK());
 }
 
-void MemStore::for_each(std::function<void(const char* path)> cb) {
+Status MemStore::for_each(std::function<void(const char* path)> cb) {
     SPAN(span);
     std::unique_lock lock(_mutex);
     for (const auto& [path, _] : _files) {
         cb(path.c_str());
     }
+    return Status::OK();
 }
 
 } // namespace pain::oni

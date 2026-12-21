@@ -24,6 +24,7 @@ pub enum Operation {
     Status,
     Start {
         id: String,
+        bootstrap: bool,
     },
     Stop {
         id: String,
@@ -220,6 +221,7 @@ fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Ent
     }
     if let Some(old) = previous
         && (old.config.name != config.name
+            || old.config.cluster_id != config.cluster_id
             || old.config.yama() != config.yama()
             || old.config.package != config.package
             || old.config.tracing != config.tracing
@@ -321,9 +323,9 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
                     .collect::<Vec<_>>()
             ));
         }
-        Operation::Start { id } => {
+        Operation::Start { id, bootstrap } => {
             core::check_release(&entry.bin())?;
-            lifecycle::start_local(&entry, instance(&id)?)?;
+            lifecycle::start_local(&entry, instance(&id)?, bootstrap)?;
         }
         Operation::Stop { id } => lifecycle::stop_local(&entry, instance(&id)?)?,
         Operation::Flags { id, change } => {

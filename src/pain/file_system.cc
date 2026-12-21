@@ -74,6 +74,7 @@ Status FileSystem::create_pool(const char* name, const PoolOptions& options, Poo
 
 Status FileSystem::wait_for_pool(const char* name, proto::yama::Pool& routes, Clock::time_point deadline) {
     const auto id = routes.id();
+    const auto cluster_id = routes.cluster_id();
     while (!routes.ready()) {
         std::this_thread::sleep_until(std::min(deadline, Clock::now() + POLL_INTERVAL));
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
@@ -84,7 +85,7 @@ Status FileSystem::wait_for_pool(const char* name, proto::yama::Pool& routes, Cl
         if (!status.ok()) {
             return status;
         }
-        if (routes.id() != id) {
+        if (routes.cluster_id() != cluster_id || routes.id() != id) {
             return Status(PAIN_ERR_STALE, "Pool %s was replaced during creation", name);
         }
     }

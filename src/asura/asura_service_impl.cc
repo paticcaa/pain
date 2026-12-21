@@ -2,12 +2,10 @@
 #include <brpc/closure_guard.h>
 
 #include <pain/base/macro.h>
-#include <pain/base/uuid.h>
 #include <sys/stat.h>
 #include "pain/proto/asura_store.pb.h"
 #include "asura/asura.h"
 #include "asura/bridge.h"
-#include "common/object_id_util.h"
 #include "common/rpc_status.h"
 
 #define ASURA_SERVICE_METHOD(name)                                                                                     \
@@ -24,7 +22,8 @@ namespace store = proto::asura::store;
 template <typename Request, typename Operation>
 void dispatch(PartitionManager& partitions, const Request& request, brpc::Controller* controller, Operation operation) {
     common::RsmPtr rsm;
-    auto status = partitions.lookup(request.partition_id(), request.path(), &rsm);
+    const common::PartitionKey key{request.cluster_id(), request.pool_id(), request.partition_id()};
+    auto status = partitions.lookup(key, request.path(), &rsm);
     if (status.ok()) {
         status = operation(rsm);
     }
@@ -50,8 +49,7 @@ ASURA_SERVICE_METHOD(OpenFile) {
             store::CreateFileRequest create;
             store::CreateFileResponse result;
             init_entry(&create, request->path(), DEFFILEMODE);
-            common::to_proto(ObjectId::generate(request->partition_id()), create.mutable_file_id());
-            auto status = bridge<Asura, OpType::kCreateFile>(1, rsm, create, &result).get();
+            auto status = bridge<Asura, OpType::kCreateFile>(Asura::OP_VERSION, rsm, create, &result).get();
             if (status.ok()) {
                 response->mutable_file_info()->Swap(result.mutable_file_info());
             }
@@ -60,7 +58,7 @@ ASURA_SERVICE_METHOD(OpenFile) {
         store::GetFileInfoRequest lookup;
         store::GetFileInfoResponse result;
         lookup.set_path(request->path());
-        auto status = bridge<Asura, OpType::kGetFileInfo>(1, rsm, lookup, &result).get();
+        auto status = bridge<Asura, OpType::kGetFileInfo>(Asura::OP_VERSION, rsm, lookup, &result).get();
         if (status.ok()) {
             response->mutable_file_info()->Swap(result.mutable_file_info());
         }
@@ -75,8 +73,7 @@ ASURA_SERVICE_METHOD(Mkdir) {
         store::CreateDirRequest create;
         store::CreateDirResponse result;
         init_entry(&create, request->path(), ACCESSPERMS);
-        common::to_proto(ObjectId::generate(request->partition_id()), create.mutable_dir_id());
-        auto status = bridge<Asura, OpType::kCreateDir>(1, rsm, create, &result).get();
+        auto status = bridge<Asura, OpType::kCreateDir>(Asura::OP_VERSION, rsm, create, &result).get();
         if (status.ok()) {
             response->mutable_file_info()->Swap(result.mutable_file_info());
         }
@@ -91,11 +88,22 @@ ASURA_SERVICE_METHOD(ReadDir) {
         store::ReadDirRequest read;
         store::ReadDirResponse result;
         read.set_path(request->path());
-        auto status = bridge<Asura, OpType::kReadDir>(1, rsm, read, &result).get();
+        auto status = bridge<Asura, OpType::kReadDir>(Asura::OP_VERSION, rsm, read, &result).get();
         if (status.ok()) {
             response->mutable_entries()->Swap(result.mutable_entries());
         }
         return status;
+    });
+}
+
+ASURA_SERVICE_METHOD(RemoveFile) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    dispatch(_partitions, *request, cntl, [&](const common::RsmPtr& rsm) {
+        store::RemoveFileRequest remove;
+        store::RemoveFileResponse result;
+        remove.set_path(request->path());
+        return bridge<Asura, OpType::kRemoveFile>(Asura::OP_VERSION, rsm, remove, &result).get();
     });
 }
 
@@ -107,7 +115,6 @@ ASURA_SERVICE_METHOD(ReadDir) {
     }
 
 UNIMPLEMENTED_METHOD(CloseFile)
-UNIMPLEMENTED_METHOD(RemoveFile)
 UNIMPLEMENTED_METHOD(SealFile)
 UNIMPLEMENTED_METHOD(NewChunk)
 UNIMPLEMENTED_METHOD(CheckInChunk)

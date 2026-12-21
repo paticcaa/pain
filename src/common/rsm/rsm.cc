@@ -76,17 +76,30 @@ void Rsm::apply(const braft::Task& task) {
 
 void Rsm::on_apply(braft::Iterator& iter) {
     for (; iter.valid(); iter.next()) {
-        // Apply every entry in log order. Only the RPC completion runs asynchronously.
-        if (iter.done() != nullptr) {
-            auto* closure = static_cast<OpClosure*>(iter.done());
-            braft::AsyncClosureGuard finish(closure);
-            closure->apply(iter.index());
+        auto* closure = static_cast<OpClosure*>(iter.done());
+        ApplyResult result;
+        if (closure != nullptr) {
+            result = closure->apply(iter.index());
         } else {
             butil::IOBuf saved_log = iter.data();
             auto op = decode(&saved_log, [rsm = RsmPtr(this)](int32_t version, uint32_t op_type, IOBuf* buf) {
                 return decode(version, op_type, buf, rsm);
             });
-            op->on_apply(iter.index());
+            if (!op) {
+                Status error(PAIN_ERR_IO_ERROR, "Invalid Raft log entry");
+                iter.set_error_and_rollback(1, &error);
+                return;
+            }
+            result = op->on_apply(iter.index());
+        }
+        if (result.fatal) {
+            // braft completes this and all remaining closures with the error.
+            iter.set_error_and_rollback(1, &result.status);
+            return;
+        }
+        if (closure != nullptr) {
+            closure->status() = std::move(result.status);
+            braft::AsyncClosureGuard finish(closure);
         }
     }
 }

@@ -1,9 +1,11 @@
 #include <brpc/closure_guard.h>
+#include <butil/files/scoped_temp_dir.h>
 #include <gtest/gtest.h>
 #include <pain/base/scope_exit.h>
 #include <pain/base/uuid.h>
 #include <pain/pain.h>
 #include <pain/proto/asura.pb.h>
+#include <rocksdb/db.h>
 #include <atomic>
 #include <future>
 #include <set>
@@ -12,6 +14,7 @@
 #include "common/cluster/heartbeat.h"
 #include "common/cluster/range.h"
 #include "common/cluster/server.h"
+#include "common/object_id_util.h"
 #include "yama/topology.h"
 #include "yama/yama_service_impl.h"
 
@@ -26,6 +29,12 @@ constexpr int CS_PORT = 8101;
 
 class TopologyTest : public testing::Test {
 protected:
+    void SetUp() override {
+        ASSERT_TRUE(_dir.CreateUniqueTempDir());
+        ASSERT_TRUE(_topology.open(_dir.path().value(), CLUSTER_ID, true).ok());
+        _session = describe().session_id();
+    }
+
     GetClusterResponse describe() {
         GetClusterResponse result;
         _topology.describe(&result);
@@ -42,10 +51,12 @@ protected:
     Status
     beat(const Node& member, const std::map<uint32_t, bool>& reports = {}, HeartbeatResponse* response = nullptr) {
         HeartbeatRequest request;
-        request.set_cluster_id(_cluster_id);
+        request.set_cluster_id(CLUSTER_ID);
+        request.set_session_id(_session);
         *request.mutable_node() = member;
         for (const auto& [id, leader] : reports) {
             auto* report = request.add_replicas();
+            report->set_pool_id(1);
             report->set_partition_id(id);
             report->set_leader(leader);
         }
@@ -56,27 +67,29 @@ protected:
     void bootstrap(int count, int first_ms_port = FIRST_MS_PORT) {
         for (int i = 0; i < count; ++i) {
             auto ms = node(MS, first_ms_port + i);
-            ASSERT_TRUE(_topology.register_node(ms).ok());
+            ASSERT_TRUE(_topology.register_node(ms, &ms).ok());
             ASSERT_TRUE(beat(ms).ok());
             _ms.push_back(ms);
         }
         _cs = node(CS, CS_PORT);
-        ASSERT_TRUE(_topology.register_node(_cs).ok());
+        ASSERT_TRUE(_topology.register_node(_cs, &_cs).ok());
         ASSERT_TRUE(beat(_cs).ok());
         ASSERT_TRUE(_topology.initialize().ok());
     }
 
+    butil::ScopedTempDir _dir;
     Topology::Clock::time_point _now;
     Topology _topology{5s, [this] {
                            return _now;
                        }};
-    const std::string _cluster_id = describe().cluster_id();
+    static constexpr uint32_t CLUSTER_ID = 1;
+    std::string _session;
     std::vector<Node> _ms;
     Node _cs;
 };
 
 TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
-    const auto cs = node(CS, CS_PORT);
+    auto cs = node(CS, CS_PORT);
     EXPECT_EQ(beat(cs).error_code(), PAIN_ERR_PERMISSION_DENIED);
     EXPECT_TRUE(describe().nodes().empty());
     EXPECT_EQ(_topology.register_node(node(UNKNOWN, CS_PORT)).error_code(), PAIN_ERR_INVALID_ARGUMENT);
@@ -85,8 +98,8 @@ TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
         invalid.set_endpoint(endpoint);
         EXPECT_EQ(_topology.register_node(invalid).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     }
-    ASSERT_TRUE(_topology.register_node(cs).ok());
-    ASSERT_TRUE(_topology.register_node(cs).ok());
+    ASSERT_TRUE(_topology.register_node(cs, &cs).ok());
+    ASSERT_TRUE(_topology.register_node(cs, &cs).ok());
     ASSERT_EQ(describe().nodes_size(), 1);
     EXPECT_EQ(_topology.register_node(node(MS, CS_PORT)).error_code(), PAIN_ERR_ALREADY_EXISTS);
     EXPECT_EQ(beat(node(MS, CS_PORT)).error_code(), PAIN_ERR_PERMISSION_DENIED);
@@ -108,11 +121,11 @@ TEST_F(TopologyTest, InitializeOnlyAfterAllMembersAreOnline) {
     EXPECT_EQ(_topology.create_pool(request, &result).error_code(), PAIN_ERR_UNAVAILABLE);
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
     auto ms = node(MS, FIRST_MS_PORT);
-    ASSERT_TRUE(_topology.register_node(ms).ok());
+    ASSERT_TRUE(_topology.register_node(ms, &ms).ok());
     ASSERT_TRUE(beat(ms).ok());
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
     auto cs = node(CS, CS_PORT);
-    ASSERT_TRUE(_topology.register_node(cs).ok());
+    ASSERT_TRUE(_topology.register_node(cs, &cs).ok());
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
     ASSERT_TRUE(beat(cs).ok());
     EXPECT_EQ(_topology.create_pool(request, &result).error_code(), PAIN_ERR_UNAVAILABLE);
@@ -130,13 +143,22 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     struct MetadataService : proto::asura::AsuraService {
         void OpenFile(google::protobuf::RpcController* controller,
                       const proto::asura::OpenFileRequest* request,
-                      proto::asura::OpenFileResponse*,
+                      proto::asura::OpenFileResponse* response,
                       google::protobuf::Closure* done) override {
             brpc::ClosureGuard guard(done);
             partition_id = request->partition_id();
-            static_cast<brpc::Controller*>(controller)->SetFailed(PAIN_ERR_NOT_FOUND, "Missing path");
+            pool_id = request->pool_id();
+            if (reply_pool.load() == 0) {
+                static_cast<brpc::Controller*>(controller)->SetFailed(PAIN_ERR_NOT_FOUND, "Missing path");
+                return;
+            }
+            FileID id;
+            ASSERT_TRUE(FileID::make(request->cluster_id(), reply_pool.load(), 1, 1, &id).ok());
+            common::to_proto(id, response->mutable_file_info()->mutable_file_id());
         }
+        std::atomic<uint32_t> reply_pool{0};
         std::atomic<uint32_t> partition_id{0};
+        std::atomic<uint32_t> pool_id{0};
     } ms;
     YamaServiceImpl rs(_topology);
     brpc::Server server;
@@ -170,12 +192,18 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
 
     // The single MS can lead every assignment it receives from the RS.
     std::jthread reporter([this](std::stop_token stop) {
-        HeartbeatResponse response;
-        std::map<uint32_t, bool> reports;
+        HeartbeatRequest heartbeat;
+        heartbeat.set_cluster_id(CLUSTER_ID);
+        heartbeat.set_session_id(_session);
+        *heartbeat.mutable_node() = _ms.front();
         while (!stop.stop_requested()) {
-            ASSERT_TRUE(beat(_ms.front(), reports, &response).ok());
+            HeartbeatResponse response;
+            ASSERT_TRUE(_topology.heartbeat(heartbeat, &response).ok());
             for (const auto& part : response.assignments()) {
-                reports.emplace(part.id(), true);
+                auto* report = heartbeat.add_replicas();
+                report->set_pool_id(part.pool_id());
+                report->set_partition_id(part.id());
+                report->set_leader(true);
             }
             std::this_thread::sleep_for(10ms);
         }
@@ -194,8 +222,24 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     FileStream* stream = nullptr;
     EXPECT_EQ(logs->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_NOT_FOUND);
     EXPECT_EQ(ms.partition_id.load(), routes.partitions(1).id());
+    EXPECT_EQ(ms.pool_id.load(), routes.id());
     EXPECT_EQ(opened->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_NOT_FOUND);
     EXPECT_EQ(ms.partition_id.load(), archive.partitions(0).id());
+    EXPECT_EQ(ms.pool_id.load(), archive.id());
+
+    ms.reply_pool = archive.id();
+    EXPECT_EQ(logs->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_STALE);
+    EXPECT_EQ(stream, nullptr);
+    ms.reply_pool = routes.id();
+    ASSERT_TRUE(logs->open("/m", O_RDONLY, &stream).ok());
+    std::unique_ptr<FileStream> handle(stream);
+    auto id = handle->file_id();
+    EXPECT_EQ(id.pool_id(), routes.id());
+    // A file created in another partition keeps its ID after a range move.
+    EXPECT_EQ(id.partition_id(), 1);
+    EXPECT_NE(ms.partition_id.load(), id.partition_id());
+    handle->close();
+    EXPECT_EQ(handle->file_id(), id);
 }
 
 TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomically) {
@@ -217,10 +261,14 @@ TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomical
 
     _now += 4s;
     HeartbeatRequest duplicate;
-    duplicate.set_cluster_id(_cluster_id);
+    duplicate.set_cluster_id(CLUSTER_ID);
+    duplicate.set_session_id(_session);
     *duplicate.mutable_node() = _ms[0];
-    duplicate.add_replicas()->set_partition_id(right);
-    duplicate.add_replicas()->set_partition_id(right);
+    for (int i = 0; i < 2; ++i) {
+        auto* report = duplicate.add_replicas();
+        report->set_pool_id(pool.id());
+        report->set_partition_id(right);
+    }
     EXPECT_EQ(_topology.heartbeat(duplicate, &response).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_TRUE(response.assignments().empty());
     EXPECT_EQ(beat(_ms[0], {{0, false}, {right, true}}, &response).error_code(), PAIN_ERR_INVALID_ARGUMENT);
@@ -237,36 +285,175 @@ TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomical
     EXPECT_TRUE(snapshot.pools(0).partitions(0).leader().empty());
 }
 
-TEST_F(TopologyTest, FreshRootServerStartsEmptyAndRejectsOldHeartbeats) {
-    bootstrap(3);
-    CreatePoolRequest request;
-    request.set_name("events");
+TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
+    butil::ScopedTempDir directory;
+    ASSERT_TRUE(directory.CreateUniqueTempDir());
+    const auto& path = directory.path().value();
+    auto ms = node(MS, FIRST_MS_PORT);
+    auto cs = node(CS, CS_PORT);
+    HeartbeatRequest beat;
+    beat.set_cluster_id(CLUSTER_ID);
+    CreatePoolRequest create;
+    create.set_name("data");
+    create.set_replica_count(1);
     Pool pool;
-    ASSERT_TRUE(_topology.create_pool(request, &pool).ok());
-
-    Topology restarted(5s);
+    {
+        Topology before(5s);
+        ASSERT_TRUE(before.open(path, CLUSTER_ID, true).ok());
+        ASSERT_TRUE(before.register_node(ms, &ms).ok());
+        ASSERT_TRUE(before.register_node(cs, &cs).ok());
+        EXPECT_EQ(ms.id(), 1);
+        EXPECT_EQ(cs.id(), 1);
+        GetClusterResponse cluster;
+        before.describe(&cluster);
+        beat.set_session_id(cluster.session_id());
+        HeartbeatResponse reply;
+        for (const auto& member : {cs, ms}) {
+            *beat.mutable_node() = member;
+            ASSERT_TRUE(before.heartbeat(beat, &reply).ok());
+        }
+        ASSERT_TRUE(before.initialize().ok());
+        ASSERT_TRUE(before.create_pool(create, &pool).ok());
+        auto* report = beat.add_replicas();
+        report->set_partition_id(1);
+        report->set_pool_id(pool.id());
+        report->set_leader(true);
+        ASSERT_TRUE(before.heartbeat(beat, &reply).ok());
+    }
+    {
+        Topology wrong(5s);
+        EXPECT_EQ(wrong.open(path, CLUSTER_ID + 1).error_code(), PAIN_ERR_FAILED_PRECONDITION);
+    }
+    Topology after(5s);
+    ASSERT_TRUE(after.open(path, CLUSTER_ID).ok());
     GetClusterResponse cluster;
-    restarted.describe(&cluster);
-    EXPECT_TRUE(UUID::valid(cluster.cluster_id()));
-    EXPECT_NE(cluster.cluster_id(), _cluster_id);
-    EXPECT_FALSE(cluster.initialized());
-    EXPECT_TRUE(cluster.nodes().empty());
-    EXPECT_TRUE(cluster.pools().empty());
-    EXPECT_EQ(restarted.get_pool("events", &pool).error_code(), PAIN_ERR_NOT_FOUND);
-
-    HeartbeatRequest heartbeat;
-    *heartbeat.mutable_node() = _cs;
-    heartbeat.set_cluster_id(_cluster_id);
-    HeartbeatResponse response;
-    ASSERT_TRUE(restarted.register_node(_cs).ok());
-    EXPECT_EQ(restarted.heartbeat(heartbeat, &response).error_code(), PAIN_ERR_STALE);
-    restarted.describe(&cluster);
+    after.describe(&cluster);
+    EXPECT_TRUE(cluster.initialized());
+    EXPECT_EQ(cluster.cluster_id(), CLUSTER_ID);
+    EXPECT_NE(cluster.session_id(), beat.session_id());
+    ASSERT_EQ(cluster.nodes_size(), 2);
+    EXPECT_EQ(cluster.nodes(0).last_heartbeat_ms(), 0);
     EXPECT_FALSE(cluster.nodes(0).online());
-    heartbeat.set_cluster_id(cluster.cluster_id());
-    EXPECT_TRUE(restarted.heartbeat(heartbeat, &response).ok());
+    ASSERT_EQ(cluster.pools_size(), 1);
+    EXPECT_EQ(cluster.pools(0).SerializeAsString(), pool.SerializeAsString());
+    HeartbeatResponse reply;
+    EXPECT_EQ(after.heartbeat(beat, &reply).error_code(), PAIN_ERR_STALE);
+    beat.set_session_id(cluster.session_id());
+    ASSERT_TRUE(after.heartbeat(beat, &reply).ok());
+    EXPECT_EQ(reply.assignments_size(), pool.partitions_size() - 1);
+    Pool second;
+    ASSERT_TRUE(after.create_pool(create, &second).ok());
+    EXPECT_EQ(second.id(), pool.id());
+    create.set_name("next");
+    ASSERT_TRUE(after.create_pool(create, &second).ok());
+    EXPECT_EQ(second.id(), pool.id() + 1);
+    Node next;
+    ASSERT_TRUE(after.register_node(node(CS, CS_PORT + 1), &next).ok());
+    EXPECT_EQ(next.id(), 2);
 }
 
-TEST_F(TopologyTest, HeartbeatRejoinsOnlyWhenTheClusterIdentityIsStale) {
+TEST_F(TopologyTest, ARestartCannotInitializeAMissingOrCorruptCatalog) {
+    butil::ScopedTempDir directory;
+    ASSERT_TRUE(directory.CreateUniqueTempDir());
+    const auto& path = directory.path().value();
+    EXPECT_EQ(Topology(5s).open(path, CLUSTER_ID).error_code(), PAIN_ERR_FAILED_PRECONDITION);
+    EXPECT_EQ(Topology(5s).open(path, 0, true).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    ASSERT_TRUE(Topology(5s).open(path, CLUSTER_ID, true).ok());
+    auto replace = [&](const std::string& record) {
+        std::unique_ptr<rocksdb::DB> db;
+        ASSERT_TRUE(rocksdb::DB::Open({}, path, &db).ok());
+        if (record.empty()) {
+            ASSERT_TRUE(db->Delete({}, "catalog").ok());
+        } else {
+            ASSERT_TRUE(db->Put({}, "catalog", record).ok());
+        }
+    };
+    replace("");
+    EXPECT_EQ(Topology(5s).open(path, CLUSTER_ID, true).error_code(), PAIN_ERR_IO_ERROR);
+    replace("truncated");
+    EXPECT_EQ(Topology(5s).open(path, CLUSTER_ID).error_code(), PAIN_ERR_IO_ERROR);
+    Catalog state;
+    state.set_version(2);
+    state.set_cluster_id(CLUSTER_ID);
+    replace(state.SerializeAsString());
+    EXPECT_EQ(Topology(5s).open(path, CLUSTER_ID).error_code(), PAIN_ERR_UNIMPLEMENTED);
+    state.set_version(1);
+    *state.add_nodes() = node(CS, CS_PORT);
+    state.mutable_nodes(0)->set_id(1);
+    replace(state.SerializeAsString()); // last_cs_id is behind this member
+    EXPECT_EQ(Topology(5s).open(path, CLUSTER_ID).error_code(), PAIN_ERR_IO_ERROR);
+}
+
+TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
+    butil::ScopedTempDir directory;
+    ASSERT_TRUE(directory.CreateUniqueTempDir());
+    const auto& path = directory.path().value();
+    ASSERT_TRUE(Topology(5s).open(path, CLUSTER_ID, true).ok());
+    {
+        Catalog state;
+        state.set_version(1);
+        state.set_cluster_id(CLUSTER_ID);
+        state.set_last_ms_id(UINT32_MAX - 1);
+        state.set_last_pool_id(UINT32_MAX - 1);
+        std::unique_ptr<rocksdb::DB> db;
+        ASSERT_TRUE(rocksdb::DB::Open({}, path, &db).ok());
+        ASSERT_TRUE(db->Put({}, "catalog", state.SerializeAsString()).ok());
+    }
+    Topology topology(5s);
+    ASSERT_TRUE(topology.open(path, CLUSTER_ID).ok());
+    GetClusterResponse cluster;
+    topology.describe(&cluster);
+    Node ms;
+    Node cs;
+    ASSERT_TRUE(topology.register_node(node(MS, FIRST_MS_PORT), &ms).ok());
+    EXPECT_EQ(ms.id(), UINT32_MAX);
+    EXPECT_EQ(topology.register_node(node(MS, FIRST_MS_PORT + 1)).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    ASSERT_TRUE(topology.register_node(node(MS, FIRST_MS_PORT), &ms).ok());
+    EXPECT_EQ(ms.id(), UINT32_MAX);
+    ASSERT_TRUE(topology.register_node(node(CS, CS_PORT), &cs).ok());
+    for (const auto& member : {ms, cs}) {
+        HeartbeatRequest request;
+        *request.mutable_node() = member;
+        request.set_cluster_id(CLUSTER_ID);
+        request.set_session_id(cluster.session_id());
+        HeartbeatResponse reply;
+        ASSERT_TRUE(topology.heartbeat(request, &reply).ok());
+    }
+    ASSERT_TRUE(topology.initialize().ok());
+    CreatePoolRequest create;
+    create.set_name("last");
+    create.set_replica_count(1);
+    Pool pool;
+    for (uint32_t i = 0; i < FileID::MAX_PARTITION; ++i) {
+        create.add_split_keys(fmt::format("/{:05}", i));
+    }
+    EXPECT_EQ(topology.create_pool(create, &pool).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    create.clear_split_keys();
+    ASSERT_TRUE(topology.create_pool(create, &pool).ok());
+    EXPECT_EQ(pool.id(), UINT32_MAX);
+    create.set_name("overflow");
+    EXPECT_EQ(topology.create_pool(create, &pool).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    create.set_name("last");
+    ASSERT_TRUE(topology.create_pool(create, &pool).ok());
+    EXPECT_EQ(pool.id(), UINT32_MAX);
+}
+
+TEST_F(TopologyTest, RebindAnOfflineNodeWithoutReassigningItsNumber) {
+    bootstrap(1);
+    auto changed = _cs;
+    changed.set_endpoint(node(CS, CS_PORT + 1).endpoint());
+    EXPECT_EQ(_topology.register_node(changed).error_code(), PAIN_ERR_FAILED_PRECONDITION);
+    _now += 5s;
+    ASSERT_TRUE(_topology.register_node(changed).ok());
+    EXPECT_EQ(beat(_cs).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_TRUE(beat(changed).ok());
+    auto wrong = changed;
+    wrong.set_id(changed.id() + 1);
+    EXPECT_EQ(beat(wrong).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(_topology.register_node(wrong).error_code(), PAIN_ERR_ALREADY_EXISTS);
+}
+
+TEST_F(TopologyTest, HeartbeatRejoinsANewSessionWithoutRestartingTheSameGroups) {
     struct Host : common::ReplicaHost {
         void assign(const proto::Partition&) override {}
         void report(HeartbeatRequest*) const override {}
@@ -287,22 +474,27 @@ TEST_F(TopologyTest, HeartbeatRejoinsOnlyWhenTheClusterIdentityIsStale) {
     ASSERT_EQ(heartbeat._channel.Init(server.listen_address(), nullptr), 0);
     heartbeat._replicas = &host;
     heartbeat._node = node(MS, FIRST_MS_PORT);
-    heartbeat._cluster_id = _cluster_id;
+    heartbeat._cluster_id = CLUSTER_ID;
+    heartbeat._session_id = _session;
     EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_PERMISSION_DENIED);
     EXPECT_EQ(host.stops, 0);
-    EXPECT_EQ(heartbeat._cluster_id, _cluster_id);
+    EXPECT_EQ(heartbeat.cluster_id(), CLUSTER_ID);
 
-    ASSERT_TRUE(_topology.register_node(heartbeat._node).ok());
+    ASSERT_TRUE(_topology.register_node(heartbeat._node, &heartbeat._node).ok());
     ASSERT_TRUE(heartbeat.send().ok());
-    heartbeat._cluster_id = "previous-cluster";
+    heartbeat._session_id = "previous-session";
     EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_STALE);
     EXPECT_FALSE(heartbeat._joined.load());
-    EXPECT_TRUE(heartbeat._cluster_id.empty());
-    EXPECT_EQ(host.stops, 1);
+    EXPECT_EQ(heartbeat._session_id, _session);
+    EXPECT_EQ(host.stops, 0);
     EXPECT_TRUE(heartbeat.send().ok());
-    EXPECT_EQ(heartbeat._cluster_id, _cluster_id);
+    EXPECT_EQ(heartbeat.cluster_id(), CLUSTER_ID);
     EXPECT_TRUE(heartbeat._joined.load());
+    EXPECT_EQ(host.stops, 0);
+    heartbeat._cluster_id = CLUSTER_ID + 1;
+    EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_STALE);
     EXPECT_EQ(host.stops, 1);
+    EXPECT_FALSE(heartbeat._joined.load());
 }
 
 TEST_F(TopologyTest, DefaultBoundariesAndBalancedPlacement) {
@@ -343,7 +535,8 @@ TEST_F(TopologyTest, DefaultBoundariesAndBalancedPlacement) {
     request.set_name("another");
     ASSERT_TRUE(_topology.create_pool(request, &retry).ok());
     EXPECT_NE(pool.id(), retry.id());
-    EXPECT_GT(retry.partitions(0).id(), pool.partitions(11).id());
+    EXPECT_EQ(retry.partitions(0).id(), pool.partitions(0).id());
+    EXPECT_NE(retry.partitions(0).group(), pool.partitions(0).group());
 }
 
 TEST_F(TopologyTest, ConcurrentCreatePublishesOnePlan) {
@@ -376,7 +569,7 @@ TEST_F(TopologyTest, NewMembersReceiveOnlyTheirAssignmentsAcrossPools) {
     ASSERT_TRUE(_topology.create_pool(request, &first).ok());
 
     auto added = node(MS, FIRST_MS_PORT + static_cast<int>(_ms.size()));
-    ASSERT_TRUE(_topology.register_node(added).ok());
+    ASSERT_TRUE(_topology.register_node(added, &added).ok());
     HeartbeatResponse pending;
     ASSERT_TRUE(beat(added, {}, &pending).ok());
     EXPECT_TRUE(pending.assignments().empty());
@@ -467,7 +660,7 @@ TEST_F(TopologyTest, ReconcileMissingReplicasAfterTimeout) {
     EXPECT_EQ(pool.SerializeAsString(), original.SerializeAsString());
 
     auto cluster = describe();
-    EXPECT_EQ(cluster.cluster_id(), _cluster_id);
+    EXPECT_EQ(cluster.cluster_id(), CLUSTER_ID);
     EXPECT_TRUE(cluster.initialized());
     ASSERT_EQ(cluster.nodes_size(), 4);
     for (const auto& member : cluster.nodes()) {

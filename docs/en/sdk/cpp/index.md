@@ -47,7 +47,11 @@ build/debug+asan/bin/pain_demo \
 
 The demo operates on stream metadata only. The SDK reports `PAIN_ERR_UNIMPLEMENTED` through `pain::Controller` for `Append` and `Read`.
 
-To open the same path again, add `--pain_demo_create=false`. You can omit parent directories.
+To open the same path again, add `--pain_demo_create=false`. You can omit parent directories. The demo prints the 16-byte value returned by `FileStream::file_id()` as 32 hexadecimal digits. Reopening the same file preserves its ID. Deleting and recreating the path assigns a new one.
+
+### Parse object IDs
+
+Use `<pain/base/file_id.h>` for [`pain::FileID`](api.md#fileid) and `<pain/base/chunk_id.h>` for [`pain::ChunkID`](api.md#chunkid). Their `str()` methods produce 32 and 48 hexadecimal digits respectively. For external input, call `from_str(text, &id)` and check the returned `pain::Status` before using the result. Reserve `from_str_or_die(text)` for trusted constants. It returns the ID directly and terminates the process on invalid input.
 
 ## Code for opening a stream
 

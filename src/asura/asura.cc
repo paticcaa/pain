@@ -7,9 +7,7 @@ namespace {
 namespace store = proto::asura::store;
 
 template <typename Request>
-Status
-create(Namespace ns, const Request& request, const proto::ObjectId& id, proto::FileType type, proto::FileInfo* info) {
-    *info->mutable_file_id() = id;
+common::ApplyResult create(Namespace ns, const Request& request, proto::FileType type, proto::FileInfo* info) {
     info->set_type(type);
     info->set_atime(request.atime());
     info->set_mtime(request.mtime());
@@ -17,39 +15,54 @@ create(Namespace ns, const Request& request, const proto::ObjectId& id, proto::F
     info->set_mode(request.mode());
     info->set_uid(request.uid());
     info->set_gid(request.gid());
-    return ns.create(request.path(), *info);
+    return ns.create(request.path(), info);
 }
 } // namespace
 
-Status Asura::execute(Namespace ns, const store::CreateFileRequest& request, store::CreateFileResponse* response) {
-    return create(ns, request, request.file_id(), proto::FILE_TYPE_FILE, response->mutable_file_info());
+common::ApplyResult
+Asura::execute(Namespace ns, const store::CreateFileRequest& request, store::CreateFileResponse* response) {
+    return create(ns, request, proto::FILE_TYPE_FILE, response->mutable_file_info());
 }
 
-Status Asura::execute(Namespace ns, const store::CreateDirRequest& request, store::CreateDirResponse* response) {
-    return create(ns, request, request.dir_id(), proto::FILE_TYPE_DIRECTORY, response->mutable_file_info());
+common::ApplyResult
+Asura::execute(Namespace ns, const store::CreateDirRequest& request, store::CreateDirResponse* response) {
+    return create(ns, request, proto::FILE_TYPE_DIRECTORY, response->mutable_file_info());
 }
 
-Status Asura::execute(Namespace ns, const store::ReadDirRequest& request, store::ReadDirResponse* response) {
-    return ns.list(request.path(), response->mutable_entries());
+common::ApplyResult
+Asura::execute(Namespace ns, const store::ReadDirRequest& request, store::ReadDirResponse* response) {
+    return {ns.list(request.path(), response->mutable_entries())};
 }
 
-Status Asura::execute(Namespace ns, const store::GetFileInfoRequest& request, store::GetFileInfoResponse* response) {
+common::ApplyResult
+Asura::execute(Namespace ns, const store::GetFileInfoRequest& request, store::GetFileInfoResponse* response) {
     auto status = ns.lookup(request.path(), response->mutable_file_info());
     if (status.ok() && response->file_info().type() != proto::FILE_TYPE_FILE) {
-        return Status(PAIN_ERR_FAILED_PRECONDITION, "Expected a file");
+        return {Status(PAIN_ERR_FAILED_PRECONDITION, "Expected a file")};
     }
-    return status;
+    return {status};
+}
+
+common::ApplyResult Asura::execute(Namespace ns, const store::RemoveFileRequest& request, store::RemoveFileResponse*) {
+    return ns.remove(request.path());
 }
 
 Status Asura::load() {
     std::string value;
     auto status = _store->hget(META_KEY, APPLIED_INDEX_KEY, &value);
-    if (status.error_code() == PAIN_ERR_NOT_FOUND && Namespace(*_store).empty()) {
+    Namespace ns(*_store, _partition);
+    uint64_t last = 0;
+    auto sequence = ns.last_sequence(&last);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND && sequence.error_code() == PAIN_ERR_NOT_FOUND && ns.empty()) {
         _applied_index = 0;
         return Status::OK();
     }
     if (!status.ok()) {
         return status;
+    }
+    if (!sequence.ok()) {
+        return sequence.error_code() == PAIN_ERR_NOT_FOUND ? Status(PAIN_ERR_INTERNAL, "Missing file sequence") :
+                                                             sequence;
     }
     const auto* end = value.data() + value.size();
     auto [next, ec] = std::from_chars(value.data(), end, _applied_index);

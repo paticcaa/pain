@@ -11,7 +11,7 @@
 namespace pain::asura::mock {
 
 MockAsura::MockAsura() :
-    _group("test_group"),
+    _group("1-1-1"),
     _data_path("/tmp/asura_mock_data_XXXXXX"),
     _node_addrs({"127.0.0.1:8200", "127.0.0.1:8201", "127.0.0.1:8202"}),
     _do_not_remove_data_path(false) {

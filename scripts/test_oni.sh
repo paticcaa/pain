@@ -1,28 +1,29 @@
 #!/bin/bash
-
-# This script is used to test the Oni program
+# Exercise a dedicated test replica. Both IDs must come from the caller.
+set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/env.sh" || exit 1
-
+source "$SCRIPT_DIR/env.sh"
 SAD=${SAD:-$SCRIPT_DIR/../build/debug+asan/bin/sad}
+chunk_id=${1:?Usage: test_oni.sh CHUNK_ID CS_ID}
+cs_id=${2:?Usage: test_oni.sh CHUNK_ID CS_ID}
 
-chunk_id=$($SAD oni create-chunk --host $PAIN_ONI_ADDRESS | jq .chunk_id | tr -d '"')
-echo "chunk id: $chunk_id"
+oni_command() {
+    local operation=$1
+    shift
+    "$SAD" --no-trace-export oni "$operation" --host "$PAIN_ONI_ADDRESS" --chunk-id "$chunk_id" "$@"
+}
 
-if [ -z $chunk_id ]; then
-    echo "Failed to create chunk"
-    exit 1
-fi
-
-
-$SAD oni append-chunk -c $chunk_id -d 4 -o 4 --host $PAIN_ONI_ADDRESS &
-$SAD oni append-chunk -c $chunk_id -d 3 -o 3 --host $PAIN_ONI_ADDRESS &
-$SAD oni append-chunk -c $chunk_id -d 2 -o 2 --host $PAIN_ONI_ADDRESS &
-$SAD oni append-chunk -c $chunk_id -d 1 -o 1 --host $PAIN_ONI_ADDRESS &
-$SAD oni append-chunk -c $chunk_id -d 0 -o 0 --host $PAIN_ONI_ADDRESS
+oni_command create-chunk --cs-id "$cs_id"
+pending=()
+for offset in 4 3 2 1 0; do
+    oni_command append-chunk --data "$offset" --offset "$offset" &
+    pending+=("$!")
+done
+for pid in "${pending[@]}"; do
+    wait "$pid"
+done
 
 data=$(tr -dc A-Za-z0-9 </dev/urandom | head -c 4096)
-$SAD oni append-chunk -c $chunk_id --offset 5 --data $data --host $PAIN_ONI_ADDRESS
-
-$SAD oni read-chunk -c $chunk_id --offset 0 --length 4101 --host $PAIN_ONI_ADDRESS
+oni_command append-chunk --offset 5 --data "$data"
+oni_command read-chunk --offset 0 --length 4101

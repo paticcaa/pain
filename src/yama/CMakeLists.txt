@@ -1,6 +1,6 @@
 add_target(yama_core
     FILES *.cc|main.cc
-    LINKS pain::base pain::proto
+    LINKS pain::base pain::proto RocksDB::rocksdb
 )
 
 add_target(yama EXECUTABLE INSTALL

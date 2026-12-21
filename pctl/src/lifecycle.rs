@@ -252,7 +252,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     Ok(data)
 }
 
-pub fn start_local(entry: &Entry, i: &Instance) -> Result<()> {
+pub fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
     let dir = entry.work(i);
     let binary = entry.bin().join(i.role.binary());
     if process::inspect(&dir, &binary)?.is_none() {
@@ -264,6 +264,9 @@ pub fn start_local(entry: &Entry, i: &Instance) -> Result<()> {
         }
         let mut command = Command::new(&binary);
         command.args(core::args(entry, i, flags::instance_values(entry, i)?));
+        if i.role == Role::Yama && bootstrap {
+            command.arg("--pain_yama_create_if_missing");
+        }
         // stdout.log is append-only. Keep output from this attempt only, and
         // return it in the same response even when the launcher is a worker.
         let path = dir.join("stdout.log");
@@ -375,17 +378,18 @@ impl Operation<'_> {
         } else {
             Step::Stop(i.id.clone())
         })?;
+        let bootstrap = !self.progress.installed && i.role == Role::Yama;
         if let Some(addr) = self.entry.config.remote(i) {
             let id = i.id.clone();
             let op = if starting {
-                node::Operation::Start { id }
+                node::Operation::Start { id, bootstrap }
             } else {
                 node::Operation::Stop { id }
             };
             node::call(self.entry, addr, op)?;
             Ok(())
         } else if starting {
-            start_local(self.entry, i)
+            start_local(self.entry, i, bootstrap)
         } else {
             stop_local(self.entry, i)
         }
@@ -477,7 +481,7 @@ impl Operation<'_> {
             self.transition(rs, true)?;
             self.step(Step::Publish)?;
             core::publish(entry)?;
-            // A newly started RS has no members, even on an RS-only restart.
+            // Registration is idempotent, including recovery after partial deployment.
             self.start_members(members, if target.is_some() { &[] } else { members })?;
         }
         let states = statuses(entry, &entry.config.instances);

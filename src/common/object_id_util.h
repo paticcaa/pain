@@ -1,54 +1,34 @@
 #pragma once
 
-#include <pain/base/object_id.h>
+#include <pain/base/chunk_id.h>
+#include <pain/base/file_id.h>
 #include "pain/proto/common.pb.h"
 
 namespace pain::common {
-inline proto::UUID to_proto(const UUID& uuid) {
-    proto::UUID proto;
-    proto.set_low(uuid.low());
-    proto.set_high(uuid.high());
-    return proto;
+
+inline void to_proto(const FileID& id, proto::FileID* out) {
+    out->set_version(OBJECT_ID_VERSION);
+    out->set_value(id.bytes().data(), id.bytes().size());
 }
 
-inline void to_proto(const UUID& uuid, proto::UUID* proto) {
-    proto->set_low(uuid.low());
-    proto->set_high(uuid.high());
+inline void to_proto(const ChunkID& id, proto::ChunkID* out) {
+    out->set_version(OBJECT_ID_VERSION);
+    out->set_value(id.bytes().data(), id.bytes().size());
 }
 
-inline UUID from_proto(const proto::UUID& proto) {
-    return UUID(proto.high(), proto.low());
+inline Status from_proto(const proto::FileID& in, FileID* out) {
+    if (in.version() != OBJECT_ID_VERSION) {
+        return Status(in.version() != 0 ? PAIN_ERR_UNIMPLEMENTED : PAIN_ERR_INVALID_ARGUMENT, "Invalid FileID version");
+    }
+    return FileID::parse(in.value(), out);
 }
 
-inline proto::ObjectId to_proto(const ObjectId& obj) {
-    proto::ObjectId proto;
-    proto.set_partition_id(obj.partition_id());
-    to_proto(obj.uuid(), proto.mutable_uuid());
-    return proto;
-}
-
-inline void to_proto(const ObjectId& obj, proto::ObjectId* proto) {
-    proto->set_partition_id(obj.partition_id());
-    to_proto(obj.uuid(), proto->mutable_uuid());
-}
-
-inline ObjectId from_proto(const proto::ObjectId& proto) {
-    return ObjectId(proto.partition_id(), from_proto(proto.uuid()));
+inline Status from_proto(const proto::ChunkID& in, ChunkID* out) {
+    if (in.version() != OBJECT_ID_VERSION) {
+        return Status(in.version() != 0 ? PAIN_ERR_UNIMPLEMENTED : PAIN_ERR_INVALID_ARGUMENT,
+                      "Invalid ChunkID version");
+    }
+    return ChunkID::parse(in.value(), out);
 }
 
 } // namespace pain::common
-
-inline bool operator==(const pain::proto::ObjectId& lhs, const pain::proto::ObjectId& rhs) {
-    return lhs.partition_id() == rhs.partition_id() && lhs.uuid().high() == rhs.uuid().high() &&
-           lhs.uuid().low() == rhs.uuid().low();
-}
-
-inline bool operator==(const pain::proto::ObjectId& lhs, const pain::ObjectId& rhs) {
-    return lhs.partition_id() == rhs.partition_id() && lhs.uuid().high() == rhs.uuid().high() &&
-           lhs.uuid().low() == rhs.uuid().low();
-}
-
-inline bool operator==(const pain::ObjectId& lhs, const pain::proto::ObjectId& rhs) {
-    return lhs.partition_id() == rhs.partition_id() && lhs.uuid().high() == rhs.uuid().high() &&
-           lhs.uuid().low() == rhs.uuid().low();
-}

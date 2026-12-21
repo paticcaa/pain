@@ -23,7 +23,8 @@ enum Role {
 
 message Node {
     Role role = 1;
-    string endpoint = 2;
+    uint32 id = 2;  // MSID or CSID within the role
+    string endpoint = 3;
 }
 
 message RegisterNodeRequest {
@@ -31,26 +32,25 @@ message RegisterNodeRequest {
 }
 
 message RegisterNodeResponse {
-    reserved 1;
-    Node node = 2;
+    Node node = 1;
 }
 
 message ReplicaReport {
-    uint32 partition_id = 1;
-    bool leader = 2;
+    uint32 pool_id = 1;
+    uint32 partition_id = 2;
+    bool leader = 3;
 }
 
 message HeartbeatRequest {
-    Node node = 1;
-    repeated ReplicaReport replicas = 2;
-    // A new RS has no prior assignments, even if partition IDs are reused.
-    string cluster_id = 3;
+    uint32 cluster_id = 1;
+    string session_id = 2;
+    Node node = 3;
+    repeated ReplicaReport replicas = 4;
 }
 
 message HeartbeatResponse {
-    reserved 1;
     // Only assignments missing from the report are sent.
-    repeated Partition assignments = 2;
+    repeated Partition assignments = 1;
 }
 
 message NodeStatus {
@@ -62,27 +62,39 @@ message NodeStatus {
 }
 
 message Pool {
-    string id = 1;
-    string name = 2;
-    uint32 replica_count = 3;
-    repeated Partition partitions = 4;
-    bool ready = 5;
+    uint32 cluster_id = 1;
+    uint32 id = 2;
+    string name = 3;
+    uint32 replica_count = 4;
+    repeated Partition partitions = 5;
+    bool ready = 6;
 }
 
 message InitializeClusterRequest {}
 
-message InitializeClusterResponse {
-    reserved 1;
-}
+message InitializeClusterResponse {}
 
 message GetClusterRequest {}
 
 message GetClusterResponse {
-    reserved 1;
-    string cluster_id = 2;
+    uint32 cluster_id = 1;
+    string session_id = 2;
     bool initialized = 3;
     repeated NodeStatus nodes = 4;
     repeated Pool pools = 5;
+}
+
+// Only committed assignments belong in the catalog. Observations expire
+// with the process that collected them.
+message Catalog {
+    uint32 cluster_id = 1;
+    uint32 version = 2;
+    bool initialized = 3;
+    repeated Node nodes = 4;
+    repeated Pool pools = 5;
+    uint32 last_ms_id = 6;
+    uint32 last_cs_id = 7;
+    uint32 last_pool_id = 8;
 }
 
 message CreatePoolRequest {
@@ -92,8 +104,7 @@ message CreatePoolRequest {
 }
 
 message CreatePoolResponse {
-    reserved 1;
-    Pool pool = 2;
+    Pool pool = 1;
 }
 
 message GetPoolRequest {
@@ -101,6 +112,5 @@ message GetPoolRequest {
 }
 
 message GetPoolResponse {
-    reserved 1;
-    Pool pool = 2;
+    Pool pool = 1;
 }

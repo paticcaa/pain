@@ -66,6 +66,30 @@ int state;
             with self.subTest(member=member), self.assertRaises(PluginError):
                 self.extract(member)
 
+    def test_base_id_headers_are_checked_like_handle_headers(self):
+        base = self.headers / "base"
+        base.mkdir()
+        header = base / "sample_id.h"
+        header.write_text("""namespace pain {
+/// Binary format version.
+inline constexpr unsigned VERSION = 1;
+/// A fixed-size ID.
+class SampleID {
+public:
+    /// @param text Encoded ID.
+    /// @return Decoded ID.
+    static SampleID parse(const char* text);
+};
+static_assert(sizeof(SampleID) == 1);
+}""")
+        api = entries(self.headers)
+        self.assertEqual([e.name for e in api], ["VERSION", "SampleID", "SampleID::parse"])
+        self.assertEqual(api[0].signature, "inline constexpr unsigned VERSION = 1;")
+        self.assertEqual(api[2].comments["text"], "Encoded ID.")
+        header.write_text(header.read_text().replace("@param text", "@param stale"))
+        with self.assertRaises(PluginError):
+            entries(self.headers)
+
     def test_require_current_translations(self):
         path = self.headers / "test.po"
         api = self.extract("/// Use `x`.\nvoid call();")

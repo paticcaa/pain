@@ -14,14 +14,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[allow(clippy::enum_variant_names)] // The shared schema prefixes every variant with PAIN_ERR_.
-mod pain {
-    include!(concat!(env!("OUT_DIR"), "/pain.rs"));
-}
-
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 5;
+const MANAGEMENT_API: u32 = 6;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -91,7 +86,12 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
             entry.config.tracing
         ),
     ];
-    if instance.role != Role::Yama {
+    if instance.role == Role::Yama {
+        args.push(format!(
+            "--pain_yama_cluster_id={}",
+            entry.config.cluster_id
+        ));
+    } else {
         let address = if entry.config.remote(instance).is_some() {
             entry.config.yama().to_string()
         } else {
@@ -114,8 +114,6 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
 }
 
 fn sad_error(operation: &str, header: &Value) -> Error {
-    use pain::ErrorCode::*;
-
     let reason = header["message"].as_str().unwrap_or("invalid response");
     let message = format!("sad {operation}: {reason}");
     let Some(status) = header["status"]
@@ -125,25 +123,7 @@ fn sad_error(operation: &str, header: &Value) -> Error {
     else {
         return Error::Failed(message);
     };
-    // Keep the original status even for transport errors and newer Pain codes.
-    let code = match pain::ErrorCode::try_from(status) {
-        Ok(PainErrNotFound) => "not_found",
-        Ok(PainErrInvalidArgument) => "invalid_argument",
-        Ok(
-            PainErrAlreadyExists
-            | PainErrUnavailable
-            | PainErrFailedPrecondition
-            | PainErrResourceExhausted
-            | PainErrStale,
-        ) => "conflict",
-        Ok(PainErrIoError) => "io_error",
-        _ => "operation_failed",
-    };
-    Error::Core {
-        code,
-        status,
-        message,
-    }
+    Error::from_status(status, message)
 }
 
 fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
@@ -193,6 +173,7 @@ fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Node {
+    pub id: u32,
     pub endpoint: SocketAddrV4,
     pub role: String,
 }
@@ -208,6 +189,8 @@ pub struct Membership {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Partition {
+    pub cluster_id: u32,
+    pub pool_id: u32,
     pub id: u32,
     pub group: String,
     pub start_key: String,
@@ -219,8 +202,9 @@ pub struct Partition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Pool {
+    pub cluster_id: u32,
+    pub id: u32,
     pub name: String,
-    pub id: String,
     pub replica_count: u32,
     pub partitions: Vec<Partition>,
     pub ready: bool,
@@ -228,7 +212,7 @@ pub struct Pool {
 
 #[derive(Debug, Deserialize)]
 pub struct Topology {
-    pub cluster_id: String,
+    pub cluster_id: u32,
     pub initialized: bool,
     pub nodes: Vec<Membership>,
     pub pools: Vec<Pool>,
@@ -273,7 +257,13 @@ fn member_role(role: Role) -> Option<&'static str> {
 
 pub fn topology(entry: &Entry) -> Result<Topology> {
     check_release(&entry.bin())?;
-    Ok(serde_json::from_value(yama(entry, &["get-cluster"])?)?)
+    let topology: Topology = serde_json::from_value(yama(entry, &["get-cluster"])?)?;
+    if topology.cluster_id != entry.config.cluster_id {
+        return Err(Error::Conflict(
+            "RootServer belongs to another cluster".into(),
+        ));
+    }
+    Ok(topology)
 }
 
 pub fn publish(entry: &Entry) -> Result<()> {
@@ -359,7 +349,7 @@ pub fn create_pool(
     wait(
         &format!("pool {name} leaders"),
         || get_pool(entry, name),
-        |p| p.id == pool.id && p.ready,
+        |p| p.cluster_id == pool.cluster_id && p.id == pool.id && p.ready,
     )
 }
 
@@ -370,7 +360,7 @@ mod tests {
 
     #[test]
     fn sad_errors_use_only_the_numeric_status() {
-        use pain::ErrorCode::*;
+        use crate::error::ErrorCode::*;
 
         for (error, code) in [
             (PainErrNotFound, "not_found"),

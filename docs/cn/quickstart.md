@@ -52,7 +52,7 @@ PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_
 
 ## 停止测试集群
 
-Yama 重启后不会恢复 Pool 路由，Oni 的内存数据也会丢失。只在这个测试集群不再需要时执行以下命令。
+Yama 重启后会从磁盘恢复 Pool 路由。默认的 Oni 内存存储在停机后会丢失数据。删除集群会清除配置和数据，确认不再需要后再执行以下命令。
 
 ```bash
 pctl cluster stop dev --confirm dev

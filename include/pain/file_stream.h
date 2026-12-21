@@ -1,6 +1,7 @@
 #pragma once
 
 #include <google/protobuf/service.h>
+#include <pain/base/file_id.h>
 
 namespace pain {
 
@@ -19,11 +20,16 @@ public:
                     google::protobuf::Message* response,
                     google::protobuf::Closure* done) override;
 
+    /// Get the file identity captured when this stream was opened.
+    /// @return The 16-byte `FileID`, still available after `close()`.
+    FileID file_id() const;
+
     /// Release the stream state and preserve the path. After closing, the caller still owns the handle and must destroy
     /// it.
     void close();
 
 private:
+    FileID _file_id;
     FileStreamImpl* _impl = nullptr;
     friend class Pool;
 };

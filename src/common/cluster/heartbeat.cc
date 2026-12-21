@@ -34,27 +34,36 @@ Status Heartbeat::lookup_membership() {
     if (!status.ok()) {
         return status;
     }
-    const bool registered = std::ranges::any_of(cluster.nodes(), [this](const auto& member) {
+    const auto registered = std::ranges::find_if(cluster.nodes(), [this](const auto& member) {
         return member.node().role() == _node.role() && member.node().endpoint() == _node.endpoint();
     });
-    if (!registered) {
+    if (registered == cluster.nodes().end()) {
         return Status(PAIN_ERR_PERMISSION_DENIED,
                       "Register this role and listen address with RootServer before startup");
     }
+    if (cluster.cluster_id() == 0 || registered->node().id() == 0 || cluster.session_id().empty()) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Missing cluster identity or session");
+    }
+    if (_cluster_id != 0 && (_cluster_id != cluster.cluster_id() || _node.id() != registered->node().id())) {
+        return Status(PAIN_ERR_STALE, "RootServer changed cluster or member identity");
+    }
     _cluster_id = cluster.cluster_id();
+    _node.set_id(registered->node().id());
+    _session_id = cluster.session_id();
     return Status::OK();
 }
 
 Status Heartbeat::send() {
-    if (_cluster_id.empty()) {
+    if (_session_id.empty()) {
         auto status = lookup_membership();
         if (!status.ok()) {
             return status;
         }
     }
     proto::yama::HeartbeatRequest request;
-    *request.mutable_node() = _node;
     request.set_cluster_id(_cluster_id);
+    request.set_session_id(_session_id);
+    *request.mutable_node() = _node;
     if (_replicas != nullptr) {
         _replicas->report(&request);
     }
@@ -62,11 +71,13 @@ Status Heartbeat::send() {
     brpc::Controller controller;
     auto status = yama::call_rpc(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
     if (!status.ok()) {
-        // A fresh RS can reuse partition IDs. Stop old groups before rejoining.
         if (status.error_code() == PAIN_ERR_STALE) {
+            // A new RS session must rediscover this node before accepting its
+            // report. The same cluster keeps the running Raft groups.
             _joined = false;
-            _cluster_id.clear();
-            if (_replicas != nullptr) {
+            _session_id.clear();
+            auto membership = lookup_membership();
+            if (!membership.ok() && _replicas != nullptr) {
                 _replicas->stop();
             }
         }

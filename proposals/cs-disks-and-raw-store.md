@@ -103,7 +103,7 @@ MS 按[对象 ID 提案](object-ids.md)分配完整的 24 字节 `ChunkID`。SDK
 
 以 Pain `cef62a9` 为基线，[节点注册和心跳](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/protocols/pain/proto/yama.proto#L24-L54)使用角色和地址识别节点，尚未携带独立的 `CSID` 和磁盘配置。[Bank](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/oni/bank.cc#L4-L42) 当前只打开一个 [Store](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/oni/store.h#L15-L33)。建议按 `DiskIndex` 管理多个 Store，保留目录和内存后端，新增裸盘后端。恢复已有副本要与[排他创建新 Chunk](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/oni/chunk.cc#L135-L159)分开。
 
-当前 RS 只维护内存状态。要支持重启后自动接入，RS 需持久化集群和节点身份、编号分配进度、准入及撤销记录、配置版本、绑定版本和在途操作。缺少这些记录时，保留原盘并等待核对，禁止从心跳自动重建授权。
+当前 RS 已持久化集群和节点身份、编号分配进度及分片放置。要支持重启后自动接入，RS 还需持久化盘位准入及撤销记录、配置版本、绑定版本和在途操作。缺少这些记录时，保留原盘并等待核对，禁止从心跳自动重建授权。
 
 [基线版本尚无节点凭据和管理员鉴权](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/docs/cn/deployment.md#L245)。要落实上述权限边界，RS 和 CS 需要验证调用方身份，按操作检查权限，默认拒绝未授权请求，参见 [OWASP 授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html#deny-by-default)。该设计假设 CS 如实报告设备身份。若 CS 本身不可信，仅凭它上报的标识无法证明实际写入了哪块物理盘。
 

@@ -1,48 +1,61 @@
 #include "oni/bank.h"
-#include <pain/base/plog.h>
-
-DEFINE_string(pain_oni_store, "memory://", "The path to store the data of oni");
 
 namespace pain::oni {
 
-Bank& Bank::instance() {
-    static Bank s_bank(Store::create(FLAGS_pain_oni_store.c_str()));
-    return s_bank;
-}
-
 Status Bank::load() {
     std::unique_lock lock(_mutex);
-    _store->for_each([this](const char* path) mutable {
-        PLOG_TRACE(("desc", "load chunk")("path", path));
-        auto id = ObjectId::from_str_or_die(path);
-        ChunkPtr chunk;
-        auto status = Chunk::create({}, _store, id, &chunk);
-        if (!status.ok()) {
-            PLOG_ERROR(("desc", "failed to create chunk")("error", status.error_str()));
-            return;
-        }
-        uint64_t size = 0;
-        // chunk should be sealed when loaded
-        chunk->query_and_seal(&size);
-        _chunks[id] = chunk;
+    std::vector<std::string> paths;
+    auto status = _store->for_each([&](const char* path) {
+        paths.emplace_back(path);
     });
+    if (!status.ok()) {
+        return Status(PAIN_ERR_IO_ERROR, "Cannot enumerate chunks: %s", status.error_cstr());
+    }
+    // Opening a handle inside for_each would reenter the store's lock.
+    std::map<ChunkID, ChunkPtr> recovered;
+    for (const auto& path : paths) {
+        ChunkID id;
+        status = ChunkID::from_str(path, &id);
+        if (!status.ok()) {
+            return status;
+        }
+        if (path != id.str() || id.file_id().cluster_id() != _cluster_id) {
+            return Status(PAIN_ERR_FAILED_PRECONDITION, "Unexpected chunk path '%s'", path.c_str());
+        }
+        ChunkPtr chunk;
+        status = Chunk::recover({_cs_id}, _store, id, &chunk);
+        if (!status.ok()) {
+            return status;
+        }
+        recovered.emplace(id, std::move(chunk));
+    }
+    _chunks.swap(recovered);
     return Status::OK();
 }
 
-Status Bank::create_chunk(ChunkOptions options, uint32_t partition_id, ChunkPtr* chunk) {
-    if (chunk == nullptr) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "chunk is nullptr");
+Status Bank::create_chunk(ChunkOptions options, const ChunkID& id, ChunkPtr* chunk) {
+    if (chunk == nullptr || id.pg_id() == 0 || options.cs_id == 0) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk output, ChunkID and CSID are required");
+    }
+    if (id.file_id().cluster_id() != _cluster_id || options.cs_id != _cs_id) {
+        return Status(PAIN_ERR_STALE, "Create targets another cluster or CS");
     }
     std::unique_lock lock(_mutex);
-    auto status = Chunk::create(options, _store, ObjectId::generate(partition_id), chunk);
-    if (!status.ok()) {
-        return status;
+    if (auto it = _chunks.find(id); it != _chunks.end()) {
+        if (it->second->options() != options) {
+            return Status(PAIN_ERR_ALREADY_EXISTS, "Chunk already exists with different options");
+        }
+        *chunk = it->second;
+        return Status::OK();
     }
-    _chunks[(*chunk)->chunk_id()] = *chunk;
-    return Status::OK();
+    auto status = Chunk::create(options, _store, id, chunk);
+    if (status.ok()) {
+        _chunks.emplace(id, *chunk);
+    }
+    return status;
 }
 
-Status Bank::get_chunk(ObjectId chunk_id, ChunkPtr* chunk) {
+Status Bank::get_chunk(ChunkID chunk_id, ChunkPtr* chunk) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
@@ -52,7 +65,7 @@ Status Bank::get_chunk(ObjectId chunk_id, ChunkPtr* chunk) {
     return Status::OK();
 }
 
-Status Bank::remove_chunk(ObjectId chunk_id) {
+Status Bank::remove_chunk(ChunkID chunk_id) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
@@ -66,16 +79,13 @@ Status Bank::remove_chunk(ObjectId chunk_id) {
     return Status::OK();
 }
 
-void Bank::list_chunk(ObjectId start, uint32_t limit, std::function<void(ObjectId chunk_id)> cb) {
+bool Bank::list_chunk(ChunkID start, uint32_t limit, std::function<void(ChunkID)> cb) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.lower_bound(start);
-    for (uint32_t i = 0; i < limit && it != _chunks.end(); i++, it++) {
-        try {
-            cb(it->second->chunk_id());
-        } catch (const std::exception& e) {
-            PLOG_ERROR(("desc", "failed to list chunk")("error", e.what()));
-        }
+    for (uint32_t i = 0; i < limit && it != _chunks.end(); ++i, ++it) {
+        cb(it->first);
     }
+    return it != _chunks.end();
 }
 
-}; // namespace pain::oni
+} // namespace pain::oni

@@ -2,6 +2,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+#[allow(clippy::enum_variant_names)] // The shared schema prefixes every variant with PAIN_ERR_.
+mod pain {
+    include!(concat!(env!("OUT_DIR"), "/pain.rs"));
+}
+
+pub use pain::ErrorCode;
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 // Keep the CLI's human-readable reasons and expose the same facts to the
@@ -12,11 +19,11 @@ pub enum Impact {
     #[error("{0}")]
     UpgradeAgents(crate::agent::Upgrade),
     #[error(
-        "将停止集群 {cluster} 的 {active} 个活动进程。Yama 的成员和 Pool 路由、Oni 的内存数据将丢失。"
+        "将停止集群 {cluster} 的 {active} 个活动进程。Yama 将保留成员和 Pool 分配记录，Oni 的内存数据将丢失。"
     )]
     StopCluster { cluster: String, active: usize },
     #[error(
-        "停止或重启 {cluster} 的 {instance} 会丢失成员和全部 Pool 路由。重新启动后需重新创建 Pool，旧数据无法通过新 Pool 访问。"
+        "停止或重启 {cluster} 的 {instance} 会暂时中断 Pool 路由查询。重启后需等待成员心跳和分片 Leader 就绪。"
     )]
     StopYama { cluster: String, instance: String },
     #[error("停止或重启 {cluster} 的 {instance} 会丢失该进程中的全部内存数据。")]
@@ -64,6 +71,30 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn from_status(status: i32, message: String) -> Self {
+        use ErrorCode::*;
+
+        // Keep the original status even for transport errors and newer Pain codes.
+        let code = match ErrorCode::try_from(status) {
+            Ok(PainErrNotFound) => "not_found",
+            Ok(PainErrInvalidArgument) => "invalid_argument",
+            Ok(
+                PainErrAlreadyExists
+                | PainErrUnavailable
+                | PainErrFailedPrecondition
+                | PainErrResourceExhausted
+                | PainErrStale,
+            ) => "conflict",
+            Ok(PainErrIoError) => "io_error",
+            _ => "operation_failed",
+        };
+        Self::Core {
+            code,
+            status,
+            message,
+        }
+    }
+
     pub fn detail(&self) -> Value {
         let code = match self {
             Self::Invalid(_) => "invalid_argument",

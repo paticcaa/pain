@@ -1,4 +1,5 @@
-#include <pain/base/object_id.h>
+#include <pain/base/chunk_id.h>
+#include <pain/base/file_id.h>
 #include <pain/base/scope_exit.h>
 #include <pain/base/tracer.h>
 #include <fstream>
@@ -7,8 +8,12 @@
 #include <string>
 
 int main() {
-    pain::ObjectId id(42, pain::UUID::generate());
-    if (pain::ObjectId::from_str(id.str()) != id) {
+    pain::FileID file;
+    pain::ChunkID id;
+    pain::ChunkID parsed;
+    if (!pain::FileID::make(1, 2, 3, 42, &file).ok() || !pain::ChunkID::make(file, 2, 7, 1, &id).ok() ||
+        !pain::ChunkID::from_str(id.str(), &parsed).ok() || parsed != id || parsed.file_id() != file ||
+        pain::FileID::from_str_or_die(file.str()) != file || pain::ChunkID::from_str_or_die(id.str()) != id) {
         std::cerr << "Object ID did not round-trip\n";
         return 1;
     }

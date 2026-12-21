@@ -598,7 +598,7 @@ fn human(data: &Value) {
                 );
             }
         }
-        if let Some(id) = data["cluster_id"].as_str() {
+        if let Some(id) = data["cluster_id"].as_u64() {
             println!(
                 "Cluster {id}   initialized={}   pools={}",
                 data["initialized"], data["pool_count"]
@@ -627,7 +627,7 @@ fn human(data: &Value) {
         println!(
             "{}   {}   ready={}   partitions={}   replicas={}",
             field(data, "name"),
-            field(data, "id"),
+            data["id"],
             data["ready"],
             parts.len(),
             data["replica_count"]
