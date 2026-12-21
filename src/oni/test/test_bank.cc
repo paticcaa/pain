@@ -41,6 +41,35 @@ TEST_F(TestBank, BasicCreateChunk) {
     ASSERT_EQ(chunk->size(), 0);
 }
 
+TEST_F(TestBank, StorageFailuresPreserveChunkAndReportCause) {
+    struct FailingStore : MemStore {
+        Future<Status> append(FileHandlePtr, uint64_t, IOBuf) override {
+            return make_ready_future(Status(ENOSPC, "write failed"));
+        }
+
+        Future<Status> remove(const char*) override {
+            return make_ready_future(Status(EIO, "unlink failed"));
+        }
+    };
+    Bank bank(StorePtr(new FailingStore));
+    ChunkPtr chunk;
+    ASSERT_TRUE(bank.create_chunk({}, 1, &chunk).ok());
+    IOBuf buf;
+    buf.append("data");
+    auto status = chunk->append(buf, 0);
+    EXPECT_EQ(status.error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    EXPECT_THAT(status.error_str(), testing::HasSubstr(fmt::format("errno={}", ENOSPC)));
+    EXPECT_THAT(status.error_str(), testing::HasSubstr(chunk->chunk_id().str()));
+    EXPECT_EQ(chunk->size(), 0);
+
+    status = bank.remove_chunk(chunk->chunk_id());
+    EXPECT_EQ(status.error_code(), PAIN_ERR_IO_ERROR);
+    EXPECT_THAT(status.error_str(), testing::HasSubstr("unlink failed"));
+    ChunkPtr existing;
+    ASSERT_TRUE(bank.get_chunk(chunk->chunk_id(), &existing).ok());
+    EXPECT_EQ(existing, chunk);
+}
+
 TEST_F(TestBank, CreateMultipleChunks) {
     ChunkOptions options;
     std::vector<ChunkPtr> chunks;
@@ -85,8 +114,8 @@ TEST_F(TestBank, GetChunkNotFound) {
 
     auto status = _bank->get_chunk(non_existent_chunk_id, &chunk);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), ENOENT);
-    ASSERT_EQ(status.error_str(), "Chunk not found");
+    ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_NE(status.error_str().find(non_existent_chunk_id.str()), std::string::npos);
 }
 
 TEST_F(TestBank, RemoveChunkSuccess) {
@@ -104,7 +133,7 @@ TEST_F(TestBank, RemoveChunkSuccess) {
     ChunkPtr retrieved_chunk;
     status = _bank->get_chunk(chunk_id, &retrieved_chunk);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), ENOENT);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
 }
 
 TEST_F(TestBank, RemoveChunkNotFound) {
@@ -112,8 +141,8 @@ TEST_F(TestBank, RemoveChunkNotFound) {
 
     auto status = _bank->remove_chunk(non_existent_chunk_id);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), ENOENT);
-    ASSERT_EQ(status.error_str(), "Chunk not found");
+    ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_NE(status.error_str().find(non_existent_chunk_id.str()), std::string::npos);
 }
 
 TEST_F(TestBank, ListChunkEmpty) {
@@ -260,7 +289,7 @@ TEST_F(TestBank, StoreIntegration) {
     // 验证chunk已被删除
     status = _bank->get_chunk(chunk->chunk_id(), &retrieved_chunk);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), ENOENT);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
 }
 
 TEST_F(TestBank, ErrorHandling) {
@@ -275,7 +304,7 @@ TEST_F(TestBank, ErrorHandling) {
     ChunkPtr chunk;
     status = _bank->get_chunk(invalid_chunk_id, &chunk);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), ENOENT);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
 }
 
 } // namespace

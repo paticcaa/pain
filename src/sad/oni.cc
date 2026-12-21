@@ -71,7 +71,7 @@ COMMAND(create_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -108,7 +108,7 @@ COMMAND(append_chunk) {
     auto offset = args.get<uint64_t>("--offset");
 
     if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(EINVAL, fmt::format("Invalid chunk id: {}", chunk_id));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
     }
 
     brpc::Channel channel;
@@ -117,7 +117,7 @@ COMMAND(append_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -151,7 +151,7 @@ COMMAND(list_chunk) {
     auto limit = args.get<uint32_t>("--limit");
 
     if (!pain::ObjectId::valid(start)) {
-        return Status(EINVAL, fmt::format("Invalid start id: {}", start));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid start id: {}", start));
     }
 
     brpc::Channel channel;
@@ -160,7 +160,7 @@ COMMAND(list_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -208,7 +208,7 @@ COMMAND(read_chunk) {
     auto output = args.get<std::string>("--output");
 
     if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(EINVAL, fmt::format("Invalid chunk id: {}", chunk_id));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
     }
 
     brpc::Channel channel;
@@ -217,7 +217,7 @@ COMMAND(read_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -259,7 +259,7 @@ COMMAND(seal_chunk) {
     auto host = args.get<std::string>("--host");
 
     if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(EINVAL, fmt::format("Invalid chunk id: {}", chunk_id));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
     }
 
     brpc::Channel channel;
@@ -268,7 +268,7 @@ COMMAND(seal_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -300,7 +300,7 @@ COMMAND(remove_chunk) {
     auto host = args.get<std::string>("--host");
 
     if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(EINVAL, fmt::format("Invalid chunk id: {}", chunk_id));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
     }
 
     brpc::Channel channel;
@@ -309,7 +309,7 @@ COMMAND(remove_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -341,7 +341,7 @@ COMMAND(query_chunk) {
     auto host = args.get<std::string>("--host");
 
     if (!pain::ObjectId::valid(chunk_id)) {
-        return Status(EINVAL, fmt::format("Invalid chunk id: {}", chunk_id));
+        return Status(PAIN_ERR_INVALID_ARGUMENT, fmt::format("Invalid chunk id: {}", chunk_id));
     }
 
     brpc::Channel channel;
@@ -350,7 +350,7 @@ COMMAND(query_chunk) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;

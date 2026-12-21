@@ -31,7 +31,7 @@ message RegisterNodeRequest {
 }
 
 message RegisterNodeResponse {
-    Header header = 1;
+    reserved 1;
     Node node = 2;
 }
 
@@ -48,7 +48,7 @@ message HeartbeatRequest {
 }
 
 message HeartbeatResponse {
-    Header header = 1;
+    reserved 1;
     // Only assignments missing from the report are sent.
     repeated Partition assignments = 2;
 }
@@ -72,13 +72,13 @@ message Pool {
 message InitializeClusterRequest {}
 
 message InitializeClusterResponse {
-    Header header = 1;
+    reserved 1;
 }
 
 message GetClusterRequest {}
 
 message GetClusterResponse {
-    Header header = 1;
+    reserved 1;
     string cluster_id = 2;
     bool initialized = 3;
     repeated NodeStatus nodes = 4;
@@ -92,7 +92,7 @@ message CreatePoolRequest {
 }
 
 message CreatePoolResponse {
-    Header header = 1;
+    reserved 1;
     Pool pool = 2;
 }
 
@@ -101,6 +101,6 @@ message GetPoolRequest {
 }
 
 message GetPoolResponse {
-    Header header = 1;
+    reserved 1;
     Pool pool = 2;
 }

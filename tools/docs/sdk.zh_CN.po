@@ -129,12 +129,28 @@ msgid "Close the stream and destroy its handle."
 msgstr "关闭 Stream 并销毁句柄。"
 
 #. Controller
-msgid "Per-call settings and attachment buffers. Use a fresh controller for each call and do not copy it."
-msgstr "保存单次调用的选项和附件缓冲区。每次调用使用新的控制器。请勿复制控制器。"
+msgid "Per-call settings, attachments and result. Use one controller per in-flight call."
+msgstr "保存单次调用的设置、附件和结果。每个进行中的调用独占一个控制器。"
 
 #. Controller::Controller
 msgid "Create a controller with empty request and response buffers."
 msgstr "创建控制器。请求和响应缓冲区初始为空。"
+
+#. Controller::Reset
+msgid "After completion, clear the result and both buffers and restore the default settings."
+msgstr "调用完成后，清除结果和两个附件缓冲区，并恢复默认设置。"
+
+#. Controller::Failed
+msgid "Whether the call failed. Only use the response and its attachment on success."
+msgstr "调用是否失败。仅在成功时读取响应及其附件。"
+
+#. Controller::ErrorText
+msgid "The diagnostic message on failure or an empty string on success."
+msgstr "调用失败时返回诊断消息，成功时返回空字符串。"
+
+#. Controller::error_code
+msgid "The original error number on failure or zero on success."
+msgstr "调用失败时返回原始错误码，成功时返回 0。"
 
 #. Controller::set_timeout_us
 msgid "Store the requested timeout."
@@ -173,5 +189,5 @@ msgid "Release the buffers. References to them expire with the controller."
 msgstr "释放缓冲区。控制器销毁后，指向这些缓冲区的引用失效。"
 
 #. Status
-msgid "The result of a filesystem or pool operation. Check `status.ok()` before using output pointers. On failure, use `status.error_str()` to read the diagnostic message."
-msgstr "文件系统或 Pool 的操作结果。使用输出指针前先检查 `status.ok()`。失败时用 `status.error_str()` 获取诊断信息。"
+msgid "The result of a filesystem or pool operation. Check `status.ok()` before using output pointers. On failure, branch on `status.error_code()` and use `status.error_str()` for diagnostics. Pain uses codes 20000–29999 from `pain::ErrorCode`. RPC and system errors retain their original codes."
+msgstr "文件系统或 Pool 的操作结果。使用输出指针前先检查 `status.ok()`。失败时根据 `status.error_code()` 决定如何处理，用 `status.error_str()` 获取诊断信息。Pain 使用 `pain::ErrorCode` 中的 20000–29999 号段。RPC 和系统错误保留原码。"

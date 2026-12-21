@@ -1,6 +1,6 @@
 # Pain 设计提案
 
-这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。文中的接口、命令和存储格式均待实现。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
+这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。错误码已在 C++ SDK、服务端和命令行实现。其余三份提案中的接口、命令和存储格式仍在讨论。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
 
 | 提案 | 评审重点 |
 | --- | --- |

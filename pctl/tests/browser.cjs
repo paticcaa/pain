@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:4}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:5}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -239,7 +239,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:4}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:5}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;

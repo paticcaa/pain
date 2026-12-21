@@ -3,6 +3,7 @@ add_target(pain_proto
     ALIAS pain::proto
     GROUP pain-sdk
     FILES
+        pain/proto/errno.proto
         pain/proto/common.proto
         pain/proto/pain.proto
         pain/proto/yama.proto
@@ -11,6 +12,7 @@ add_target(pain_proto
 )
 
 install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/pain/proto/errno.pb.h"
     "${CMAKE_CURRENT_BINARY_DIR}/pain/proto/common.pb.h"
     "${CMAKE_CURRENT_BINARY_DIR}/pain/proto/pain.pb.h"
     DESTINATION include/pain/proto COMPONENT pain-sdk
@@ -21,7 +23,6 @@ if(NOT PAIN_SDK_ONLY)
         ALIAS pain::server_proto
         FILES
             pain/proto/asura_store.proto
-            pain/proto/errno.proto
             pain/proto/oni.proto
         LINKS pain::proto
     )

@@ -1,5 +1,4 @@
 #include <pain/pain.h>
-#include <cerrno>
 #include <memory>
 
 int main() {
@@ -8,6 +7,16 @@ int main() {
     controller.request_attachment().append("payload");
     if (controller.timeout_us() != 100 || controller.request_attachment().size() != 7) {
         return 1;
+    }
+    controller.SetFailed("file call failed");
+    if (!controller.Failed() || controller.error_code() != pain::PAIN_ERR_UNKNOWN ||
+        controller.ErrorText() != "file call failed") {
+        return 4;
+    }
+    controller.Reset();
+    if (controller.Failed() || controller.error_code() != pain::PAIN_ERR_OK || !controller.ErrorText().empty() ||
+        !controller.request_attachment().empty()) {
+        return 5;
     }
     pain::proto::AppendResponse response;
     response.set_offset(42);
@@ -19,5 +28,10 @@ int main() {
     pain::FileSystem* fs = nullptr;
     auto status = pain::FileSystem::create("", &fs);
     std::unique_ptr<pain::FileSystem> guard(fs);
-    return status.error_code() == EINVAL && !guard ? 0 : 3;
+    constexpr pain::ErrorCode expected = pain::PAIN_ERR_INVALID_ARGUMENT;
+    if (status.error_code() != expected || guard || pain::ErrorCode_descriptor()->full_name() != "pain.ErrorCode" ||
+        pain::ErrorCode_Name(status.error_code()) != "PAIN_ERR_INVALID_ARGUMENT") {
+        return 3;
+    }
+    return 0;
 }

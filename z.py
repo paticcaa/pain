@@ -32,7 +32,7 @@ CPP_TARGETS = (
     "pain_base", "pain_proto", "pain_server_proto", "pain_cluster", "pain_rsm", "pain_store",
     *HARDWARE_EXAMPLES,
 )
-CPP_TESTS = ("test_pain_base", "test_pain_common", "test_yama", "test_asura", "test_oni")
+CPP_TESTS = ("test_pain_base", "test_pain_common", "test_pain", "test_yama", "test_asura", "test_oni")
 RUST_TARGETS = ("pctl", "rinne")
 
 

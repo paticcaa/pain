@@ -53,10 +53,10 @@ Future<Status> LocalStore::open(const char* path, int flags, FileHandlePtr* fh) 
     auto data_path = std::format("{}/{}", _data_path, path);
     constexpr mode_t mode = 0666;
     int fd = ::open(data_path.c_str(), flags, mode);
-    PLOG_DEBUG(("desc", "open file")("path", data_path)("fd", fd));
     if (fd < 0) {
         return make_ready_future(Status(errno, "failed to open file"));
     }
+    PLOG_DEBUG(("desc", "open file")("path", data_path)("fd", fd));
     *fh = FileHandlePtr(new LocalFileHandle(fd, this));
     return make_ready_future(Status::OK());
 }
@@ -71,12 +71,13 @@ Future<Status> LocalStore::append(FileHandlePtr fh, uint64_t offset, IOBuf buf) 
 
     auto buf_size = buf.size();
     auto nw = buf.cut_into_file_descriptor(fd, buf_size);
-    PLOG_DEBUG(("desc", "append to file")("fd", fd)("nw", nw)("buf_size", buf_size));
     if (nw < 0) {
         return make_ready_future(Status(errno, "failed to write to file"));
     }
-
-    BOOST_ASSERT(std::cmp_equal(nw, buf_size));
+    if (!std::cmp_equal(nw, buf_size)) {
+        return make_ready_future(Status(EIO, "short write to file"));
+    }
+    PLOG_DEBUG(("desc", "append to file")("fd", fd)("nw", nw)("buf_size", buf_size));
 
     return make_ready_future(Status::OK());
 }
@@ -100,7 +101,6 @@ Future<Status> LocalStore::read(FileHandlePtr fh, uint64_t offset, uint64_t size
 
     auto nr = iop.append_from_file_descriptor(fd, size);
     if (nr < 0) {
-        PLOG_ERROR(("desc", "failed to read from file")("error", errno)("fd", fd));
         return make_ready_future(Status(errno, "failed to read from file"));
     }
 

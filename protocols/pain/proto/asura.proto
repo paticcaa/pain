@@ -34,7 +34,7 @@ message OpenFileRequest {
 }
 
 message OpenFileResponse {
-    Header header = 1;
+    reserved 1;
     FileInfo file_info = 2;
 }
 
@@ -44,7 +44,7 @@ message MkdirRequest {
 }
 
 message MkdirResponse {
-    Header header = 1;
+    reserved 1;
     FileInfo file_info = 2;
 }
 
@@ -54,7 +54,7 @@ message ReadDirRequest {
 }
 
 message ReadDirResponse {
-    Header header = 1;
+    reserved 1;
     repeated DirEntry entries = 2;
 }
 
@@ -70,7 +70,7 @@ message RemoveFileRequest {
 }
 
 message RemoveFileResponse {
-    Header header = 1;
+    reserved 1;
 }
 
 message SealFileRequest {
@@ -79,7 +79,7 @@ message SealFileRequest {
 }
 
 message SealFileResponse {
-    Header header = 1;
+    reserved 1;
 }
 
 message SealAndNewChunkRequest {
@@ -88,7 +88,7 @@ message SealAndNewChunkRequest {
 }
 
 message SealAndNewChunkResponse {
-    Header header = 1;
+    reserved 1;
     string chunk_id = 2;
     repeated Location locations = 3;
 }
@@ -96,7 +96,7 @@ message SealAndNewChunkResponse {
 message NewChunkRequest {}
 
 message NewChunkResponse {
-    Header header = 1;
+    reserved 1;
     string chunk_id = 2;
     repeated Location locations = 3;
 }
@@ -107,7 +107,7 @@ message CheckInChunkRequest {
 }
 
 message CheckInChunkResponse {
-    Header header = 1;
+    reserved 1;
     ChunkInfo chunk_info = 2;
 }
 
@@ -117,5 +117,5 @@ message SealChunkRequest {
 }
 
 message SealChunkResponse {
-    Header header = 1;
+    reserved 1;
 }

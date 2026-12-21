@@ -18,6 +18,13 @@ public:
     ASURA_SERVICE_METHOD(OpenFile);
     ASURA_SERVICE_METHOD(Mkdir);
     ASURA_SERVICE_METHOD(ReadDir);
+    ASURA_SERVICE_METHOD(CloseFile);
+    ASURA_SERVICE_METHOD(RemoveFile);
+    ASURA_SERVICE_METHOD(SealFile);
+    ASURA_SERVICE_METHOD(NewChunk);
+    ASURA_SERVICE_METHOD(CheckInChunk);
+    ASURA_SERVICE_METHOD(SealChunk);
+    ASURA_SERVICE_METHOD(SealAndNewChunk);
 
 private:
     PartitionManager& _partitions;

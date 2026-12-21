@@ -1,28 +1,35 @@
 #include "pain/controller.h"
+#include <tuple>
 #include "pain/controller_impl.h"
-#include "butil/iobuf.h"
 
 namespace pain {
 
-Controller::Controller() : _impl(new ControllerImpl) {}
+Controller::Controller() : _impl(std::make_unique<ControllerImpl>()) {}
 
-Controller::~Controller() {
-    delete _impl;
+Controller::~Controller() = default;
+
+void Controller::Reset() {
+    *_impl = ControllerImpl{};
 }
 
-void Controller::Reset() {}
 bool Controller::Failed() const {
-    return false;
+    return !_impl->status().ok();
 }
+
 std::string Controller::ErrorText() const {
-    return "";
+    return Failed() ? _impl->status().error_str() : std::string{};
 }
 
 void Controller::StartCancel() {}
 
 void Controller::SetFailed(const std::string& reason) {
-    std::ignore = reason;
+    set_status(Status(PAIN_ERR_UNKNOWN, reason));
 }
+
+void Controller::set_status(const Status& status) {
+    _impl->set_status(status);
+}
+
 bool Controller::IsCanceled() const {
     return false;
 }
@@ -31,8 +38,8 @@ void Controller::NotifyOnCancel(google::protobuf::Closure* callback) {
     std::ignore = callback;
 }
 
-uint32_t Controller::error_code() const {
-    return _impl->error_code();
+int Controller::error_code() const {
+    return _impl->status().error_code();
 }
 
 void Controller::set_timeout_us(int timeout_us) {

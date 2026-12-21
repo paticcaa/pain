@@ -5,6 +5,7 @@
 #include <pain/status.h>
 #include <string>
 #include "pain/proto/yama.pb.h"
+#include "common/rpc_status.h"
 
 namespace pain::yama {
 
@@ -25,11 +26,7 @@ Status call_rpc(brpc::Channel& channel,
                 Response* response) {
     proto::yama::YamaService::Stub stub(&channel);
     (stub.*method)(&controller, &request, response, nullptr);
-    if (controller.Failed()) {
-        return Status(controller.ErrorCode(), controller.ErrorText());
-    }
-    const auto& header = response->header();
-    return Status(header.status(), header.message());
+    return common::rpc_status(controller);
 }
 
 } // namespace pain::yama

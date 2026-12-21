@@ -11,14 +11,14 @@ namespace pain::common {
 // redundant slashes before routing and reject ambiguous traversal components.
 inline Status normalize_path(std::string_view path, std::string* result) {
     if (!path.starts_with('/') || path.contains('\0')) {
-        return Status(EINVAL, "Expected an absolute path");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected an absolute path");
     }
     result->clear();
     while (!path.empty()) {
         path.remove_prefix(1);
         auto component = path.substr(0, path.find('/'));
         if (component == "." || component == "..") {
-            return Status(EINVAL, "Path cannot contain . or .. components");
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Path cannot contain . or .. components");
         }
         if (!component.empty()) {
             result->push_back('/');

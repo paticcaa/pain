@@ -39,8 +39,8 @@ TEST_F(TestNamespace, LookupByFullPath) {
     auto other = info();
     ASSERT_TRUE(ns.create("/a/b/c", file).ok());
     ASSERT_TRUE(ns.create("/x/b/c", other).ok());
-    EXPECT_EQ(ns.create("/a/b/c", other).error_code(), EEXIST);
-    EXPECT_EQ(ns.create("/", info()).error_code(), EISDIR);
+    EXPECT_EQ(ns.create("/a/b/c", other).error_code(), PAIN_ERR_ALREADY_EXISTS);
+    EXPECT_EQ(ns.create("/", info()).error_code(), PAIN_ERR_FAILED_PRECONDITION);
     ASSERT_TRUE(txn->commit().ok());
 
     Namespace committed(*_store);
@@ -49,8 +49,17 @@ TEST_F(TestNamespace, LookupByFullPath) {
     EXPECT_EQ(result.SerializeAsString(), file.SerializeAsString());
     ASSERT_TRUE(committed.lookup("/x/b/c", &result).ok());
     EXPECT_EQ(result.SerializeAsString(), other.SerializeAsString());
-    EXPECT_EQ(committed.lookup("/a/b", &result).error_code(), ENOENT);
-    EXPECT_EQ(committed.lookup("/a/b/c/d", &result).error_code(), ENOENT);
+    EXPECT_EQ(committed.lookup("/a/b", &result).error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_EQ(committed.lookup("/a/b/c/d", &result).error_code(), PAIN_ERR_NOT_FOUND);
+}
+
+TEST_F(TestNamespace, MissingMetadataIsNotAMissingPath) {
+    Namespace ns(*_store);
+    auto file = info();
+    ASSERT_TRUE(ns.create("/wal", file).ok());
+    ASSERT_TRUE(_store->hdel("file_info", common::from_proto(file.file_id()).str()).ok());
+    EXPECT_EQ(ns.lookup("/wal", &file).error_code(), PAIN_ERR_INTERNAL);
+    EXPECT_EQ(ns.lookup("/missing", &file).error_code(), PAIN_ERR_NOT_FOUND);
 }
 
 TEST_F(TestNamespace, TransactionIsolation) {
@@ -69,7 +78,7 @@ TEST_F(TestNamespace, RemoveOnlyExactPath) {
     ASSERT_TRUE(ns.create("/a", info(proto::FILE_TYPE_DIRECTORY)).ok());
     ASSERT_TRUE(ns.create("/a/b", info()).ok());
     ASSERT_TRUE(ns.remove("/a").ok());
-    EXPECT_EQ(ns.remove("/a").error_code(), ENOENT);
+    EXPECT_EQ(ns.remove("/a").error_code(), PAIN_ERR_NOT_FOUND);
     proto::FileInfo result;
     EXPECT_TRUE(ns.lookup("/a/b", &result).ok());
     ASSERT_TRUE(ns.remove("/a/b").ok());
@@ -110,9 +119,9 @@ TEST(Path, NormalizeBeforeRouting) {
     EXPECT_TRUE(common::normalize_path("///", &path).ok());
     EXPECT_EQ(path, "/");
     for (const auto* input : {"", "a/b", "/a/./b", "/a/../b"}) {
-        EXPECT_EQ(common::normalize_path(input, &path).error_code(), EINVAL);
+        EXPECT_EQ(common::normalize_path(input, &path).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     }
-    EXPECT_EQ(common::normalize_path(std::string_view("/a\0b", 4), &path).error_code(), EINVAL);
+    EXPECT_EQ(common::normalize_path(std::string_view("/a\0b", 4), &path).error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 } // namespace

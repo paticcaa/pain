@@ -1,6 +1,7 @@
 #pragma once
 
 #include <butil/iobuf.h>
+#include <pain/status.h>
 
 namespace pain {
 
@@ -25,16 +26,16 @@ public:
         return _response_attachment;
     }
 
-    void set_error_code(uint32_t error_code) {
-        _error_code = error_code;
+    void set_status(const Status& status) {
+        _status = status;
     }
 
-    uint32_t error_code() const {
-        return _error_code;
+    const Status& status() const {
+        return _status;
     }
 
 private:
-    uint32_t _error_code = 0;
+    Status _status;
     int _timeout_us = 0;
     bool _direct_io = true;
     butil::IOBuf _request_attachment;

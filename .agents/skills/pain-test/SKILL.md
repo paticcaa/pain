@@ -27,6 +27,7 @@ description: 通过 z.py 运行 Pain 项目的全量或指定模块单元测试�
 | --- | --- |
 | 基础组件 | `test_pain_base` |
 | 公共存储组件 | `test_pain_common` |
+| C++ SDK 的 Controller、文件调用和错误传递 | `test_pain` |
 | 集群成员、心跳和 Pool 放置 | `test_yama` |
 | 元数据服务 | `test_asura` |
 | 数据存储组件 | `test_oni` |

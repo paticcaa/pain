@@ -31,7 +31,7 @@ Status Bank::load() {
 
 Status Bank::create_chunk(ChunkOptions options, uint32_t partition_id, ChunkPtr* chunk) {
     if (chunk == nullptr) {
-        return Status(EINVAL, "chunk is nullptr");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "chunk is nullptr");
     }
     std::unique_lock lock(_mutex);
     auto status = Chunk::create(options, _store, ObjectId::generate(partition_id), chunk);
@@ -46,7 +46,7 @@ Status Bank::get_chunk(ObjectId chunk_id, ChunkPtr* chunk) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
-        return Status(ENOENT, "Chunk not found");
+        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.str().c_str());
     }
     *chunk = it->second;
     return Status::OK();
@@ -56,10 +56,13 @@ Status Bank::remove_chunk(ObjectId chunk_id) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
-        return Status(ENOENT, "Chunk not found");
+        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.str().c_str());
+    }
+    auto status = _store->remove(chunk_id.str().c_str()).get();
+    if (!status.ok()) {
+        return chunk_io_status(status, chunk_id);
     }
     _chunks.erase(it);
-    _store->remove(chunk_id.str().c_str()).get();
     return Status::OK();
 }
 

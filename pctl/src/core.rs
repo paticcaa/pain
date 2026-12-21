@@ -14,9 +14,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[allow(clippy::enum_variant_names)] // The shared schema prefixes every variant with PAIN_ERR_.
+mod pain {
+    include!(concat!(env!("OUT_DIR"), "/pain.rs"));
+}
+
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 4;
+const MANAGEMENT_API: u32 = 5;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -108,6 +113,39 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
     args
 }
 
+fn sad_error(operation: &str, header: &Value) -> Error {
+    use pain::ErrorCode::*;
+
+    let reason = header["message"].as_str().unwrap_or("invalid response");
+    let message = format!("sad {operation}: {reason}");
+    let Some(status) = header["status"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|&n| n != 0)
+    else {
+        return Error::Failed(message);
+    };
+    // Keep the original status even for transport errors and newer Pain codes.
+    let code = match pain::ErrorCode::try_from(status) {
+        Ok(PainErrNotFound) => "not_found",
+        Ok(PainErrInvalidArgument) => "invalid_argument",
+        Ok(
+            PainErrAlreadyExists
+            | PainErrUnavailable
+            | PainErrFailedPrecondition
+            | PainErrResourceExhausted
+            | PainErrStale,
+        ) => "conflict",
+        Ok(PainErrIoError) => "io_error",
+        _ => "operation_failed",
+    };
+    Error::Core {
+        code,
+        status,
+        message,
+    }
+}
+
 fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
     let mut cmd = Command::new(entry.bin().join("sad"));
     cmd.args(["--log-level", "error"]);
@@ -148,21 +186,7 @@ fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
             ))
         })?;
     if !status.success() || data["header"]["status"].as_i64() != Some(0) {
-        let message = data["header"]["message"]
-            .as_str()
-            .unwrap_or("invalid response");
-        let detail = format!("sad {}: {message}", args[0]);
-        return Err(
-            match data["header"]["status"]
-                .as_i64()
-                .and_then(|n| i32::try_from(n).ok())
-            {
-                Some(libc::ENOENT) => Error::NotFound(detail),
-                Some(libc::EINVAL) => Error::Invalid(detail),
-                Some(libc::EEXIST | libc::ENOSPC | libc::EAGAIN) => Error::Conflict(detail),
-                _ => Error::Failed(detail),
-            },
-        );
+        return Err(sad_error(args[0], &data["header"]));
     }
     Ok(data)
 }
@@ -337,4 +361,44 @@ pub fn create_pool(
         || get_pool(entry, name),
         |p| p.id == pool.id && p.ready,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sad_errors_use_only_the_numeric_status() {
+        use pain::ErrorCode::*;
+
+        for (error, code) in [
+            (PainErrNotFound, "not_found"),
+            (PainErrInvalidArgument, "invalid_argument"),
+            (PainErrUnavailable, "conflict"),
+            (PainErrAlreadyExists, "conflict"),
+            (PainErrResourceExhausted, "conflict"),
+            (PainErrFailedPrecondition, "conflict"),
+            (PainErrStale, "conflict"),
+            (PainErrIoError, "io_error"),
+            (PainErrTimeout, "operation_failed"),
+        ] {
+            let status = error as i32;
+            let header = json!({"status": status, "message": "100% failed"});
+            let detail = sad_error("create-pool", &header).detail();
+            assert_eq!(detail["code"], code);
+            assert_eq!(detail["status"], status);
+            assert_eq!(detail["message"], "sad create-pool: 100% failed");
+        }
+    }
+
+    #[test]
+    fn transport_and_unknown_errors_keep_their_original_status() {
+        for status in [libc::ENOENT, libc::EINVAL, 1008, -1, 29999] {
+            let header = json!({"status": status, "message": "not found"});
+            let detail = sad_error("get-pool", &header).detail();
+            assert_eq!(detail["code"], "operation_failed");
+            assert_eq!(detail["status"], status);
+        }
+    }
 }

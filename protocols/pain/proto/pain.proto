@@ -1,14 +1,13 @@
 
 syntax = "proto3";
 package pain.proto;
-import "pain/proto/common.proto";
 
 option cc_generic_services = true;
 
 message AppendRequest {}
 
 message AppendResponse {
-    Header header = 1;
+    reserved 1;
     uint64 offset = 2;
 }
 
@@ -18,7 +17,7 @@ message ReadRequest {
 }
 
 message ReadResponse {
-    Header header = 1;
+    reserved 1;
 }
 
 service FileService {

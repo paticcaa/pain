@@ -52,7 +52,7 @@ scripts/package_core.sh
 (cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 4`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 5`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
 
 | 导入来源 | 读取方式 |
 | --- | --- |
@@ -230,6 +230,10 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
+使用匹配的 pctl 和核心包（管理 API 5）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
+
+`sad` 的 JSON 用 `header.status` 返回错误编号，用 `header.message` 提供诊断信息。pctl 根据编号判断错误类别。转发核心调用失败时，`pctl --json` 在 `error.status` 中保留原始编号，`error.code` 表示管理端错误类别。重试条件见 [SDK 概览](sdk/index.md)。
+
 按 [C++ 接入示例](sdk/cpp/index.md)编译运行客户端。接口、参数和句柄管理见 [C++ API 参考](sdk/cpp/api.md)。
 
 客户端需要能够访问 Yama 接入地址及其返回的 Asura 地址。一个 `FileSystem` 可以同时打开多个 Pool。使用 [FileSystem::open_pool](sdk/cpp/api.md#filesystemopen_pool) 访问已有 Pool，需要建池时使用 [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool)。
@@ -293,7 +297,7 @@ rootserver get-pool --name streams
 
 `./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 4` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 5` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 核心管理接口第 4 版使用带 `pain_` 前缀的启动参数。已固定第 3 版核心的集群需要继续使用匹配的旧版 pctl。要试用新版，可用独立的 `PCTL_HOME` 和配套的核心包创建新集群。
 

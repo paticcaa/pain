@@ -1,48 +1,29 @@
 #pragma once
 
-#include <pain/base/types.h>
+#include <pain/status.h>
 #include <rocksdb/status.h>
-#include <fmt/format.h>
 
 namespace pain::common {
 
 inline Status convert_to_pain_status(const rocksdb::Status& status) {
-    switch (status.code()) {
-    case rocksdb::Status::Code::kOk:
+    if (status.ok()) {
         return Status::OK();
-    case rocksdb::Status::Code::kNotFound:
-        return Status(ENOENT, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kCorruption:
-        return Status(EBADMSG, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kNotSupported:
-        return Status(ENOTSUP, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kInvalidArgument:
-        return Status(EINVAL, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kIOError:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kMergeInProgress:
-        return Status(EBUSY, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kIncomplete:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kShutdownInProgress:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kTimedOut:
-        return Status(ETIMEDOUT, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kAborted:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kBusy:
-        return Status(EBUSY, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kExpired:
-        return Status(EKEYEXPIRED, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kTryAgain:
-        return Status(EAGAIN, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kCompactionTooLarge:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    case rocksdb::Status::Code::kColumnFamilyDropped:
-        return Status(EIO, fmt::format("{}", status.ToString()));
-    default:
-        return Status(EIO, fmt::format("{}", status.ToString()));
     }
+    auto code = PAIN_ERR_IO_ERROR;
+    if (status.IsNotFound()) {
+        code = PAIN_ERR_NOT_FOUND;
+    } else if (status.IsNoSpace() || status.IsMemoryLimit()) {
+        code = PAIN_ERR_RESOURCE_EXHAUSTED;
+    } else if (status.IsInvalidArgument()) {
+        code = PAIN_ERR_INVALID_ARGUMENT;
+    } else if (status.IsNotSupported()) {
+        code = PAIN_ERR_UNIMPLEMENTED;
+    } else if (status.IsTimedOut()) {
+        code = PAIN_ERR_TIMEOUT;
+    } else if (status.IsBusy() || status.IsTryAgain() || status.IsMergeInProgress() || status.IsShutdownInProgress()) {
+        code = PAIN_ERR_UNAVAILABLE;
+    }
+    return Status(code, status.ToString());
 }
 
 } // namespace pain::common

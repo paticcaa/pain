@@ -45,6 +45,8 @@ build/debug+asan/bin/pain_demo \
   --pain_demo_path=/db/t042/wal
 ```
 
+The demo operates on stream metadata only. The SDK reports `PAIN_ERR_UNIMPLEMENTED` through `pain::Controller` for `Append` and `Read`.
+
 To open the same path again, add `--pain_demo_create=false`. You can omit parent directories.
 
 ## Code for opening a stream

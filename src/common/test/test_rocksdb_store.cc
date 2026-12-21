@@ -11,11 +11,31 @@
 #include <fmt/std.h>
 
 #include "common/rocksdb_store.h"
+#include "common/rocksdb_util.h"
 
 // NOLINTBEGIN(readability-magic-numbers)
 
 using namespace pain;
 using namespace pain::common;
+
+TEST(RocksdbStatus, MapsStorageFailuresAndKeepsTheDiagnostic) {
+    using RocksStatus = rocksdb::Status;
+    EXPECT_TRUE(convert_to_pain_status(RocksStatus::OK()).ok());
+    const auto check = [](const RocksStatus& original, ErrorCode code) {
+        const auto status = convert_to_pain_status(original);
+        EXPECT_EQ(status.error_code(), code);
+        EXPECT_EQ(status.error_str(), original.ToString());
+    };
+    check(RocksStatus::NotFound("key"), PAIN_ERR_NOT_FOUND);
+    check(RocksStatus::NoSpace("disk full"), PAIN_ERR_RESOURCE_EXHAUSTED);
+    check(RocksStatus::MemoryLimit(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    check(RocksStatus::InvalidArgument(), PAIN_ERR_INVALID_ARGUMENT);
+    check(RocksStatus::NotSupported(), PAIN_ERR_UNIMPLEMENTED);
+    check(RocksStatus::TimedOut(), PAIN_ERR_TIMEOUT);
+    check(RocksStatus::Busy(), PAIN_ERR_UNAVAILABLE);
+    check(RocksStatus::Corruption("bad checksum"), PAIN_ERR_IO_ERROR);
+    check(RocksStatus::IOError("read failed"), PAIN_ERR_IO_ERROR);
+}
 
 class TestRocksdbStore : public testing::Test {
 protected:

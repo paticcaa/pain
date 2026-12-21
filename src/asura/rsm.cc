@@ -56,7 +56,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
         group.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
             std::string::npos ||
         !common::valid_partition_range(partition)) {
-        return Status(EINVAL, "Invalid partition assignment");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid partition assignment");
     }
     butil::EndPoint address;
     braft::NodeOptions options;
@@ -64,7 +64,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
         options.initial_conf.parse_from(fmt::format("{}", fmt::join(partition.peers(), ","))) != 0 ||
         !options.initial_conf.contains(braft::PeerId(address)) ||
         options.initial_conf.size() != static_cast<size_t>(partition.peers_size())) {
-        return Status(EINVAL, "Invalid Raft configuration for MS %s", _address.c_str());
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Raft configuration for MS %s", _address.c_str());
     }
 
     const auto base = fmt::format("{}/{}", _data_path, group);
@@ -87,7 +87,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     }
     common::RsmPtr rsm = new common::Rsm(address, group, options, asura);
     if (rsm->start() != 0) {
-        return Status(EIO, "Failed to start Raft group %s", group.c_str());
+        return Status(PAIN_ERR_IO_ERROR, "Failed to start Raft group %s", group.c_str());
     }
     std::lock_guard lock(_mutex);
     _replicas.emplace(partition.id(), Replica{partition, std::move(rsm)});
@@ -107,20 +107,20 @@ Status PartitionManager::lookup(uint32_t id, std::string_view path, common::RsmP
     std::string normalized;
     auto status = common::normalize_path(path, &normalized);
     if (!status.ok() || normalized != path) {
-        return Status(EINVAL, "Expected a canonical absolute path");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected a canonical absolute path");
     }
     std::lock_guard lock(_mutex);
     auto it = _replicas.find(id);
     if (it == _replicas.end()) {
-        return Status(ENOENT, "Partition %u is not hosted on this MS", id);
+        return Status(PAIN_ERR_NOT_FOUND, "Partition %u is not hosted on this MS", id);
     }
     const auto& replica = it->second;
     const auto& part = replica.partition;
     if (!common::partition_contains(part, path)) {
-        return Status(EINVAL, "Path outside partition %u", id);
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Path outside partition %u", id);
     }
     if (!replica.rsm->is_leader()) {
-        return Status(EREMCHG, "Partition leader changed");
+        return Status(PAIN_ERR_STALE, "Partition leader changed");
     }
     *rsm = replica.rsm;
     return Status::OK();

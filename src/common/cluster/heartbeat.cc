@@ -16,7 +16,7 @@ namespace pain::common {
 
 Status Heartbeat::configure(proto::yama::Role role, const std::string& endpoint, ReplicaHost* replicas) {
     if (FLAGS_pain_common_cluster_heartbeat_interval_ms <= 0) {
-        return Status(EINVAL, "Heartbeat interval must be positive");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Heartbeat interval must be positive");
     }
     _node.set_role(role);
     _node.set_endpoint(endpoint);
@@ -38,7 +38,8 @@ Status Heartbeat::lookup_membership() {
         return member.node().role() == _node.role() && member.node().endpoint() == _node.endpoint();
     });
     if (!registered) {
-        return Status(EACCES, "Register this role and listen address with RootServer before startup");
+        return Status(PAIN_ERR_PERMISSION_DENIED,
+                      "Register this role and listen address with RootServer before startup");
     }
     _cluster_id = cluster.cluster_id();
     return Status::OK();
@@ -62,7 +63,7 @@ Status Heartbeat::send() {
     auto status = yama::call_rpc(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
     if (!status.ok()) {
         // A fresh RS can reuse partition IDs. Stop old groups before rejoining.
-        if (!controller.Failed() && status.error_code() == ESTALE) {
+        if (status.error_code() == PAIN_ERR_STALE) {
             _joined = false;
             _cluster_id.clear();
             if (_replicas != nullptr) {

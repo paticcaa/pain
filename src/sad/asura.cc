@@ -68,7 +68,7 @@ COMMAND(leader) {
     constexpr int timeout_ms = 500;
     const auto group = args.get<std::string>("--group");
     if (braft::rtb::update_configuration(group, args.get<std::string>("--peers")) != 0) {
-        return Status(EINVAL, "Invalid Asura peer list");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Asura peer list");
     }
     auto status = braft::rtb::refresh_leader(group, timeout_ms);
     if (!status.ok()) {
@@ -76,7 +76,7 @@ COMMAND(leader) {
     }
     braft::PeerId leader;
     if (braft::rtb::select_leader(group, &leader) != 0 || leader.is_empty()) {
-        return Status(EAGAIN, "No Asura leader");
+        return Status(PAIN_ERR_UNAVAILABLE, "No Asura leader");
     }
     Json out = {{"header", {{"status", 0}}}, {"leader", butil::endpoint2str(leader.addr).c_str()}};
     fmt::print("{}\n", out.dump(2));
@@ -99,7 +99,7 @@ COMMAND(open) {
     options.timeout_ms = 10000;        // NOLINT(readability-magic-numbers)
     options.max_retry = 0;
     if (channel.Init(host.c_str(), &options) != 0) {
-        return Status(EAGAIN, "Fail to initialize channel");
+        return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
     }
 
     brpc::Controller cntl;
@@ -120,9 +120,6 @@ COMMAND(open) {
         return Status(cntl.ErrorCode(), cntl.ErrorText());
     }
 
-    if (response.header().status() != 0) {
-        return Status(response.header().status(), response.header().message());
-    }
     print(cntl, &response);
     return Status::OK();
 }

@@ -3,6 +3,7 @@
 #include <brpc/controller.h>
 #include <json2pb/pb_to_json.h>
 #include <pain/base/types.h>
+#include <pain/status.h>
 #include <nlohmann/json.hpp>
 
 using Json = nlohmann::ordered_json;

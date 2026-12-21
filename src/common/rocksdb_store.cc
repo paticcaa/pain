@@ -43,7 +43,7 @@ Status RocksdbStore::open(const char* data_path, RocksdbStorePtr* store) {
                            ("path", data_path)           //
                            ("error", static_cast<int>(error)));
             }
-            return Status(EIO, "create dir %s failed", data_path);
+            return Status(PAIN_ERR_IO_ERROR, "create dir %s failed", data_path);
         }
     }
     rocksdb::Options options;
@@ -181,13 +181,13 @@ Status RocksdbStore::recover(const char* from) {
     if (fs->path_exists(bak_path) && !fs->delete_file(bak_path, true)) {
         PLOG_ERROR(("desc", "delete bak failed") //
                    ("path", bak_path));
-        return Status(EIO, "remove bak dir failed");
+        return Status(PAIN_ERR_IO_ERROR, "remove bak dir failed");
     }
     if (!fs->rename(_data_path, bak_path)) {
         PLOG_ERROR(("desc", "rename failed") //
                    ("src", _data_path)       //
                    ("dest", bak_path));
-        return Status(EIO, "rename failed");
+        return Status(PAIN_ERR_IO_ERROR, "rename failed");
     }
 
     auto rollback_dir = make_scope_exit([&] {

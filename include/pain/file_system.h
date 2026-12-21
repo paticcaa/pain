@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pain/pool.h>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -59,6 +60,8 @@ public:
 
 private:
     explicit FileSystem(std::unique_ptr<brpc::Channel> yama);
+    Status wait_for_pool(const char* name, proto::yama::Pool& routes, std::chrono::steady_clock::time_point deadline);
+
     std::unique_ptr<brpc::Channel> _yama;
 };
 
