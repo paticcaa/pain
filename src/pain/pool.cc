@@ -20,7 +20,7 @@ Status call(const proto::yama::Pool& routes, const char* path, Method method, Re
     }
     const auto* part = common::locate_partition(routes, request->path());
     if (part == nullptr) {
-        return Status(ENOENT, "No partition for path");
+        return Status(PAIN_ERR_INTERNAL, "No partition for path '%s' in pool '%s'", path, routes.name().c_str());
     }
     request->set_partition_id(part->id());
     return asura::call_rpc(part->group().c_str(), method, request, response);
@@ -32,13 +32,13 @@ Pool::~Pool() = default;
 
 Status Pool::from_routes(proto::yama::Pool&& routes, Pool** pool) {
     if (!routes.ready() || routes.partitions().empty()) {
-        return Status(EAGAIN, "Pool %s is not ready", routes.name().c_str());
+        return Status(PAIN_ERR_UNAVAILABLE, "Pool %s is not ready", routes.name().c_str());
     }
     for (const auto& part : routes.partitions()) {
         auto peers = fmt::format("{}", fmt::join(part.peers(), ","));
         if (braft::rtb::update_configuration(part.group(), peers) != 0 ||
             braft::rtb::update_leader(part.group(), braft::PeerId(part.leader())) != 0) {
-            return Status(EINVAL, "Invalid route for partition %u", part.id());
+            return Status(PAIN_ERR_INTERNAL, "Invalid route for partition %u", part.id());
         }
     }
     *pool = new Pool(std::move(routes));
@@ -48,7 +48,7 @@ Status Pool::from_routes(proto::yama::Pool&& routes, Pool** pool) {
 Status Pool::open(const char* path, int flags, FileStream** file_stream) {
     SPAN("pain", open_file_span);
     if (file_stream == nullptr) {
-        return Status(EINVAL, "File stream output is required");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "File stream output is required");
     }
     proto::asura::OpenFileRequest request;
     proto::asura::OpenFileResponse response;

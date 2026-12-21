@@ -1,6 +1,5 @@
 #include "yama/sdk/rpc_client.h"
 #include <algorithm>
-#include <cerrno>
 
 namespace pain::yama {
 
@@ -13,7 +12,7 @@ Status connect(brpc::Channel* channel, const std::string& address, int timeout_m
     const bool discovery = address.contains("://");
     if (address.empty() ||
         (discovery ? channel->Init(address.c_str(), "rr", &options) : channel->Init(address.c_str(), &options)) != 0) {
-        return Status(EINVAL, "Invalid RootServer address or naming URI");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid RootServer address or naming URI");
     }
     return Status::OK();
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pain/status.h>
+
 #include "asura/asura_op_factory.h"
 #include "asura/namespace.h"
 #include "common/rsm/container.h"
@@ -22,7 +24,7 @@ public:
     template <typename Request, typename Response>
     Status process(int32_t version, const Request* request, Response* response, int64_t index) {
         if (version != 1) {
-            return Status(ENOTSUP, "Unsupported metadata operation version");
+            return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation version");
         }
         // Read-only operations run directly on the committed state.
         if (index == 0) {
@@ -34,7 +36,7 @@ public:
 
         auto txn = _store->begin_txn();
         if (!txn) {
-            return Status(EIO, "Cannot start metadata transaction");
+            return Status(PAIN_ERR_IO_ERROR, "Cannot start metadata transaction");
         }
         auto status = execute(Namespace(*txn), *request, response);
         if (status.ok()) {
@@ -67,7 +69,7 @@ private:
 
     template <typename Request, typename Response>
     static Status execute(Namespace, const Request&, Response*) {
-        return Status(ENOTSUP, "Unsupported metadata operation");
+        return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation");
     }
 
     static constexpr std::string_view META_KEY = "meta";

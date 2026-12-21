@@ -9,3 +9,10 @@ add_target(pain
     INCLUDES "$<INSTALL_INTERFACE:include>"
 )
 target_compile_features(pain PUBLIC cxx_std_23)
+
+if(BUILD_TESTING)
+    add_target(test_pain TEST
+        FILES test/*.cc
+        LINKS pain::pain pain::cluster pain::asura_sdk
+    )
+endif()

@@ -142,8 +142,8 @@ TEST_F(TestChunk, AppendWithOffset) {
     auto test_data = create_test_data("Hello");
     status = chunk->append(test_data, 10);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
-    ASSERT_TRUE(status.error_str().find("invalid offset at 10@5, current size:0") != std::string::npos);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_TIMEOUT);
+    ASSERT_TRUE(status.error_str().find("Timed out waiting for offset 10@5, current size:0") != std::string::npos);
 }
 
 TEST_F(TestChunk, BasicRead) {
@@ -264,7 +264,7 @@ TEST_F(TestChunk, AppendToSealedChunk) {
     auto test_data = create_test_data("Hello");
     status = chunk->append(test_data, 0);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EPERM);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_FAILED_PRECONDITION);
     ASSERT_EQ(status.error_str(), "chunk is sealed");
 }
 
@@ -284,7 +284,7 @@ TEST_F(TestChunk, AppendWithInvalidOffset) {
     auto new_data = create_test_data("World");
     status = chunk->append(new_data, 2); // 偏移量小于当前大小
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_TRUE(status.error_str().find("invalid offset") != std::string::npos);
 }
 
@@ -304,8 +304,8 @@ TEST_F(TestChunk, AppendWithGap) {
     auto new_data = create_test_data("World");
     status = chunk->append(new_data, 10);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
-    ASSERT_TRUE(status.error_str().find("invalid offset at 10@5, current size:5") != std::string::npos);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_TIMEOUT);
+    ASSERT_TRUE(status.error_str().find("Timed out waiting for offset 10@5, current size:5") != std::string::npos);
 }
 
 TEST_F(TestChunk, ReadBeyondFileSize) {
@@ -324,7 +324,7 @@ TEST_F(TestChunk, ReadBeyondFileSize) {
     IOBuf read_buf;
     status = chunk->read(0, 100, &read_buf);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_TRUE(status.error_str().find("read out of range") != std::string::npos);
 }
 
@@ -344,7 +344,7 @@ TEST_F(TestChunk, ReadFromInvalidOffset) {
     IOBuf read_buf;
     status = chunk->read(100, 10, &read_buf);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_TRUE(status.error_str().find("read out of range") != std::string::npos);
 }
 
@@ -447,11 +447,8 @@ TEST_F(TestChunk, AppendRequestTimeout) {
     auto new_data = create_test_data("World");
     status = chunk->append(new_data, 100);
 
-    // 注意：这个测试可能会超时，因为超时时间是5秒
-    // 在实际测试中，可能需要调整超时时间或使用模拟
-    if (status.error_code() == ETIMEDOUT) {
-        GTEST_SKIP() << "Append request timeout test skipped due to long timeout";
-    }
+    EXPECT_EQ(status.error_code(), PAIN_ERR_TIMEOUT);
+    EXPECT_EQ(chunk->size(), test_data.size());
 }
 
 // 错误处理测试
@@ -460,7 +457,7 @@ TEST_F(TestChunk, CreateWithNullChunk) {
 
     auto status = Chunk::create(options, _store, ObjectId::generate(0), nullptr);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_EQ(status.error_str(), "chunk is nullptr");
 }
 
@@ -470,7 +467,7 @@ TEST_F(TestChunk, CreateWithNullStore) {
 
     auto status = Chunk::create(options, nullptr, ObjectId::generate(0), &chunk);
     ASSERT_FALSE(status.ok());
-    // 注意：当前实现没有检查store是否为nullptr
+    EXPECT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 TEST_F(TestChunk, ReadWithNullBuffer) {
@@ -488,7 +485,7 @@ TEST_F(TestChunk, ReadWithNullBuffer) {
     // 使用空缓冲区读取
     status = chunk->read(0, 5, nullptr);
     ASSERT_FALSE(status.ok());
-    // 注意：当前实现没有检查buf是否为nullptr
+    EXPECT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 TEST_F(TestChunk, QueryAndSealWithNullLength) {
@@ -501,7 +498,7 @@ TEST_F(TestChunk, QueryAndSealWithNullLength) {
     // 使用空长度指针查询并密封
     status = chunk->query_and_seal(nullptr);
     ASSERT_FALSE(status.ok());
-    // 注意：当前实现没有检查length是否为nullptr
+    EXPECT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 // 并发测试
@@ -673,10 +670,7 @@ TEST_F(TestChunk, AppendAtMaxOffset) {
     auto test_data = create_test_data("Hello");
     status = chunk->append(test_data, UINT64_MAX - test_data.size());
 
-    // 这个测试可能会失败，因为偏移量太大
-    if (status.ok()) {
-        GTEST_SKIP() << "Append at max offset succeeded, but may cause issues";
-    }
+    EXPECT_EQ(status.error_code(), PAIN_ERR_TIMEOUT);
 }
 
 TEST_F(TestChunk, ReadAtMaxOffset) {
@@ -695,7 +689,8 @@ TEST_F(TestChunk, ReadAtMaxOffset) {
     IOBuf read_buf;
     status = chunk->read(UINT64_MAX - 1, 1, &read_buf);
     ASSERT_FALSE(status.ok());
-    ASSERT_EQ(status.error_code(), EINVAL);
+    ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(chunk->read(UINT64_MAX, 2, &read_buf).error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 // 特殊场景测试

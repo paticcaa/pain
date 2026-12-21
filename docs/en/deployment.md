@@ -29,6 +29,10 @@ Use `pctl web status` to find the console and `pctl web stop` to stop it. Stoppi
 
 ## Select a package
 
+Use matching pctl and core packages (management API 5). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+
+The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
+
 Run `./z.py install pctl` to build just the manager. Use `./z.py install core` followed by `scripts/package_core.sh` to package Yama, Asura, Oni, sad and `pain-core.json`. A [release workflow](../../.github/workflows/release.yml) attaches the Linux x86-64 package and its SHA-256 checksum to published releases.
 
 Import archives only from trusted sources. The manager accepts local uploads, HTTP(S) URLs and absolute paths on SSH hosts. It checks the manifest, executables and management API, then deduplicates by SHA-256. The first deployment pins the binaries for that cluster. Reinstalling the default package leaves existing clusters on their pinned versions.

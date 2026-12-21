@@ -45,6 +45,8 @@ build/debug+asan/bin/pain_demo \
   --pain_demo_path=/db/t042/wal
 ```
 
+示例只操作 Stream 的元数据。SDK 的 `Append` 和 `Read` 尚未实现，调用时会通过 `pain::Controller` 返回 `PAIN_ERR_UNIMPLEMENTED`。
+
 再次打开同一路径时添加 `--pain_demo_create=false`。无需先创建父目录。
 
 ## 打开 Stream 的代码片段

@@ -6,7 +6,7 @@ namespace pain::asura {
 
 butil::Status init_channel(const char* group, const braft::PeerId& leader, ::brpc::Channel* channel) {
     if (channel == nullptr) {
-        return butil::Status(EINVAL, "Channel is nullptr");
+        return butil::Status(PAIN_ERR_INVALID_ARGUMENT, "Channel is nullptr");
     }
     const int default_timeout_ms = 20000;
     const int default_connect_timeout_ms = 2000;

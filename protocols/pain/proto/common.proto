@@ -1,11 +1,6 @@
 syntax = "proto3";
 package pain.proto;
 
-message Header {
-    uint32 status = 1;
-    string message = 2;
-}
-
 message UUID {
     uint64 low = 1;
     uint64 high = 2;

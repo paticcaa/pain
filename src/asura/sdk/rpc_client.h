@@ -1,6 +1,5 @@
 #pragma once
 
-#include <asm-generic/errno.h>
 #include <braft/raft.h>
 #include <braft/route_table.h>
 #include <braft/util.h>
@@ -16,6 +15,7 @@
 #include <pain/base/macro.h>
 #include <pain/base/plog.h>
 #include <pain/base/tracer.h>
+#include "common/rpc_status.h"
 
 namespace pain::asura {
 
@@ -55,7 +55,7 @@ butil::Status call_rpc(const char* group,
                 return status;
             }
             if (braft::rtb::select_leader(group, &leader) != 0) {
-                return butil::Status(EAGAIN, "No leader for %s", group);
+                return Status(PAIN_ERR_UNAVAILABLE, "No leader for %s", group);
             }
         }
 
@@ -79,23 +79,24 @@ butil::Status call_rpc(const char* group,
         // sync call
         std::invoke(call_func, &stub, &cntl, request, response, nullptr);
 
-        if (cntl.Failed()) {
-            response->Clear();
-            PLOG_ERROR(("desc", "call rpc failed")("error", cntl.ErrorText()));
-            braft::rtb::update_leader(group, braft::PeerId());
-            span->SetStatus(opentelemetry::trace::StatusCode::kError, cntl.ErrorText());
-            span->End();
-            return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
+        if (!cntl.Failed()) {
+            return Status::OK();
         }
 
-        const auto& header = response->header();
-        if (header.status() != EREMCHG) {
-            return butil::Status(header.status(), header.message());
-        }
-        braft::rtb::update_leader(group, braft::PeerId());
         response->Clear();
+        span->SetStatus(opentelemetry::trace::StatusCode::kError, cntl.ErrorText());
+        span->End();
+        // Asura reports STALE only for a leader rejection before dispatch.
+        // Transport failures can invalidate the route, but never replay the call.
+        const bool redirected = cntl.ErrorCode() == PAIN_ERR_STALE;
+        if (redirected || !common::is_pain_error(cntl.ErrorCode())) {
+            braft::rtb::update_leader(group, braft::PeerId());
+        }
+        if (!redirected) {
+            return common::rpc_status(cntl);
+        }
     }
-    return butil::Status(EAGAIN, "Leader unstable for %s", group);
+    return Status(PAIN_ERR_UNAVAILABLE, "Leader unstable for %s", group);
 }
 
 } // namespace pain::asura

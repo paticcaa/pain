@@ -8,11 +8,12 @@
 #include "asura/asura.h"
 #include "asura/bridge.h"
 #include "common/object_id_util.h"
+#include "common/rpc_status.h"
 
 #define ASURA_SERVICE_METHOD(name)                                                                                     \
     void AsuraServiceImpl::name(::google::protobuf::RpcController* controller,                                         \
-                                const pain::proto::asura::name##Request* request,                                      \
-                                pain::proto::asura::name##Response* response,                                          \
+                                [[maybe_unused]] const pain::proto::asura::name##Request* request,                     \
+                                [[maybe_unused]] pain::proto::asura::name##Response* response,                         \
                                 ::google::protobuf::Closure* done)
 
 namespace pain::asura {
@@ -20,16 +21,14 @@ namespace pain::asura {
 namespace {
 namespace store = proto::asura::store;
 
-template <typename Request, typename Response, typename Operation>
-void dispatch(PartitionManager& partitions, const Request& request, Response* response, Operation operation) {
+template <typename Request, typename Operation>
+void dispatch(PartitionManager& partitions, const Request& request, brpc::Controller* controller, Operation operation) {
     common::RsmPtr rsm;
     auto status = partitions.lookup(request.partition_id(), request.path(), &rsm);
     if (status.ok()) {
         status = operation(rsm);
     }
-    auto* header = response->mutable_header();
-    header->set_status(status.error_code());
-    header->set_message(status.error_str());
+    common::set_rpc_status(controller, status);
 }
 
 template <typename Request>
@@ -46,7 +45,7 @@ void init_entry(Request* entry, const std::string& path, uint32_t mode) {
 ASURA_SERVICE_METHOD(OpenFile) {
     brpc::ClosureGuard done_guard(done);
     DEFINE_SPAN("asura", span, controller);
-    dispatch(_partitions, *request, response, [&](const common::RsmPtr& rsm) {
+    dispatch(_partitions, *request, cntl, [&](const common::RsmPtr& rsm) {
         if ((request->flags() & proto::asura::OPEN_CREATE) != 0) {
             store::CreateFileRequest create;
             store::CreateFileResponse result;
@@ -72,7 +71,7 @@ ASURA_SERVICE_METHOD(OpenFile) {
 ASURA_SERVICE_METHOD(Mkdir) {
     brpc::ClosureGuard done_guard(done);
     DEFINE_SPAN("asura", span, controller);
-    dispatch(_partitions, *request, response, [&](const common::RsmPtr& rsm) {
+    dispatch(_partitions, *request, cntl, [&](const common::RsmPtr& rsm) {
         store::CreateDirRequest create;
         store::CreateDirResponse result;
         init_entry(&create, request->path(), ACCESSPERMS);
@@ -88,7 +87,7 @@ ASURA_SERVICE_METHOD(Mkdir) {
 ASURA_SERVICE_METHOD(ReadDir) {
     brpc::ClosureGuard done_guard(done);
     DEFINE_SPAN("asura", span, controller);
-    dispatch(_partitions, *request, response, [&](const common::RsmPtr& rsm) {
+    dispatch(_partitions, *request, cntl, [&](const common::RsmPtr& rsm) {
         store::ReadDirRequest read;
         store::ReadDirResponse result;
         read.set_path(request->path());
@@ -99,6 +98,23 @@ ASURA_SERVICE_METHOD(ReadDir) {
         return status;
     });
 }
+
+// The protobuf default implementation loses the application error code.
+#define UNIMPLEMENTED_METHOD(name)                                                                                     \
+    ASURA_SERVICE_METHOD(name) {                                                                                       \
+        brpc::ClosureGuard done_guard(done);                                                                           \
+        static_cast<brpc::Controller*>(controller)->SetFailed(PAIN_ERR_UNIMPLEMENTED, #name " is not implemented");    \
+    }
+
+UNIMPLEMENTED_METHOD(CloseFile)
+UNIMPLEMENTED_METHOD(RemoveFile)
+UNIMPLEMENTED_METHOD(SealFile)
+UNIMPLEMENTED_METHOD(NewChunk)
+UNIMPLEMENTED_METHOD(CheckInChunk)
+UNIMPLEMENTED_METHOD(SealChunk)
+UNIMPLEMENTED_METHOD(SealAndNewChunk)
+
+#undef UNIMPLEMENTED_METHOD
 
 } // namespace pain::asura
 

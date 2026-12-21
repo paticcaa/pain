@@ -44,7 +44,7 @@ Run from the repository root. The compiler follows `CC` and `CXX`.
 ./z.py build                         # all programs, SDK, examples and tests
 ./z.py build pain-binary             # Yama, Asura, Oni and sad
 ./z.py build pain pain_demo
-./z.py test                          # five CTest targets and the Cargo workspace
+./z.py test                          # six CTest targets and the Cargo workspace
 ./z.py test test_oni test_yama
 ./z.py test --preset cov             # writes build/cov/coverage.lcov
 ./z.py install                       # core and management packages in output/bin
@@ -119,8 +119,9 @@ hardware examples and deployment package with the default static settings.
 
 ### Management package
 
-Cargo embeds Rinne into the pctl executable. The following commands work
-without a C++ toolchain or vcpkg.
+Cargo embeds Rinne into the pctl executable and generates the Rust error
+enum from [errno.proto](protocols/pain/proto/errno.proto). The following
+commands work without a C++ toolchain, vcpkg or a system `protoc`.
 
 ```bash
 ./z.py build pctl              # pctl/target/debug/pctl
@@ -140,7 +141,12 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
-Use matching pctl and core packages (management API 4). Pain-defined gflags now
+Use matching pctl and core packages (management API 5). Upgrade the servers,
+sad and SDK clients together. Older servers report errors in a response header
+that newer clients ignore, which can turn failures into apparent successes.
+See [SDK error handling](docs/en/sdk/index.md#error-handling) for retry rules.
+
+Pain-defined gflags now
 use `pain_<module>_<name>`, for example `--pain_asura_log_level=info`. Update
 manual launch scripts too. Third-party flags keep their original names.
 Create clusters with Rinne or `pctl cluster create` to generate the required

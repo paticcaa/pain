@@ -126,7 +126,7 @@ class InstalledManager(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if success else 1, (result.stdout, result.stderr))
         if success:
             self.assertIn(f"opened {pool} {path}", result.stdout)
-            self.assertEqual("append success, offset:" in result.stdout, create, result.stdout)
+            self.assertNotIn("append success", result.stdout)
         return result
 
     def start_console(self, *options):
@@ -398,7 +398,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=4, extra=None, skip=None):
+        def archive(*, api=5, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -425,7 +425,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=3), 409)
+        self.post(upload, archive(api=4), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -931,9 +931,11 @@ class LocalClusters(InstalledManager):
         _, asura, oni, _ = dev["instances"]
         self.assertEqual(dev["pools"], [])
         demo = self.sdk(dev, "streams", "/db/t042/wal", success=False)
-        self.assertIn("Pool does not exist", demo.stderr)
+        self.assertIn("open pool failed (20001)", demo.stderr)
+        self.assertIn("Pool 'streams' does not exist", demo.stderr)
         self.assertIsNone(asura["stop_warning"])
-        self.call("pool", "create", "streams", "--cluster", "dev", error="conflict")
+        shortage = self.call("pool", "create", "streams", "--cluster", "dev", error="conflict")
+        self.assertEqual(shortage["status"], 20010)
         self.call("pool", "create", "streams", "--cluster", "dev", "--replicas", "1",
                   "--split-key", "/z", "--split-key", "/a", error="invalid_argument")
         args = ("pool", "create", "streams", "--cluster", "dev", "--replicas", "1",
@@ -948,12 +950,33 @@ class LocalClusters(InstalledManager):
         chunk = self.sad("oni", "create-chunk", "--host", oni["endpoint"], "--partition-id",
                          str(groups[0]["id"]))
         self.assertTrue(chunk["chunk_id"])
+        target = ("--host", oni["endpoint"], "--chunk-id", chunk["chunk_id"])
+        self.sad("oni", "append-chunk", *target, "--data", "hello")
+        output = self.root / "chunk.out"
+        self.sad("oni", "read-chunk", *target, "--length", "5", "--output", str(output))
+        self.assertEqual(output.read_bytes(), b"hello")
+        invalid = self.sad("oni", "read-chunk", *target, "--length", "6", "--output", str(output), success=False)
+        self.assertEqual(invalid["header"]["status"], 20002)
+        self.assertEqual(output.read_bytes(), b"hello")
+        self.sad("oni", "seal-chunk", *target)
+        sealed = self.sad("oni", "append-chunk", *target, "--offset", "5", "--data", "!", success=False)
+        self.assertEqual(sealed["header"]["status"], 20010)
+        self.assertNotIn("offset", sealed)
+        self.sad("oni", "remove-chunk", *target)
+        missing = self.sad("oni", "query-chunk", *target, success=False)
+        self.assertEqual(missing["header"]["status"], 20001)
+        self.assertNotIn("name", missing["header"])
+        self.assertIn(chunk["chunk_id"], missing["header"]["message"])
+        self.assertNotIn("size", missing)
         self.sdk(dev, "streams", "/db/t042/wal")
         self.sdk(dev, "streams", "/db//t042/wal", create=False)
         self.sdk(dev, "streams", "/z")
-        self.sdk(dev, "streams", "/z", success=False)
-        self.sad("asura", "open", "--host", asura["endpoint"], "--path", "/z", "--partition-id",
-                 str(groups[1]["id"]), success=False)
+        duplicate = self.sdk(dev, "streams", "/z", success=False)
+        self.assertIn("open file failed (20007)", duplicate.stderr)
+        invalid = self.sad("asura", "open", "--host", asura["endpoint"], "--path", "/z", "--partition-id",
+                           str(groups[1]["id"]), success=False)
+        self.assertEqual(invalid["header"]["status"], 20002)
+        self.assertNotIn("file_info", invalid)
         opened = self.sad("asura", "open", "--host", asura["endpoint"], "--path", "/z", "--partition-id",
                           str(groups[2]["id"]))
         self.assertEqual(opened["file_info"]["file_id"]["partition_id"], groups[2]["id"])
@@ -1002,7 +1025,7 @@ class LocalClusters(InstalledManager):
     def test_full_lifecycle(self):
         addr = self.start_console()
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 4)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 5)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
@@ -1036,7 +1059,8 @@ class LocalClusters(InstalledManager):
         self.assertNotEqual(dev["endpoint"], second["endpoint"])
         self.assertEqual(dev["pools"], [])
         self.assertEqual(self.call("pool", "list", "--cluster", "dev")["pools"], [])
-        self.call("pool", "show", "default", "--cluster", "dev", error="not_found")
+        missing = self.call("pool", "show", "default", "--cluster", "dev", error="not_found")
+        self.assertEqual(missing["status"], 20001)
         pool = self.call("pool", "create", "default", "--cluster", "dev")
         self.assertEqual(pool["replica_count"], 3)
         self.assertTrue(pool["ready"])

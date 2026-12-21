@@ -1,13 +1,22 @@
 syntax = "proto3";
 
-package pain.proto;
+package pain;
 
+// Pain owns 20000-29999. Keep published numbers stable and preserve unknown
+// codes when forwarding errors from a newer service.
 enum ErrorCode {
     PAIN_ERR_OK = 0;
-    PAIN_ERR_NOT_FOUND = 1001;
-    PAIN_ERR_INVALID_ARGUMENT = 1002;
-    PAIN_ERR_INTERNAL = 1003;
-    PAIN_ERR_UNAVAILABLE = 1004;
-    PAIN_ERR_UNIMPLEMENTED = 1005;
-    PAIN_ERR_UNKNOWN = 1006;
+    PAIN_ERR_NOT_FOUND = 20001;
+    PAIN_ERR_INVALID_ARGUMENT = 20002;
+    PAIN_ERR_INTERNAL = 20003;
+    PAIN_ERR_UNAVAILABLE = 20004;
+    PAIN_ERR_UNIMPLEMENTED = 20005;
+    PAIN_ERR_UNKNOWN = 20006;
+    PAIN_ERR_ALREADY_EXISTS = 20007;
+    PAIN_ERR_PERMISSION_DENIED = 20008;
+    PAIN_ERR_RESOURCE_EXHAUSTED = 20009;
+    PAIN_ERR_FAILED_PRECONDITION = 20010;
+    PAIN_ERR_STALE = 20011;
+    PAIN_ERR_TIMEOUT = 20012;
+    PAIN_ERR_IO_ERROR = 20013;
 }

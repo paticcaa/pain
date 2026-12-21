@@ -1,18 +1,18 @@
 # Pain 错误码提案
 
-> **草案**　沿用现有 `Status`。用 `0` 表示成功，`20000–29999` 作为 Pain 专属错误号段。以下编号尚未生效。
+> **已实现**　C++ SDK、服务端和命令行共用 `Status` 的错误号。`0` 表示成功，`20000–29999` 为 Pain 专属错误号段。升级时请[同步切换](#切换注意事项)。
 
 ## 返回约定
 
-**错误码表示大类，message 说明具体原因。** SDK 和服务端共用同一套编号。继续用 [`Status`](../include/pain/status.h) 的 `ok()` 判断成败、`error_code()` 读取编号、`error_str()` 读取消息。RPC 通过 Controller 传递错误，移除 Pain 自定义的 [`Header`](../protocols/pain/proto/common.proto)。响应体只承载成功时的业务数据。
+**错误码表示大类，message 说明具体原因。** SDK 和服务端共用同一套编号。继续用 [`Status`](../include/pain/status.h) 的 `ok()` 判断成败、`error_code()` 读取编号、`error_str()` 读取消息。RPC 通过 Controller 传递错误，响应体中的 `Header` 已移除。响应体只承载成功时的业务数据。
 
 例如，以下失败都返回 `PAIN_ERR_NOT_FOUND`，调用方已经知道自己执行了什么操作。
 
 | 操作 | 错误码 | message 示例 |
 | --- | --- | --- |
 | 打开 Pool | 20001 | `Pool 'db' does not exist` |
-| 打开 File | 20001 | `Path '/wal' does not exist in pool 'db'` |
-| 读取 Chunk | 20001 | `Chunk 'c42' not found on Oni 'cs-3'` |
+| 打开 File | 20001 | `Path '/wal' does not exist` |
+| 读取 Chunk | 20001 | `Chunk 'c42' not found` |
 
 Pain 可以根据业务上下文将底层存储错误归类，例如磁盘空间不足时返回 `PAIN_ERR_RESOURCE_EXHAUSTED`，在消息中说明 `Failed to write chunk 'c42' (errno=28, No space left on device)`。调用方根据操作和错误码处理失败，不解析消息文本。
 
@@ -24,11 +24,11 @@ RPC 完成后，客户端仅在 `!cntl.Failed()` 时读取响应体和附件。�
 
 `Failed()` 也包含业务失败，不能一律清空路由或重试。路径不存在时直接返回。若目标节点在执行前因 Leader 变更拒绝请求，可刷新路由后重试。
 
-文件读写使用的 [`pain::Controller`](../include/pain/controller.h) 也需要保存完整的 `Status`，通过 `Failed()`、`error_code()` 和 `ErrorText()` 暴露最终结果。`Reset()` 清除旧错误。
+文件读写使用的 [`pain::Controller`](../include/pain/controller.h) 保存完整的 `Status`，通过 `Failed()`、`error_code()` 和 `ErrorText()` 暴露最终结果。`Reset()` 清除旧错误。
 
 ### RPC 超时与业务超时
 
-以 [`FileSystem::create_pool`](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/src/pain/file_system.cc) 为例，建池请求和后续查询各有 RPC 时限，SDK 还有独立的 Pool 就绪等待时限。
+以 [`FileSystem::create_pool`](../src/pain/file_system.cc) 为例，建池请求和后续查询各有 RPC 时限，SDK 还有独立的 Pool 就绪等待时限。
 
 | 谁判定超时 | 场景 | 返回值 |
 | --- | --- | --- |
@@ -39,7 +39,9 @@ RPC 完成后，客户端仅在 `!cntl.Failed()` 时读取响应体和附件。�
 
 ## 首批通用码
 
-现有 [`errno.proto`](../protocols/pain/proto/errno.proto) 的 `1001–1006` 与 [brpc 错误码](https://raw.githubusercontent.com/apache/brpc/master/src/brpc/errno.proto) 重叠，[braft](https://raw.githubusercontent.com/baidu/braft/master/src/braft/errno.proto) 也使用了 `10001–10016`。建议保留 Pain 原有六个错误名称，依次迁到 `20001–20006`，再补充七个常用类别。所有模块共用一个号段。
+旧版 [`errno.proto`](../protocols/pain/proto/errno.proto) 的 `1001–1006` 与 [brpc 错误码](https://raw.githubusercontent.com/apache/brpc/master/src/brpc/errno.proto) 重叠，[braft](https://raw.githubusercontent.com/baidu/braft/master/src/braft/errno.proto) 也使用了 `10001–10016`。Pain 保留原有六个错误名称，依次迁到 `20001–20006`，并补充七个常用类别。所有模块共用一个号段。
+
+C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举常量，例如 `pain::PAIN_ERR_NOT_FOUND`。
 
 | 编号 | 协议符号 | 含义与典型场景 |
 | --- | --- | --- |
@@ -58,6 +60,16 @@ RPC 完成后，客户端仅在 `!cntl.Failed()` 时读取响应体和附件。�
 | 20012 | `PAIN_ERR_TIMEOUT` | Pain 业务操作超过自身时限，如等待 Pool 就绪超时 |
 | 20013 | `PAIN_ERR_IO_ERROR` | 数据读写或校验失败 |
 
+## 后续语言绑定
+
+目前 SDK 提供 C++ 接口。其他语言绑定应直接保留 `Status` 的带符号编号和诊断消息，避免把新编号强制转换为旧版枚举。以下约定用于后续实现。
+
+| 语言 | 约定 |
+| --- | --- |
+| C | 函数返回带符号的 `int32_t` 错误码，成功为 `0`，诊断消息写入调用方提供的缓冲区。 |
+| Python | 成功时返回结果，失败时抛出 `PainError`，通过 `code` 和 `message` 读取原始值。 |
+| Rust | 返回 `Result<T, PainError>`，错误结构保留 `code: i32` 和 `message: String`。 |
+
 ## 后续如何扩展
 
 1. **先复用。** 只有同一操作需要调用方分别处理两类失败，而现有错误码无法区分时，才增加新码。对象名称、参数值、预期值和实际值写进 `message`。
@@ -69,4 +81,6 @@ RPC 完成后，客户端仅在 `!cntl.Failed()` 时读取响应体和附件。�
 
 新客户端会忽略旧服务端写在响应体里的错误，可能误判为成功。因此服务端和客户端需同步切换。删除 `header` 后保留原字段编号，其他业务字段不重新编号。
 
-同步调整 SDK 路由刷新、心跳的集群身份检查及 `sad`、`pctl` 的错误处理。命令行 JSON 仍可从 `Status` 生成 `header.status` 和 `header.message`。
+SDK 只在 Asura 因 Leader 变更、执行前拒绝请求时自动刷新并重试。心跳收到 `PAIN_ERR_STALE` 时，先停止旧副本，再重新核实成员身份。其他上下文的 `PAIN_ERR_STALE` 不能直接作为重试依据。
+
+`pctl` 与核心包使用管理 API 5。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。

@@ -2,36 +2,43 @@
 
 #include <butil/iobuf.h>
 #include <google/protobuf/service.h>
+#include <pain/status.h>
+#include <memory>
 
 namespace pain {
 
 class ControllerImpl;
 
-/// Per-call settings and attachment buffers. Use a fresh controller for each call and do not copy it.
+/// Per-call settings, attachments and result. Use one controller per in-flight call.
 class Controller : public google::protobuf::RpcController {
 public:
+    Controller(const Controller&) = delete;
+    Controller& operator=(const Controller&) = delete;
     /// Create a controller with empty request and response buffers.
     Controller();
 
     /// Release the buffers. References to them expire with the controller.
     ~Controller() override;
 
-    /// @internal
+    /// After completion, clear the result and both buffers and restore the default settings.
     void Reset() override;
-    /// @internal
+    /// @return Whether the call failed. Only use the response and its attachment on success.
     bool Failed() const override;
-    /// @internal
+    /// @return The diagnostic message on failure or an empty string on success.
     std::string ErrorText() const override;
+    /// @return The original error number on failure or zero on success.
+    int error_code() const;
+
     /// @internal
     void StartCancel() override;
     /// @internal
     void SetFailed(const std::string& reason) override;
     /// @internal
+    void set_status(const Status& status);
+    /// @internal
     bool IsCanceled() const override;
     /// @internal
     void NotifyOnCancel(google::protobuf::Closure* callback) override;
-    /// @internal
-    uint32_t error_code() const;
 
     /// Store the requested timeout.
     /// @param timeout_us Timeout in microseconds.
@@ -54,7 +61,7 @@ public:
     butil::IOBuf& response_attachment();
 
 private:
-    ControllerImpl* _impl;
+    std::unique_ptr<ControllerImpl> _impl;
 };
 
 } // namespace pain

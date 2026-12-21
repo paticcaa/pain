@@ -4,20 +4,41 @@
 #include <cerrno>
 #include <format>
 #include <mutex>
+#include <system_error>
 #include "oni/file_handle.h"
 #include "oni/macro.h"
 
 namespace pain::oni {
 
+Status chunk_io_status(const Status& status, const ObjectId& id) {
+    if (status.ok()) {
+        return Status::OK();
+    }
+    const int error = status.error_code();
+    auto code = PAIN_ERR_IO_ERROR;
+    if (error == ENOSPC || error == EDQUOT || error == ENOMEM) {
+        code = PAIN_ERR_RESOURCE_EXHAUSTED;
+    } else if (error == EEXIST) {
+        code = PAIN_ERR_ALREADY_EXISTS;
+    }
+    return Status(code,
+                  std::format("Chunk '{}': {} (errno={}, {})",
+                              id.str(),
+                              status.error_str(),
+                              error,
+                              std::generic_category().message(error)));
+}
+
 Status Chunk::append(const IOBuf& buf, uint64_t offset) {
     SPAN(span);
     std::unique_lock lock(_mutex);
     if (_state == ChunkState::kSealed) {
-        return Status(EPERM, "chunk is sealed");
+        return Status(PAIN_ERR_FAILED_PRECONDITION, "chunk is sealed");
     }
 
     if (offset < _size) {
-        return Status(EINVAL, std::format("invalid offset at {}@{}, current size:{}", offset, buf.size(), _size));
+        return Status(PAIN_ERR_INVALID_ARGUMENT,
+                      std::format("invalid offset at {}@{}, current size:{}", offset, buf.size(), _size));
     }
 
     if (offset != _size) {
@@ -32,11 +53,11 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
 
         // add ref to prevent rq from being destroyed before the timer callback is called
         intrusive_ptr_add_ref(rq.get());
-        bthread_timer_add(
+        const auto timer_error = bthread_timer_add(
             &rq->timer,
             abstime,
             [](void* arg) {
-                auto rq = static_cast<AppendRequest*>(arg);
+                AppendRequestPtr rq(static_cast<AppendRequest*>(arg), false);
                 auto root_scope = Tracer::WithActiveSpan(rq->span);
                 SPAN(span, "timeout");
                 std::unique_lock lock(rq->chunk->_mutex);
@@ -45,13 +66,17 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
                     return;
                 }
                 rq->unlink();
-                rq->promise.set_value(Status(
-                    EINVAL,
-                    std::format(
-                        "invalid offset at {}@{}, current size:{}", rq->offset, rq->buf.size(), rq->chunk->_size)));
-                intrusive_ptr_release(rq);
+                rq->promise.set_value(Status(PAIN_ERR_TIMEOUT,
+                                             std::format("Timed out waiting for offset {}@{}, current size:{}",
+                                                         rq->offset,
+                                                         rq->buf.size(),
+                                                         rq->chunk->_size)));
             },
             rq.get());
+        if (timer_error != 0) {
+            intrusive_ptr_release(rq.get());
+            return Status(timer_error, "Cannot schedule append timeout");
+        }
 
         _append_request_queue.insert(*rq);
         lock.unlock();
@@ -61,7 +86,7 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
         return status;
     }
 
-    auto status = _fh->append(offset, buf).get();
+    auto status = chunk_io_status(_fh->append(offset, buf).get(), _chunk_id);
 
     if (!status.ok()) {
         return status;
@@ -76,11 +101,11 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
             rq->unlink();
             if (!rq->promise.is_ready()) {
                 rq->promise.set_value(
-                    Status(EINVAL,
+                    Status(PAIN_ERR_INVALID_ARGUMENT,
                            std::format("invalid offset at {}@{}, current size:{}", rq->offset, rq->buf.size(), _size)));
             }
         } else if (rq->offset == _size) {
-            auto status = _fh->append(rq->offset, rq->buf).get();
+            auto status = chunk_io_status(_fh->append(rq->offset, rq->buf).get(), _chunk_id);
             if (status.ok()) {
                 _size += rq->buf.size();
             }
@@ -98,14 +123,14 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
 Status Chunk::query_and_seal(uint64_t* length) {
     SPAN(span);
     if (length == nullptr) {
-        return Status(EINVAL, "length is nullptr");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "length is nullptr");
     }
     std::lock_guard lock(_mutex);
-    auto status = _fh->seal().get();
+    auto status = chunk_io_status(_fh->seal().get(), _chunk_id);
     if (!status.ok()) {
         return status;
     }
-    status = _fh->size(length).get();
+    status = chunk_io_status(_fh->size(length).get(), _chunk_id);
     if (!status.ok()) {
         return status;
     }
@@ -116,29 +141,28 @@ Status Chunk::query_and_seal(uint64_t* length) {
 Status Chunk::read(uint64_t offset, uint64_t size, IOBuf* buf) const {
     SPAN(span);
     if (buf == nullptr) {
-        return Status(EINVAL, "buf is nullptr");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "buf is nullptr");
     }
     std::lock_guard lock(_mutex);
-    if (offset + size > _size) {
-        return Status(EINVAL,
+    if (offset > _size || size > _size - offset) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT,
                       std::format("read out of range, offset:{}, size:{}, current size:{}", offset, size, _size));
     }
     FileHandlePtr fh;
     auto status = _store->open(_chunk_id.str().c_str(), O_RDONLY, &fh).get();
     if (!status.ok()) {
-        return status;
+        return chunk_io_status(status, _chunk_id);
     }
-    status = fh->read(offset, size, buf).get();
-    return status;
+    return chunk_io_status(fh->read(offset, size, buf).get(), _chunk_id);
 }
 
 Status Chunk::create(const ChunkOptions& options, StorePtr store, const ObjectId& chunk_id, ChunkPtr* chunk) {
     SPAN(span);
     if (chunk == nullptr) {
-        return Status(EINVAL, "chunk is nullptr");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "chunk is nullptr");
     }
     if (store == nullptr) {
-        return Status(EINVAL, "store is nullptr");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "store is nullptr");
     }
     auto c = ChunkPtr(new Chunk());
     c->_chunk_id = chunk_id;
@@ -147,13 +171,13 @@ Status Chunk::create(const ChunkOptions& options, StorePtr store, const ObjectId
     auto status = store->open(c->_chunk_id.str().c_str(), O_CREAT | O_RDWR | O_EXCL, &c->_fh).get();
 
     if (!status.ok()) {
-        return status;
+        return chunk_io_status(status, chunk_id);
     }
     c->_state = ChunkState::kOpen;
     status = c->_fh->size(&c->_size).get();
 
     if (!status.ok()) {
-        return status;
+        return chunk_io_status(status, chunk_id);
     }
 
     *chunk = c;

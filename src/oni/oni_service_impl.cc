@@ -6,6 +6,7 @@
 #include <pain/base/tracer.h>
 #include "butil/endpoint.h"
 #include "common/object_id_util.h"
+#include "common/rpc_status.h"
 #include "oni/bank.h"
 #include "oni/chunk.h"
 #include "oni/macro.h"
@@ -17,6 +18,15 @@
                               ::google::protobuf::Closure* done)
 
 namespace pain::oni {
+namespace {
+
+ChunkPtr find_chunk(brpc::Controller* controller, const ObjectId& id) {
+    ChunkPtr chunk;
+    common::set_rpc_status(controller, Bank::instance().get_chunk(id, &chunk));
+    return chunk;
+}
+
+} // namespace
 
 OniServiceImpl::OniServiceImpl() {}
 
@@ -34,8 +44,7 @@ ONI_SERVICE_METHOD(CreateChunk) {
     auto status = Bank::instance().create_chunk(options, request->partition_id(), &chunk);
     if (!status.ok()) {
         PLOG_ERROR(("desc", "failed to create chunk")("error", status.error_str()));
-        response->mutable_header()->set_status(status.error_code());
-        response->mutable_header()->set_message(status.error_str());
+        common::set_rpc_status(cntl, status);
         return;
     }
 
@@ -53,23 +62,18 @@ ONI_SERVICE_METHOD(AppendChunk) {
                ("offset", request->offset())                                     //
                ("attached", cntl->request_attachment().size()));
 
-    ChunkPtr chunk;
-    auto status = Bank::instance().get_chunk(chunk_id, &chunk);
-    if (!status.ok()) {
-        PLOG_ERROR(("desc", "chunk not found")("chunk", chunk_id.str()));
-        response->mutable_header()->set_status(ENOENT);
-        response->mutable_header()->set_message("Chunk not found");
+    auto chunk = find_chunk(cntl, chunk_id);
+    if (!chunk) {
         return;
     }
 
-    status = chunk->append(cntl->request_attachment(), request->offset());
+    auto status = chunk->append(cntl->request_attachment(), request->offset());
     if (!status.ok()) {
         PLOG_ERROR(("desc", "failed to append chunk") //
                    ("chunk", chunk_id.str())          //
-                   ("errno", status.error_code())     //
+                   ("code", status.error_code())      //
                    ("error", status.error_str()));
-        response->mutable_header()->set_status(status.error_code());
-        response->mutable_header()->set_message(status.error_str());
+        common::set_rpc_status(cntl, status);
         return;
     }
 
@@ -106,19 +110,15 @@ ONI_SERVICE_METHOD(ReadChunk) {
                ("offset", request->offset())                                     //
                ("attached", cntl->request_attachment().size()));
 
-    ChunkPtr chunk;
-    auto status = Bank::instance().get_chunk(object_id, &chunk);
-    if (!status.ok()) {
-        PLOG_ERROR(("desc", "chunk not found")("chunk", object_id.str()));
-        response->mutable_header()->set_status(ENOENT);
-        response->mutable_header()->set_message("Chunk not found");
+    auto chunk = find_chunk(cntl, object_id);
+    if (!chunk) {
         return;
     }
 
-    status = chunk->read(request->offset(), request->length(), &cntl->response_attachment());
+    auto status = chunk->read(request->offset(), request->length(), &cntl->response_attachment());
     if (!status.ok()) {
         PLOG_ERROR(("desc", "failed to read chunk")("chunk", object_id.str())("error", status.error_str()));
-        cntl->SetFailed(status.error_code(), "%s", status.error_cstr());
+        common::set_rpc_status(cntl, status);
         return;
     }
 }
@@ -133,20 +133,16 @@ ONI_SERVICE_METHOD(QueryAndSealChunk) {
                ("remote_side", butil::endpoint2str(cntl->remote_side()).c_str()) //
                ("chunk", object_id.str()));
 
-    ChunkPtr chunk;
-    auto status = Bank::instance().get_chunk(object_id, &chunk);
-    if (!status.ok()) {
-        PLOG_ERROR(("desc", "chunk not found")("chunk", object_id.str()));
-        cntl->SetFailed(ENOENT, "Chunk not found");
+    auto chunk = find_chunk(cntl, object_id);
+    if (!chunk) {
         return;
     }
 
     uint64_t size = 0;
-    status = chunk->query_and_seal(&size);
+    auto status = chunk->query_and_seal(&size);
     if (!status.ok()) {
         PLOG_ERROR(("desc", "failed to seal chunk")("chunk", object_id.str())("error", status.error_str()));
-        response->mutable_header()->set_status(status.error_code());
-        response->mutable_header()->set_message(status.error_str());
+        common::set_rpc_status(cntl, status);
         return;
     }
 
@@ -166,8 +162,7 @@ ONI_SERVICE_METHOD(RemoveChunk) {
     auto status = Bank::instance().remove_chunk(object_id);
     if (!status.ok()) {
         PLOG_ERROR(("desc", "failed to remove chunk")("chunk", object_id.str())("error", status.error_str()));
-        response->mutable_header()->set_status(status.error_code());
-        response->mutable_header()->set_message(status.error_str());
+        common::set_rpc_status(cntl, status);
         return;
     }
 }
@@ -182,12 +177,8 @@ ONI_SERVICE_METHOD(QueryChunk) {
                ("remote_side", butil::endpoint2str(cntl->remote_side()).c_str()) //
                ("chunk", object_id.str()));
 
-    ChunkPtr chunk;
-    auto status = Bank::instance().get_chunk(object_id, &chunk);
-    if (!status.ok()) {
-        PLOG_ERROR(("desc", "chunk not found")("chunk", object_id.str()));
-        response->mutable_header()->set_status(ENOENT);
-        response->mutable_header()->set_message("Chunk not found");
+    auto chunk = find_chunk(cntl, object_id);
+    if (!chunk) {
         return;
     }
 

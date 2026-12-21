@@ -36,7 +36,8 @@ Status boundaries(const CreatePoolRequest& request, std::vector<std::string>* ke
     } else {
         for (const auto& key : request.split_keys()) {
             if (key <= keys->back() || !common::valid_split_key(key)) {
-                return Status(EINVAL, "Split keys must be strictly increasing absolute path prefixes");
+                return Status(PAIN_ERR_INVALID_ARGUMENT,
+                              "Split keys must be strictly increasing absolute path prefixes");
             }
             keys->push_back(key);
         }
@@ -65,10 +66,11 @@ Status plan_pool(const std::string& name,
                  std::vector<Candidate> candidates,
                  Pool* pool) {
     if (candidates.size() < replicas) {
-        return Status(ENOSPC, "Need %u distinct online MS nodes, have %zu", replicas, candidates.size());
+        return Status(
+            PAIN_ERR_FAILED_PRECONDITION, "Need %u distinct online MS nodes, have %zu", replicas, candidates.size());
     }
     if (keys.size() - 1 > std::numeric_limits<uint32_t>::max() - last_id) {
-        return Status(EOVERFLOW, "Partition IDs exhausted");
+        return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Partition IDs exhausted");
     }
     pool->set_id(UUID::generate().str());
     pool->set_name(name);
@@ -97,18 +99,18 @@ Topology::Topology(std::chrono::milliseconds timeout, Now now) :
 
 Status Topology::register_node(const Node& node) {
     if (node.role() != MS && node.role() != CS) {
-        return Status(EINVAL, "Expected an MS or CS");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected an MS or CS");
     }
     butil::EndPoint endpoint;
     if (butil::str2endpoint(node.endpoint().c_str(), &endpoint) != 0 || endpoint.port <= 0 ||
         endpoint.ip == butil::IP_ANY || node.endpoint() != butil::endpoint2str(endpoint).c_str()) {
-        return Status(EINVAL, "Invalid node endpoint");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid node endpoint");
     }
 
     std::lock_guard lock(_mutex);
     const auto [it, inserted] = _members.try_emplace(node.endpoint(), node.role());
     if (it->second.role != node.role()) {
-        return Status(EEXIST, "Endpoint already registered with a different role");
+        return Status(PAIN_ERR_ALREADY_EXISTS, "Endpoint already registered with a different role");
     }
     if (inserted) {
         PLOG_INFO(("desc", "registered node")("role", Role_Name(node.role()))("endpoint", node.endpoint()));
@@ -119,13 +121,13 @@ Status Topology::register_node(const Node& node) {
 Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* response) {
     response->clear_assignments();
     if (request.cluster_id() != _cluster_id) {
-        return Status(ESTALE, "RootServer has restarted");
+        return Status(PAIN_ERR_STALE, "RootServer has restarted");
     }
     const auto& node = request.node();
     std::lock_guard lock(_mutex);
     auto it = _members.find(node.endpoint());
     if (it == _members.end() || it->second.role != node.role()) {
-        return Status(EACCES, "Unregistered node or incorrect role");
+        return Status(PAIN_ERR_PERMISSION_DENIED, "Unregistered node or incorrect role");
     }
 
     auto& member = it->second;
@@ -133,10 +135,10 @@ Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* r
     Observation current;
     for (const auto& report : request.replicas()) {
         if (!assignments.contains(report.partition_id())) {
-            return Status(EINVAL, "Node reported an unassigned partition");
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Node reported an unassigned partition");
         }
         if (!current.replicas.emplace(report.partition_id(), report.leader()).second) {
-            return Status(EINVAL, "Duplicate replica report");
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Duplicate replica report");
         }
     }
     if (current.replicas.size() != assignments.size()) {
@@ -162,13 +164,13 @@ Status Topology::initialize() {
     const auto now = _now();
     for (const auto& [endpoint, member] : _members) {
         if (!member.online(now)) {
-            return Status(EAGAIN, "Waiting for heartbeat from %s", endpoint.c_str());
+            return Status(PAIN_ERR_UNAVAILABLE, "Waiting for heartbeat from %s", endpoint.c_str());
         }
         ms |= member.role == MS;
         cs |= member.role == CS;
     }
     if (!ms || !cs) {
-        return Status(EAGAIN, "Initialization requires both MS and CS members");
+        return Status(PAIN_ERR_UNAVAILABLE, "Initialization requires both MS and CS members");
     }
     _initialized = true;
     return Status::OK();
@@ -227,11 +229,11 @@ void Topology::describe(GetClusterResponse* response) {
 
 Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
     if (!valid_name(request.name())) {
-        return Status(EINVAL, "Invalid pool name");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid pool name");
     }
     const uint32_t replicas = request.has_replica_count() ? request.replica_count() : DEFAULT_REPLICAS;
     if (replicas == 0) {
-        return Status(EINVAL, "Replica count must be positive");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Replica count must be positive");
     }
     std::vector<std::string> keys;
     auto status = boundaries(request, &keys);
@@ -241,12 +243,14 @@ Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
 
     std::lock_guard lock(_mutex);
     if (!_initialized) {
-        return Status(EAGAIN, "Cluster is not initialized");
+        return Status(PAIN_ERR_UNAVAILABLE, "Cluster is not initialized");
     }
     const auto now = _now();
     if (auto it = _pools.find(request.name()); it != _pools.end()) {
         if (!matches(it->second, replicas, keys)) {
-            return Status(EEXIST, "Pool already exists with a different configuration");
+            return Status(PAIN_ERR_ALREADY_EXISTS,
+                          "Pool '%s' already exists with a different configuration",
+                          request.name().c_str());
         }
         describe_pool(it->second, now, result);
         return Status::OK();
@@ -278,7 +282,7 @@ Status Topology::get_pool(const std::string& name, Pool* result) {
     std::lock_guard lock(_mutex);
     auto it = _pools.find(name);
     if (it == _pools.end()) {
-        return Status(ENOENT, "Pool does not exist");
+        return Status(PAIN_ERR_NOT_FOUND, "Pool '%s' does not exist", name.c_str());
     }
     describe_pool(it->second, _now(), result);
     return Status::OK();

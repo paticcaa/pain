@@ -38,11 +38,11 @@ MS 每次上报当前已启动的全部副本。RS 先校验整份报告。重�
 
 | 操作 | 语义 |
 | --- | --- |
-| `fs->create_pool("streams", &pool)` | 向 RS 请求建池，等待所有分片就绪后返回句柄。同名同配置的请求可以重试，配置冲突返回 `EEXIST` |
-| `fs->open_pool("streams", &pool)` | 只查询已有 Pool。不存在时返回 `ENOENT`，尚未就绪时返回 `EAGAIN` |
+| `fs->create_pool("streams", &pool)` | 向 RS 请求建池，等待所有分片就绪后返回句柄。同名同配置的请求可以重试，配置冲突返回 `PAIN_ERR_ALREADY_EXISTS` |
+| `fs->open_pool("streams", &pool)` | 只查询已有 Pool。不存在时返回 `PAIN_ERR_NOT_FOUND`，尚未就绪时返回 `PAIN_ERR_UNAVAILABLE` |
 | `pool->open("/db/t042/wal", flags, &file)` | 在选定 Pool 内按路径打开 Stream。`O_CREAT` 只创建 Stream |
 
-RS 返回放置方案后，`create_pool` 最多等待 60 秒让分片就绪。等待超时会返回 `ETIMEDOUT`，RS 保留放置方案，客户端可以稍后调用 `open_pool`。
+RS 返回放置方案后，`create_pool` 最多等待 60 秒让分片就绪。等待超时会返回 `PAIN_ERR_TIMEOUT`，RS 保留放置方案，客户端可以稍后调用 `open_pool`。单次 RPC 超时保留框架原码，无法据此判断建池是否生效。
 
 ## 路径与事务边界
 

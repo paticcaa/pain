@@ -6,6 +6,7 @@
 #include <pain/base/object_id.h>
 #include <pain/base/tracer.h>
 #include <pain/base/types.h>
+#include <pain/status.h>
 #include <cstdint>
 #include <boost/intrusive/set.hpp>
 #include <boost/intrusive_ptr.hpp>
@@ -17,6 +18,9 @@ class Chunk;
 void intrusive_ptr_add_ref(Chunk* chunk);
 void intrusive_ptr_release(Chunk* chunk);
 using ChunkPtr = boost::intrusive_ptr<Chunk>;
+
+// Store implementations report errno. Translate only errors from local chunk I/O.
+Status chunk_io_status(const Status& status, const ObjectId& id);
 
 struct ChunkOptions {};
 
@@ -36,7 +40,7 @@ struct AppendRequest
     Promise<Status> promise;
     bthread_timer_t timer;
     std::shared_ptr<opentelemetry::trace::Span> span;
-    int use_count = 0;
+    std::atomic<int> use_count = 0;
 
     friend bool operator<(const AppendRequest& a, const AppendRequest& b) {
         return a.offset < b.offset;

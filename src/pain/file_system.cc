@@ -35,7 +35,7 @@ FileSystem::~FileSystem() = default;
 
 Status FileSystem::create(const char* uri, FileSystem** fs) {
     if (uri == nullptr || fs == nullptr) {
-        return Status(EINVAL, "RootServer address and output are required");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "RootServer address and output are required");
     }
     auto channel = std::make_unique<brpc::Channel>();
     auto status = yama::connect(channel.get(), uri, RPC_TIMEOUT.count());
@@ -51,7 +51,7 @@ Status FileSystem::create_pool(const char* name, Pool** pool) {
 
 Status FileSystem::create_pool(const char* name, const PoolOptions& options, Pool** pool) {
     if (name == nullptr || *name == '\0' || pool == nullptr) {
-        return Status(EINVAL, "Pool name and output are required");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Pool name and output are required");
     }
     proto::yama::CreatePoolRequest request;
     proto::yama::CreatePoolResponse response;
@@ -68,28 +68,32 @@ Status FileSystem::create_pool(const char* name, const PoolOptions& options, Poo
 
     // Placement is immediate, but the replicas start and elect leaders asynchronously.
     auto& routes = *response.mutable_pool();
+    status = wait_for_pool(name, routes, Clock::now() + READY_TIMEOUT);
+    return status.ok() ? Pool::from_routes(std::move(routes), pool) : status;
+}
+
+Status FileSystem::wait_for_pool(const char* name, proto::yama::Pool& routes, Clock::time_point deadline) {
     const auto id = routes.id();
-    const auto deadline = Clock::now() + READY_TIMEOUT;
     while (!routes.ready()) {
         std::this_thread::sleep_until(std::min(deadline, Clock::now() + POLL_INTERVAL));
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (remaining <= 0ms) {
-            return Status(ETIMEDOUT, "Timed out waiting for pool %s", name);
+            return Status(PAIN_ERR_TIMEOUT, "Timed out waiting for pool %s", name);
         }
-        status = get_pool(*_yama, name, &routes, std::min(remaining, RPC_TIMEOUT));
+        auto status = get_pool(*_yama, name, &routes, std::min(remaining, RPC_TIMEOUT));
         if (!status.ok()) {
             return status;
         }
         if (routes.id() != id) {
-            return Status(ESTALE, "Pool %s was replaced during creation", name);
+            return Status(PAIN_ERR_STALE, "Pool %s was replaced during creation", name);
         }
     }
-    return Pool::from_routes(std::move(routes), pool);
+    return Status::OK();
 }
 
 Status FileSystem::open_pool(const char* name, Pool** pool) {
     if (name == nullptr || *name == '\0' || pool == nullptr) {
-        return Status(EINVAL, "Pool name and output are required");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Pool name and output are required");
     }
     proto::yama::Pool routes;
     auto status = get_pool(*_yama, name, &routes);

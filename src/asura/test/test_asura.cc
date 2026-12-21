@@ -186,7 +186,7 @@ TEST_F(TestAsura, RestartBeforeFirstWrite) {
     ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
     pain::proto::asura::MkdirResponse response;
     ASSERT_TRUE(mkdir("/after-restart", &response).ok());
-    EXPECT_EQ(response.header().status(), 0);
+    EXPECT_TRUE(response.has_file_info());
 }
 
 TEST_F(TestAsura, Snapshot) {
@@ -241,7 +241,7 @@ TEST_F(TestAsura, DirectCreationAndReplay) {
     ASSERT_TRUE(open(path, pain::proto::asura::OPEN_CREATE, &created).ok());
     EXPECT_EQ(created.file_info().file_id().partition_id(), 1);
     pain::proto::asura::OpenFileResponse duplicate;
-    EXPECT_EQ(open(path, pain::proto::asura::OPEN_CREATE, &duplicate).error_code(), EEXIST);
+    EXPECT_EQ(open(path, pain::proto::asura::OPEN_CREATE, &duplicate).error_code(), pain::PAIN_ERR_ALREADY_EXISTS);
     _mock_asura.stop();
     ASSERT_TRUE(_mock_asura.start().ok());
     ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
@@ -249,7 +249,7 @@ TEST_F(TestAsura, DirectCreationAndReplay) {
     ASSERT_TRUE(open(path, pain::proto::asura::OPEN_READ, &opened).ok());
     EXPECT_EQ(opened.file_info().SerializeAsString(), created.file_info().SerializeAsString());
     pain::proto::asura::OpenFileResponse missing;
-    EXPECT_EQ(open("/db", pain::proto::asura::OPEN_READ, &missing).error_code(), ENOENT);
+    EXPECT_EQ(open("/db", pain::proto::asura::OPEN_READ, &missing).error_code(), pain::PAIN_ERR_NOT_FOUND);
 }
 
 TEST_F(TestAsura, RejectUnassignedPartition) {
@@ -262,7 +262,37 @@ TEST_F(TestAsura, RejectUnassignedPartition) {
     pain::proto::asura::OpenFileResponse response;
     auto status = pain::asura::call_rpc(
         _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::OpenFile, &request, &response);
-    EXPECT_EQ(status.error_code(), ENOENT);
+    EXPECT_EQ(status.error_code(), pain::PAIN_ERR_NOT_FOUND);
+}
+
+TEST_F(TestAsura, RefreshesOnlyAfterLeaderRejection) {
+    ASSERT_TRUE(_mock_asura.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    const auto& group = _mock_asura.group();
+    const auto& addresses = _mock_asura.node_addrs();
+    const auto follower = std::ranges::find_if(addresses, [&](const auto& address) {
+        return braft::PeerId(address) != braft::PeerId(leader);
+    });
+    ASSERT_NE(follower, addresses.end());
+    ASSERT_EQ(braft::rtb::update_leader(group, braft::PeerId(*follower)), 0);
+
+    pain::proto::asura::OpenFileResponse file;
+    ASSERT_TRUE(open("/wal", pain::proto::asura::OPEN_CREATE, &file).ok());
+    EXPECT_TRUE(file.has_file_info());
+    auto missing = open("/100%missing", pain::proto::asura::OPEN_READ, &file);
+    EXPECT_EQ(missing.error_code(), pain::PAIN_ERR_NOT_FOUND);
+    EXPECT_NE(missing.error_str().find("/100%missing"), std::string::npos);
+    EXPECT_FALSE(file.has_file_info());
+
+    pain::proto::asura::NewChunkRequest request;
+    pain::proto::asura::NewChunkResponse response;
+    auto status =
+        pain::asura::call_rpc(group.c_str(), &pain::proto::asura::AsuraService::NewChunk, &request, &response);
+    EXPECT_EQ(status.error_code(), pain::PAIN_ERR_UNIMPLEMENTED);
+    braft::PeerId cached;
+    ASSERT_EQ(braft::rtb::select_leader(group, &cached), 0);
+    EXPECT_EQ(cached, braft::PeerId(leader));
 }
 
 } // namespace

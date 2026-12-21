@@ -13,7 +13,7 @@ message CreateChunkRequest {
 };
 
 message CreateChunkResponse {
-    Header header = 1;
+    reserved 1;
     ObjectId chunk_id = 2;
 };
 
@@ -25,7 +25,7 @@ message AppendChunkRequest {
 };
 
 message AppendChunkResponse {
-    Header header = 1;
+    reserved 1;
     uint64 offset = 2;
 };
 
@@ -34,7 +34,7 @@ message QueryAndSealChunkRequest {
 };
 
 message QueryAndSealChunkResponse {
-    Header header = 1;
+    reserved 1;
     uint64 size = 2;
 };
 
@@ -43,7 +43,7 @@ message RemoveChunkRequest {
 };
 
 message RemoveChunkResponse {
-    Header header = 1;
+    reserved 1;
 };
 
 message ListChunkRequest {
@@ -52,7 +52,7 @@ message ListChunkRequest {
 };
 
 message ListChunkResponse {
-    Header header = 1;
+    reserved 1;
     bool has_more = 2;
     repeated ObjectId chunk_ids = 3;
 };
@@ -64,7 +64,7 @@ message ReadChunkRequest {
 };
 
 message ReadChunkResponse {
-    Header header = 1;
+    reserved 1;
     uint64 offset = 2;
     uint32 length = 3;
     uint32 crc32 = 4;
@@ -75,7 +75,7 @@ message QueryChunkRequest {
 };
 
 message QueryChunkResponse {
-    Header header = 1;
+    reserved 1;
     ChunkOptions chunk_options = 2;
     uint64 size = 3;
     bool sealed = 4;

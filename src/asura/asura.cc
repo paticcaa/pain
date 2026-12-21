@@ -36,7 +36,7 @@ Status Asura::execute(Namespace ns, const store::ReadDirRequest& request, store:
 Status Asura::execute(Namespace ns, const store::GetFileInfoRequest& request, store::GetFileInfoResponse* response) {
     auto status = ns.lookup(request.path(), response->mutable_file_info());
     if (status.ok() && response->file_info().type() != proto::FILE_TYPE_FILE) {
-        return Status(EISDIR, "Expected a file");
+        return Status(PAIN_ERR_FAILED_PRECONDITION, "Expected a file");
     }
     return status;
 }
@@ -44,7 +44,7 @@ Status Asura::execute(Namespace ns, const store::GetFileInfoRequest& request, st
 Status Asura::load() {
     std::string value;
     auto status = _store->hget(META_KEY, APPLIED_INDEX_KEY, &value);
-    if (status.error_code() == ENOENT && Namespace(*_store).empty()) {
+    if (status.error_code() == PAIN_ERR_NOT_FOUND && Namespace(*_store).empty()) {
         _applied_index = 0;
         return Status::OK();
     }
@@ -54,7 +54,7 @@ Status Asura::load() {
     const auto* end = value.data() + value.size();
     auto [next, ec] = std::from_chars(value.data(), end, _applied_index);
     if (ec != std::errc() || next != end || _applied_index < 0) {
-        return Status(EBADMSG, "Invalid applied index");
+        return Status(PAIN_ERR_INTERNAL, "Invalid applied index");
     }
     return Status::OK();
 }

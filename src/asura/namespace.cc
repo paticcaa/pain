@@ -1,5 +1,6 @@
 #include "asura/namespace.h"
 
+#include <pain/status.h>
 #include "common/object_id_util.h"
 
 namespace pain::asura {
@@ -11,25 +12,28 @@ constexpr std::string_view FILE_INFO = "file_info";
 Status Namespace::find(std::string_view path, proto::DirEntry* entry) const {
     std::string bytes;
     auto status = _store.hget(PATH_INDEX, path, &bytes);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND) {
+        return Status(PAIN_ERR_NOT_FOUND, fmt::format("Path '{}' does not exist", path));
+    }
     if (!status.ok()) {
         return status;
     }
     if (!entry->ParseFromString(bytes) || !entry->has_file_id()) {
-        return Status(EBADMSG, "Invalid path entry");
+        return Status(PAIN_ERR_INTERNAL, "Invalid path entry");
     }
     return Status::OK();
 }
 
 Status Namespace::create(std::string_view path, const proto::FileInfo& info) {
     if (path == "/") {
-        return Status(EISDIR, "Cannot create the root path");
+        return Status(PAIN_ERR_FAILED_PRECONDITION, "Cannot create the root path");
     }
     proto::DirEntry entry;
     auto status = find(path, &entry);
     if (status.ok()) {
-        return Status(EEXIST, "Path already exists");
+        return Status(PAIN_ERR_ALREADY_EXISTS, fmt::format("Path '{}' already exists", path));
     }
-    if (status.error_code() != ENOENT) {
+    if (status.error_code() != PAIN_ERR_NOT_FOUND) {
         return status;
     }
 
@@ -50,11 +54,14 @@ Status Namespace::lookup(std::string_view path, proto::FileInfo* info) const {
     }
     std::string bytes;
     status = _store.hget(FILE_INFO, common::from_proto(entry.file_id()).str(), &bytes);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND) {
+        return Status(PAIN_ERR_INTERNAL, fmt::format("Missing file metadata for path '{}'", path));
+    }
     if (!status.ok()) {
         return status;
     }
     if (!info->ParseFromString(bytes) || !info->has_file_id()) {
-        return Status(EBADMSG, "Invalid file metadata");
+        return Status(PAIN_ERR_INTERNAL, "Invalid file metadata");
     }
     return Status::OK();
 }
@@ -84,7 +91,7 @@ Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField
         }
         auto* entry = entries->Add();
         if (!entry->ParseFromString(it->value()) || !entry->has_file_id()) {
-            return Status(EBADMSG, "Invalid path entry");
+            return Status(PAIN_ERR_INTERNAL, "Invalid path entry");
         }
         entry->set_name(name);
     }

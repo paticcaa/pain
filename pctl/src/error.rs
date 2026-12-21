@@ -44,6 +44,12 @@ pub enum Error {
     #[error("{0}")]
     Failed(String),
     #[error("{message}")]
+    Core {
+        code: &'static str,
+        status: i32,
+        message: String,
+    },
+    #[error("{message}")]
     Startup { message: String, output: String },
     #[error("{reason}. Confirm with --confirm {target}")]
     Confirmation { reason: Impact, target: String },
@@ -63,12 +69,16 @@ impl Error {
             Self::Invalid(_) => "invalid_argument",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
+            Self::Core { code, .. } => code,
             Self::Confirmation { .. } => "confirmation_required",
             Self::Failed(_) | Self::Startup { .. } => "operation_failed",
             Self::Io(_) => "io_error",
             _ => "invalid_data",
         };
         let mut detail = json!({"code": code, "message": self.to_string()});
+        if let Self::Core { status, .. } = self {
+            detail["status"] = json!(status);
+        }
         if let Self::Startup { output, .. } = self {
             detail["output"] = json!(output);
         }
