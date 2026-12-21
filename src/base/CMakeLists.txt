@@ -5,6 +5,7 @@ add_target(pain_base
     FILES *.cc
     LINKS
         PUBLIC
+            pain::proto
             Boost::assert
             Boost::preprocessor
             unofficial::brpc::brpc

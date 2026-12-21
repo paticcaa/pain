@@ -14,11 +14,7 @@ namespace pain::yama {
 YAMA_METHOD(RegisterNode) {
     brpc::ClosureGuard guard(done);
     YAMA_SPAN(span, controller);
-    auto status = _topology.register_node(request->node());
-    common::set_rpc_status(cntl, status);
-    if (status.ok()) {
-        *response->mutable_node() = request->node();
-    }
+    common::set_rpc_status(cntl, _topology.register_node(request->node(), response->mutable_node()));
 }
 
 YAMA_METHOD(Heartbeat) {

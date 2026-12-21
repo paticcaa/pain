@@ -1,15 +1,16 @@
 syntax = "proto3";
 package pain.proto;
 
-message UUID {
-    uint64 low = 1;
-    uint64 high = 2;
+// The version is outside the fixed-width ID. Forward value without re-encoding
+// it.
+message FileID {
+    uint32 version = 1;
+    bytes value = 2;  // 16 bytes
 }
 
-message ObjectId {
-    uint32 reserved = 1;
-    uint32 partition_id = 2;
-    UUID uuid = 3;
+message ChunkID {
+    uint32 version = 1;
+    bytes value = 2;  // 24 bytes
 }
 
 message Pair {
@@ -29,7 +30,7 @@ enum ChunkState {
 };
 
 message ReplicaInfo {
-    UUID chunk_id = 1;
+    ChunkID chunk_id = 1;
     uint64 length = 2;
     Location location = 3;
 }
@@ -46,13 +47,14 @@ message ChunkConfig {
 }
 
 message ChunkInfo {
-    ObjectId chunk_id = 1;
+    uint32 pg_id = 1;
     uint64 index = 2;   // chunk index
     uint64 offset = 3;  // offset in file
     uint64 length = 4;  // length of chunk
     ChunkState state = 5;
     ChunkType type = 6;
     ChunkConfig config = 7;
+    // Each replica pairs its own ChunkID with its location.
     repeated ReplicaInfo replicas = 8;
 }
 
@@ -63,7 +65,7 @@ enum FileType {
 }
 
 message FileInfo {
-    ObjectId file_id = 1;
+    FileID file_id = 1;
     FileType type = 2;
     uint64 size = 3;
     uint64 atime = 4;
@@ -77,8 +79,8 @@ message FileInfo {
 }
 
 message DirEntry {
-    ObjectId file_id = 1;
-    ObjectId parent_file_id = 2;
+    FileID file_id = 1;
+    FileID parent_file_id = 2;
     string name = 3;
     FileType type = 4;
 }
@@ -89,12 +91,14 @@ message DirEntries {
 
 // A left-closed, right-open path range. Empty bounds mean infinity.
 message Partition {
-    uint32 id = 1;
-    string group = 2;
-    string start_key = 3;
-    string end_key = 4;
-    repeated string peers = 5;
+    uint32 cluster_id = 1;
+    uint32 pool_id = 2;
+    uint32 id = 3;
+    string group = 4;
+    string start_key = 5;
+    string end_key = 6;
+    repeated string peers = 7;
     // Observed, never persisted in the placement plan.
-    string leader = 6;
-    repeated string active_peers = 7;
+    string leader = 8;
+    repeated string active_peers = 9;
 }

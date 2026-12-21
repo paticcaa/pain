@@ -28,7 +28,8 @@ void PartitionManager::assign(const proto::Partition& partition) {
             run(stop);
         });
     }
-    if (!_replicas.contains(partition.id()) && _pending.try_emplace(partition.id(), partition).second) {
+    const auto key = common::partition_key(partition);
+    if (!_replicas.contains(key) && _pending.try_emplace(key, partition).second) {
         _queued.notify_one();
     }
 }
@@ -46,16 +47,14 @@ void PartitionManager::run(std::stop_token stop) {
             PLOG_ERROR(("desc", "failed to start partition")("group", partition.group())("error", status.error_str()));
         }
         lock.lock();
-        _pending.erase(partition.id());
+        _pending.erase(common::partition_key(partition));
     }
 }
 
 Status PartitionManager::start_replica(const proto::Partition& partition) {
     const auto& group = partition.group();
-    if (partition.id() == 0 || group.empty() ||
-        group.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
-            std::string::npos ||
-        !common::valid_partition_range(partition)) {
+    const auto key = common::partition_key(partition);
+    if (!key.valid() || group != key.group() || !common::valid_partition_range(partition)) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid partition assignment");
     }
     butil::EndPoint address;
@@ -80,7 +79,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     if (!status.ok()) {
         return status;
     }
-    boost::intrusive_ptr<Asura> asura = new Asura(store);
+    boost::intrusive_ptr<Asura> asura = new Asura(store, key);
     status = asura->load();
     if (!status.ok()) {
         return status;
@@ -90,7 +89,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
         return Status(PAIN_ERR_IO_ERROR, "Failed to start Raft group %s", group.c_str());
     }
     std::lock_guard lock(_mutex);
-    _replicas.emplace(partition.id(), Replica{partition, std::move(rsm)});
+    _replicas.emplace(key, Replica{partition, std::move(rsm)});
     return Status::OK();
 }
 
@@ -98,26 +97,30 @@ void PartitionManager::report(proto::yama::HeartbeatRequest* request) const {
     std::lock_guard lock(_mutex);
     for (const auto& [id, replica] : _replicas) {
         auto* report = request->add_replicas();
-        report->set_partition_id(id);
+        report->set_pool_id(id.pool_id);
+        report->set_partition_id(id.partition_id);
         report->set_leader(replica.rsm->is_leader());
     }
 }
 
-Status PartitionManager::lookup(uint32_t id, std::string_view path, common::RsmPtr* rsm) const {
+Status PartitionManager::lookup(common::PartitionKey key, std::string_view path, common::RsmPtr* rsm) const {
     std::string normalized;
     auto status = common::normalize_path(path, &normalized);
     if (!status.ok() || normalized != path) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected a canonical absolute path");
     }
     std::lock_guard lock(_mutex);
-    auto it = _replicas.find(id);
+    if (!key.valid()) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid cluster, pool or partition ID");
+    }
+    auto it = _replicas.find(key);
     if (it == _replicas.end()) {
-        return Status(PAIN_ERR_NOT_FOUND, "Partition %u is not hosted on this MS", id);
+        return Status(PAIN_ERR_NOT_FOUND, "Partition %s is not hosted on this MS", key.group().c_str());
     }
     const auto& replica = it->second;
     const auto& part = replica.partition;
     if (!common::partition_contains(part, path)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Path outside partition %u", id);
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Path outside partition %s", key.group().c_str());
     }
     if (!replica.rsm->is_leader()) {
         return Status(PAIN_ERR_STALE, "Partition leader changed");
@@ -131,7 +134,7 @@ void PartitionManager::stop() {
         _worker.request_stop();
         _worker.join();
     }
-    std::map<uint32_t, Replica> replicas;
+    std::map<common::PartitionKey, Replica> replicas;
     {
         std::lock_guard lock(_mutex);
         _pending.clear();

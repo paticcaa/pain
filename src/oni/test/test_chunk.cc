@@ -1,12 +1,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <pain/base/object_id.h>
 #include <algorithm>
 #include <future>
 #include <thread>
 #include <vector>
 #include "oni/chunk.h"
 #include "oni/mem_store.h"
+#include "oni/test/chunk_id.h"
 
 // NOLINTBEGIN(readability-magic-numbers)
 namespace {
@@ -43,10 +43,10 @@ protected:
 
 // 基础功能测试
 TEST_F(TestChunk, BasicCreate) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
     ASSERT_TRUE(chunk != nullptr);
 
@@ -56,13 +56,13 @@ TEST_F(TestChunk, BasicCreate) {
     ASSERT_FALSE(chunk->chunk_id().str().empty());
 }
 
-TEST_F(TestChunk, CreateWithUUID) {
-    ChunkOptions options;
+TEST_F(TestChunk, CreateWithID) {
+    ChunkOptions options{1};
     ChunkPtr chunk;
-    auto chunk_id = ObjectId::generate(0);
+    auto chunk_id = test_chunk_id();
 
     auto status = Chunk::create(options, _store, chunk_id, &chunk);
-    ASSERT_TRUE(status.ok()) << "Failed to create chunk with UUID: " << status.error_str();
+    ASSERT_TRUE(status.ok()) << "Failed to create chunk with ID: " << status.error_str();
     ASSERT_TRUE(chunk != nullptr);
 
     // 验证状态
@@ -71,31 +71,31 @@ TEST_F(TestChunk, CreateWithUUID) {
 }
 
 TEST_F(TestChunk, CreateMultipleChunks) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     std::vector<ChunkPtr> chunks;
 
     // 创建多个chunk
     for (int i = 0; i < 5; ++i) {
         ChunkPtr chunk;
-        auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+        auto status = Chunk::create(options, _store, test_chunk_id(i), &chunk);
         ASSERT_TRUE(status.ok()) << "Failed to create chunk " << i << ": " << status.error_str();
         ASSERT_TRUE(chunk != nullptr);
         chunks.push_back(chunk);
     }
 
-    // 验证所有chunk都有不同的UUID
+    // 验证所有chunk都有不同的ID
     std::set<std::string> chunk_ids;
     for (const auto& chunk : chunks) {
         chunk_ids.insert(chunk->chunk_id().str());
     }
-    ASSERT_EQ(chunk_ids.size(), 5) << "All chunks should have unique UUIDs";
+    ASSERT_EQ(chunk_ids.size(), 5) << "All chunks should have unique IDs";
 }
 
 TEST_F(TestChunk, BasicAppend) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 追加数据
@@ -108,10 +108,10 @@ TEST_F(TestChunk, BasicAppend) {
 }
 
 TEST_F(TestChunk, AppendMultipleTimes) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 多次追加数据
@@ -132,10 +132,10 @@ TEST_F(TestChunk, AppendMultipleTimes) {
 }
 
 TEST_F(TestChunk, AppendWithOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 追加数据到偏移量10
@@ -147,10 +147,10 @@ TEST_F(TestChunk, AppendWithOffset) {
 }
 
 TEST_F(TestChunk, BasicRead) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -167,10 +167,10 @@ TEST_F(TestChunk, BasicRead) {
 }
 
 TEST_F(TestChunk, ReadWithOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -187,10 +187,10 @@ TEST_F(TestChunk, ReadWithOffset) {
 }
 
 TEST_F(TestChunk, ReadPartialData) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -207,10 +207,10 @@ TEST_F(TestChunk, ReadPartialData) {
 }
 
 TEST_F(TestChunk, QueryAndSeal) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入一些数据
@@ -230,10 +230,10 @@ TEST_F(TestChunk, QueryAndSeal) {
 }
 
 TEST_F(TestChunk, SealEmptyChunk) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 直接密封空chunk
@@ -249,10 +249,10 @@ TEST_F(TestChunk, SealEmptyChunk) {
 
 // 边界情况测试
 TEST_F(TestChunk, AppendToSealedChunk) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 密封chunk
@@ -269,10 +269,10 @@ TEST_F(TestChunk, AppendToSealedChunk) {
 }
 
 TEST_F(TestChunk, AppendWithInvalidOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入一些数据
@@ -289,10 +289,10 @@ TEST_F(TestChunk, AppendWithInvalidOffset) {
 }
 
 TEST_F(TestChunk, AppendWithGap) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据到偏移量0
@@ -309,10 +309,10 @@ TEST_F(TestChunk, AppendWithGap) {
 }
 
 TEST_F(TestChunk, ReadBeyondFileSize) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入少量数据
@@ -329,10 +329,10 @@ TEST_F(TestChunk, ReadBeyondFileSize) {
 }
 
 TEST_F(TestChunk, ReadFromInvalidOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -349,10 +349,10 @@ TEST_F(TestChunk, ReadFromInvalidOffset) {
 }
 
 TEST_F(TestChunk, ReadZeroSize) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -368,10 +368,10 @@ TEST_F(TestChunk, ReadZeroSize) {
 }
 
 TEST_F(TestChunk, AppendEmptyData) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 追加空数据
@@ -384,10 +384,10 @@ TEST_F(TestChunk, AppendEmptyData) {
 }
 
 TEST_F(TestChunk, LargeDataHandling) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入大量数据
@@ -411,10 +411,10 @@ TEST_F(TestChunk, LargeDataHandling) {
 }
 
 TEST_F(TestChunk, AppendRequestQueueHandling) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据到偏移量0
@@ -432,10 +432,10 @@ TEST_F(TestChunk, AppendRequestQueueHandling) {
 }
 
 TEST_F(TestChunk, AppendRequestTimeout) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据到偏移量0
@@ -453,28 +453,28 @@ TEST_F(TestChunk, AppendRequestTimeout) {
 
 // 错误处理测试
 TEST_F(TestChunk, CreateWithNullChunk) {
-    ChunkOptions options;
+    ChunkOptions options{1};
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), nullptr);
+    auto status = Chunk::create(options, _store, test_chunk_id(), nullptr);
     ASSERT_FALSE(status.ok());
     ASSERT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_EQ(status.error_str(), "chunk is nullptr");
 }
 
 TEST_F(TestChunk, CreateWithNullStore) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, nullptr, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, nullptr, test_chunk_id(), &chunk);
     ASSERT_FALSE(status.ok());
     EXPECT_EQ(status.error_code(), PAIN_ERR_INVALID_ARGUMENT);
 }
 
 TEST_F(TestChunk, ReadWithNullBuffer) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据
@@ -489,10 +489,10 @@ TEST_F(TestChunk, ReadWithNullBuffer) {
 }
 
 TEST_F(TestChunk, QueryAndSealWithNullLength) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 使用空长度指针查询并密封
@@ -503,10 +503,10 @@ TEST_F(TestChunk, QueryAndSealWithNullLength) {
 
 // 并发测试
 TEST_F(TestChunk, ConcurrentAppends) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 并发写入数据
@@ -540,10 +540,10 @@ TEST_F(TestChunk, ConcurrentAppends) {
 }
 
 TEST_F(TestChunk, ConcurrentReads) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入一些数据
@@ -578,10 +578,10 @@ TEST_F(TestChunk, ConcurrentReads) {
 
 // 内存管理测试
 TEST_F(TestChunk, ReferenceCounting) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 验证引用计数
@@ -597,13 +597,13 @@ TEST_F(TestChunk, ReferenceCounting) {
 }
 
 TEST_F(TestChunk, MultipleChunkReferences) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     std::vector<ChunkPtr> chunks;
 
     // 创建多个chunk并保持引用
     for (int i = 0; i < 5; ++i) {
         ChunkPtr chunk;
-        auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+        auto status = Chunk::create(options, _store, test_chunk_id(i), &chunk);
         ASSERT_TRUE(status.ok()) << "Failed to create chunk " << i << ": " << status.error_str();
         chunks.push_back(chunk);
     }
@@ -620,10 +620,10 @@ TEST_F(TestChunk, MultipleChunkReferences) {
 
 // 状态转换测试
 TEST_F(TestChunk, StateTransitions) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 初始状态应该是 kOpen
@@ -639,10 +639,10 @@ TEST_F(TestChunk, StateTransitions) {
 }
 
 TEST_F(TestChunk, StateAfterOperations) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 执行一些操作后状态应该保持为 kOpen
@@ -660,10 +660,10 @@ TEST_F(TestChunk, StateAfterOperations) {
 
 // 边界值测试
 TEST_F(TestChunk, AppendAtMaxOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 尝试在最大偏移量处追加数据
@@ -674,10 +674,10 @@ TEST_F(TestChunk, AppendAtMaxOffset) {
 }
 
 TEST_F(TestChunk, ReadAtMaxOffset) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入一些数据
@@ -695,10 +695,10 @@ TEST_F(TestChunk, ReadAtMaxOffset) {
 
 // 特殊场景测试
 TEST_F(TestChunk, AppendRequestOrdering) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入数据到偏移量0
@@ -720,10 +720,10 @@ TEST_F(TestChunk, AppendRequestOrdering) {
 }
 
 TEST_F(TestChunk, ChunkOptionsAccess) {
-    ChunkOptions options;
+    ChunkOptions options{1};
     ChunkPtr chunk;
 
-    auto status = Chunk::create(options, _store, ObjectId::generate(0), &chunk);
+    auto status = Chunk::create(options, _store, test_chunk_id(), &chunk);
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 }
 

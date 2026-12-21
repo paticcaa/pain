@@ -20,7 +20,7 @@ protected:
     Future<Status> set_attr(FileHandlePtr fh, const char* key, const char* value) override;
     Future<Status> get_attr(FileHandlePtr fh, const char* key, std::string* value) override;
     Future<Status> list_attrs(FileHandlePtr fh, std::map<std::string, std::string>* attrs) override;
-    void for_each(std::function<void(const char* path)> cb) override;
+    Status for_each(std::function<void(const char* path)> cb) override;
 
 private:
     std::map<std::string, IOBuf> _files;

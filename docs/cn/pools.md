@@ -41,4 +41,4 @@ pctl --json pool show streams --cluster dev
 
 按 [C++ 接入示例](sdk/cpp/index.md)打开已有 Pool。也可直接在应用中调用 [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool) 建池。
 
-**重启前请注意**，目前 Yama 重启后会丢失 Pool 信息。重新创建同名 Pool 无法恢复原来的数据。停止实例前请查看[部署与运维](deployment.md)中的数据保留说明。
+**重启后沿用原有编号。** Pool 编号在集群内唯一，每个 Pool 的分片号都从 1 开始。排查 Raft 组时需要同时核对集群号、Pool 号和分片号。Yama 重启后需等待新的心跳与 Leader 报告。目录丢失时请恢复原数据，详见[部署与运维](deployment.md)。

@@ -11,6 +11,8 @@ class TestAsura : public ::testing::Test {
 public:
     pain::Status mkdir(const std::string& path, pain::proto::asura::MkdirResponse* response) {
         pain::proto::asura::MkdirRequest request;
+        request.set_cluster_id(1);
+        request.set_pool_id(1);
         request.set_partition_id(1);
         request.set_path(path);
         return pain::asura::call_rpc(
@@ -20,6 +22,8 @@ public:
     pain::Status
     open(const std::string& path, pain::proto::asura::OpenFlag flags, pain::proto::asura::OpenFileResponse* response) {
         pain::proto::asura::OpenFileRequest request;
+        request.set_cluster_id(1);
+        request.set_pool_id(1);
         request.set_partition_id(1);
         request.set_path(path);
         request.set_flags(flags);
@@ -29,6 +33,8 @@ public:
 
     pain::Status readdir(const std::string& path, pain::proto::asura::ReadDirResponse* response) {
         pain::proto::asura::ReadDirRequest request;
+        request.set_cluster_id(1);
+        request.set_pool_id(1);
         request.set_partition_id(1);
         request.set_path(path);
         return pain::asura::call_rpc(
@@ -128,7 +134,7 @@ TEST_F(TestAsura, CreateDirectoryAndFile) {
         status = open("/test/test.txt", pain::proto::asura::OpenFlag::OPEN_READ, &response);
         EXPECT_TRUE(status.ok()) << status.error_str() << "(" << status.error_code() << ")";
         std::cout << "response: " << response.DebugString() << std::endl;
-        EXPECT_TRUE(response.file_info().file_id() == file_info.file_id());
+        EXPECT_EQ(response.file_info().file_id().value(), file_info.file_id().value());
     }
 }
 
@@ -239,7 +245,10 @@ TEST_F(TestAsura, DirectCreationAndReplay) {
     const auto path = "/db/t042/wal";
     pain::proto::asura::OpenFileResponse created;
     ASSERT_TRUE(open(path, pain::proto::asura::OPEN_CREATE, &created).ok());
-    EXPECT_EQ(created.file_info().file_id().partition_id(), 1);
+    pain::FileID id;
+    ASSERT_TRUE(pain::common::from_proto(created.file_info().file_id(), &id).ok());
+    EXPECT_EQ(id.partition_id(), 1);
+    EXPECT_EQ(id.local_seq(), 1);
     pain::proto::asura::OpenFileResponse duplicate;
     EXPECT_EQ(open(path, pain::proto::asura::OPEN_CREATE, &duplicate).error_code(), pain::PAIN_ERR_ALREADY_EXISTS);
     _mock_asura.stop();
@@ -248,6 +257,22 @@ TEST_F(TestAsura, DirectCreationAndReplay) {
     pain::proto::asura::OpenFileResponse opened;
     ASSERT_TRUE(open(path, pain::proto::asura::OPEN_READ, &opened).ok());
     EXPECT_EQ(opened.file_info().SerializeAsString(), created.file_info().SerializeAsString());
+    pain::proto::asura::RemoveFileRequest remove;
+    remove.set_cluster_id(1);
+    remove.set_pool_id(1);
+    remove.set_partition_id(1);
+    remove.set_path(path);
+    pain::proto::asura::RemoveFileResponse removed;
+    ASSERT_TRUE(pain::asura::call_rpc(
+                    _mock_asura.group().c_str(), &pain::proto::asura::AsuraService::RemoveFile, &remove, &removed)
+                    .ok());
+    ASSERT_TRUE(_mock_asura.snapshot().ok());
+    _mock_asura.stop();
+    ASSERT_TRUE(_mock_asura.start().ok());
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    ASSERT_TRUE(open(path, pain::proto::asura::OPEN_CREATE, &opened).ok());
+    ASSERT_TRUE(pain::common::from_proto(opened.file_info().file_id(), &id).ok());
+    EXPECT_EQ(id.local_seq(), 2);
     pain::proto::asura::OpenFileResponse missing;
     EXPECT_EQ(open("/db", pain::proto::asura::OPEN_READ, &missing).error_code(), pain::PAIN_ERR_NOT_FOUND);
 }
@@ -258,6 +283,8 @@ TEST_F(TestAsura, RejectUnassignedPartition) {
     ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
     pain::proto::asura::OpenFileRequest request;
     request.set_path("/test");
+    request.set_cluster_id(1);
+    request.set_pool_id(1);
     request.set_partition_id(2);
     pain::proto::asura::OpenFileResponse response;
     auto status = pain::asura::call_rpc(

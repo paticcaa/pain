@@ -47,7 +47,11 @@ build/debug+asan/bin/pain_demo \
 
 示例只操作 Stream 的元数据。SDK 的 `Append` 和 `Read` 尚未实现，调用时会通过 `pain::Controller` 返回 `PAIN_ERR_UNIMPLEMENTED`。
 
-再次打开同一路径时添加 `--pain_demo_create=false`。无需先创建父目录。
+再次打开同一路径时添加 `--pain_demo_create=false`。无需先创建父目录。示例将 `FileStream::file_id()` 返回的 16 字节编号显示为 32 位十六进制字符串。重新打开同一文件沿用原编号，删除后重建同名文件会得到新编号。
+
+### 解析对象 ID
+
+`<pain/base/file_id.h>` 提供 [`pain::FileID`](api.md#fileid)，`<pain/base/chunk_id.h>` 提供 [`pain::ChunkID`](api.md#chunkid)。两者的 `str()` 分别输出 32 位和 48 位十六进制字符串。解析外部输入时用 `from_str(text, &id)`，检查返回的 `pain::Status` 后再使用结果。`from_str_or_die(text)` 直接返回 ID，输入无效时会终止进程，仅适合已知有效的常量。
 
 ## 打开 Stream 的代码片段
 

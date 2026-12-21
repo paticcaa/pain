@@ -79,8 +79,8 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 
 ## 切换注意事项
 
-新客户端会忽略旧服务端写在响应体里的错误，可能误判为成功。因此服务端和客户端需同步切换。删除 `header` 后保留原字段编号，其他业务字段不重新编号。
+新客户端会忽略旧服务端写在响应体里的错误，可能误判为成功。因此服务端和客户端需同步切换。引入[对象 ID](object-ids.md) 后，RPC 消息按新布局重新编号，移除旧 `header` 的字段占位。`errno.proto` 中的业务错误码保持不变。
 
 SDK 只在 Asura 因 Leader 变更、执行前拒绝请求时自动刷新并重试。心跳收到 `PAIN_ERR_STALE` 时，先停止旧副本，再重新核实成员身份。其他上下文的 `PAIN_ERR_STALE` 不能直接作为重试依据。
 
-`pctl` 与核心包使用管理 API 5。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。
+`pctl` 与核心包使用管理 API 6。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。

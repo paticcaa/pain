@@ -9,9 +9,11 @@
               ::google::protobuf::Closure* done) override
 
 namespace pain::oni {
+class Bank;
+
 class OniServiceImpl : public pain::proto::oni::OniService {
 public:
-    OniServiceImpl();
+    explicit OniServiceImpl(Bank& bank) : _bank(bank) {}
     ~OniServiceImpl() override = default;
     ONI_SERVICE_METHOD(CreateChunk);
     ONI_SERVICE_METHOD(AppendChunk);
@@ -20,6 +22,9 @@ public:
     ONI_SERVICE_METHOD(QueryChunk);
     ONI_SERVICE_METHOD(QueryAndSealChunk);
     ONI_SERVICE_METHOD(RemoveChunk);
+
+private:
+    Bank& _bank;
 };
 
 } // namespace pain::oni

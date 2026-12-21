@@ -2,8 +2,8 @@
 
 #include <bthread/mutex.h>
 #include <bthread/unstable.h>
+#include <pain/base/chunk_id.h>
 #include <pain/base/future.h>
-#include <pain/base/object_id.h>
 #include <pain/base/tracer.h>
 #include <pain/base/types.h>
 #include <pain/status.h>
@@ -20,9 +20,12 @@ void intrusive_ptr_release(Chunk* chunk);
 using ChunkPtr = boost::intrusive_ptr<Chunk>;
 
 // Store implementations report errno. Translate only errors from local chunk I/O.
-Status chunk_io_status(const Status& status, const ObjectId& id);
+Status chunk_io_status(const Status& status, const ChunkID& id);
 
-struct ChunkOptions {};
+struct ChunkOptions {
+    uint32_t cs_id = 0;
+    bool operator==(const ChunkOptions&) const = default;
+};
 
 enum class ChunkState {
     kInit = 0,
@@ -69,19 +72,23 @@ public:
     Chunk() = default;
     ~Chunk() = default;
 
-    static Status create(const ChunkOptions& options, StorePtr store, const ObjectId& chunk_id, ChunkPtr* chunk);
+    static Status create(const ChunkOptions& options, StorePtr store, const ChunkID& chunk_id, ChunkPtr* chunk);
 
-    const ObjectId& chunk_id() const {
+    static Status recover(const ChunkOptions& options, StorePtr store, const ChunkID& chunk_id, ChunkPtr* chunk);
+
+    const ChunkID& chunk_id() const {
         return _chunk_id;
     }
     Status append(const IOBuf& buf, uint64_t offset);
     Status query_and_seal(uint64_t* length);
     Status read(uint64_t offset, uint64_t size, IOBuf* buf) const;
     uint64_t size() const {
+        std::lock_guard lock(_mutex);
         return _size;
     }
 
     ChunkState state() const {
+        std::lock_guard lock(_mutex);
         return _state;
     }
 
@@ -104,7 +111,7 @@ private:
         }
     }
 
-    ObjectId _chunk_id;
+    ChunkID _chunk_id;
     uint64_t _size = 0;
     ChunkState _state = ChunkState::kInit;
     std::atomic<int> _use_count = 0;

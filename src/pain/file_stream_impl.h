@@ -1,8 +1,5 @@
 #pragma once
-#include <list>
 
-#include <pain/base/uuid.h>
-#include "pain/chunk.h"
 #include "pain/proto/common.pb.h"
 #include "pain/proto/pain.pb.h"
 
@@ -26,7 +23,6 @@ private:
     friend class Pool;
     FileStreamImpl() = default;
     proto::FileInfo _file_info;
-    std::string _file_id;
 };
 
 } // namespace pain

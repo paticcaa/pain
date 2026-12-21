@@ -1,4 +1,5 @@
 #include "oni/chunk.h"
+#include <butil/big_endian.h>
 #include <fcntl.h>
 #include <pain/base/plog.h>
 #include <cerrno>
@@ -9,8 +10,22 @@
 #include "oni/macro.h"
 
 namespace pain::oni {
+namespace {
+// Only the filename uses hex. The record holds the exact wire bytes after
+// the format version and the owning server number, both in network order.
+constexpr size_t PREFIX_SIZE = 2 * sizeof(uint32_t);
+constexpr size_t HEADER_SIZE = PREFIX_SIZE + ChunkID::SIZE;
 
-Status chunk_io_status(const Status& status, const ObjectId& id) {
+std::string header(const ChunkOptions& options, const ChunkID& id) {
+    std::string bytes(PREFIX_SIZE, '\0');
+    butil::WriteBigEndian(bytes.data(), OBJECT_ID_VERSION);
+    butil::WriteBigEndian(bytes.data() + sizeof(uint32_t), options.cs_id);
+    bytes.append(id.bytes());
+    return bytes;
+}
+} // namespace
+
+Status chunk_io_status(const Status& status, const ChunkID& id) {
     if (status.ok()) {
         return Status::OK();
     }
@@ -86,7 +101,7 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
         return status;
     }
 
-    auto status = chunk_io_status(_fh->append(offset, buf).get(), _chunk_id);
+    auto status = chunk_io_status(_fh->append(HEADER_SIZE + offset, buf).get(), _chunk_id);
 
     if (!status.ok()) {
         return status;
@@ -105,7 +120,7 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
                            std::format("invalid offset at {}@{}, current size:{}", rq->offset, rq->buf.size(), _size)));
             }
         } else if (rq->offset == _size) {
-            auto status = chunk_io_status(_fh->append(rq->offset, rq->buf).get(), _chunk_id);
+            auto status = chunk_io_status(_fh->append(HEADER_SIZE + rq->offset, rq->buf).get(), _chunk_id);
             if (status.ok()) {
                 _size += rq->buf.size();
             }
@@ -126,16 +141,16 @@ Status Chunk::query_and_seal(uint64_t* length) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "length is nullptr");
     }
     std::lock_guard lock(_mutex);
-    auto status = chunk_io_status(_fh->seal().get(), _chunk_id);
-    if (!status.ok()) {
-        return status;
+    if (_state != ChunkState::kSealed) {
+        auto status = chunk_io_status(_fh->seal().get(), _chunk_id);
+        if (!status.ok()) {
+            return status;
+        }
+        _state = ChunkState::kSealed;
+        _fh.reset();
     }
-    status = chunk_io_status(_fh->size(length).get(), _chunk_id);
-    if (!status.ok()) {
-        return status;
-    }
-    _state = ChunkState::kSealed;
-    return status;
+    *length = _size;
+    return Status::OK();
 }
 
 Status Chunk::read(uint64_t offset, uint64_t size, IOBuf* buf) const {
@@ -153,16 +168,19 @@ Status Chunk::read(uint64_t offset, uint64_t size, IOBuf* buf) const {
     if (!status.ok()) {
         return chunk_io_status(status, _chunk_id);
     }
-    return chunk_io_status(fh->read(offset, size, buf).get(), _chunk_id);
+    return chunk_io_status(fh->read(HEADER_SIZE + offset, size, buf).get(), _chunk_id);
 }
 
-Status Chunk::create(const ChunkOptions& options, StorePtr store, const ObjectId& chunk_id, ChunkPtr* chunk) {
+Status Chunk::create(const ChunkOptions& options, StorePtr store, const ChunkID& chunk_id, ChunkPtr* chunk) {
     SPAN(span);
     if (chunk == nullptr) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "chunk is nullptr");
     }
     if (store == nullptr) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "store is nullptr");
+    }
+    if (chunk_id.pg_id() == 0 || options.cs_id == 0) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk and CS identities are required");
     }
     auto c = ChunkPtr(new Chunk());
     c->_chunk_id = chunk_id;
@@ -173,14 +191,58 @@ Status Chunk::create(const ChunkOptions& options, StorePtr store, const ObjectId
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }
+    IOBuf record;
+    record.append(header(options, chunk_id));
+    status = c->_fh->append(0, record).get();
+    if (!status.ok()) {
+        store->remove(chunk_id.str().c_str()).get();
+        return chunk_io_status(status, chunk_id);
+    }
     c->_state = ChunkState::kOpen;
-    status = c->_fh->size(&c->_size).get();
+    *chunk = std::move(c);
+    return Status::OK();
+}
 
+Status Chunk::recover(const ChunkOptions& options, StorePtr store, const ChunkID& chunk_id, ChunkPtr* chunk) {
+    // Reads open their own handle. Release this one when verification finishes
+    // so startup does not need an open descriptor for every recovered replica.
+    FileHandlePtr fh;
+    auto status = store->open(chunk_id.str().c_str(), O_RDONLY, &fh).get();
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }
-
-    *chunk = c;
+    uint64_t size = 0;
+    status = fh->size(&size).get();
+    if (!status.ok()) {
+        return chunk_io_status(status, chunk_id);
+    }
+    if (size < HEADER_SIZE) {
+        return Status(PAIN_ERR_IO_ERROR, "Truncated chunk header");
+    }
+    IOBuf record;
+    status = fh->read(0, HEADER_SIZE, &record).get();
+    if (!status.ok()) {
+        return chunk_io_status(status, chunk_id);
+    }
+    const auto bytes = record.to_string();
+    if (bytes.size() != HEADER_SIZE) {
+        return Status(PAIN_ERR_IO_ERROR, "Short chunk header read");
+    }
+    uint32_t version = 0;
+    butil::ReadBigEndian(bytes.data(), &version);
+    if (version != OBJECT_ID_VERSION) {
+        return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported chunk header version");
+    }
+    if (bytes != header(options, chunk_id)) {
+        return Status(PAIN_ERR_FAILED_PRECONDITION, "Chunk header does not match the server or filename");
+    }
+    auto c = ChunkPtr(new Chunk());
+    c->_chunk_id = chunk_id;
+    c->_options = options;
+    c->_store = std::move(store);
+    c->_size = size - HEADER_SIZE;
+    c->_state = ChunkState::kSealed;
+    *chunk = std::move(c);
     return Status::OK();
 }
 

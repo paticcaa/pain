@@ -5,6 +5,7 @@
 #include <map>
 #include <thread>
 #include "common/cluster/heartbeat.h"
+#include "common/cluster/range.h"
 #include "common/rsm/rsm.h"
 
 namespace pain::asura {
@@ -18,7 +19,7 @@ public:
 
     void assign(const proto::Partition& partition) override;
     void report(proto::yama::HeartbeatRequest* request) const override;
-    Status lookup(uint32_t id, std::string_view path, common::RsmPtr* rsm) const;
+    Status lookup(common::PartitionKey key, std::string_view path, common::RsmPtr* rsm) const;
     void stop() override;
 
 private:
@@ -34,8 +35,8 @@ private:
     std::string _data_path;
     int _election_timeout_ms;
     mutable bthread::Mutex _mutex;
-    std::map<uint32_t, Replica> _replicas;
-    std::map<uint32_t, proto::Partition> _pending;
+    std::map<common::PartitionKey, Replica> _replicas;
+    std::map<common::PartitionKey, proto::Partition> _pending;
     std::condition_variable_any _queued;
     std::jthread _worker;
 };

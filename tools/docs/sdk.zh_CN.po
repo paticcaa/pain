@@ -120,6 +120,14 @@ msgstr "释放本地句柄。其他客户端仍可使用这个 Pool。"
 msgid "A stream opened by `Pool::open`. Manage the handle with `std::unique_ptr<pain::FileStream>`."
 msgstr "通过 `Pool::open` 打开的 Stream。用 `std::unique_ptr<pain::FileStream>` 管理句柄。"
 
+#. FileStream::file_id
+msgid "Get the file identity captured when this stream was opened."
+msgstr "获取打开该 Stream 时记录的文件编号。"
+
+#. FileStream::file_id
+msgid "The 16-byte `FileID`, still available after `close()`."
+msgstr "16 字节的 `FileID`，调用 `close()` 后仍可获取。"
+
 #. FileStream::close
 msgid "Release the stream state and preserve the path. After closing, the caller still owns the handle and must destroy it."
 msgstr "释放 Stream 内部状态并保留路径。显式关闭后，调用方仍需销毁句柄对象。"
@@ -127,6 +135,186 @@ msgstr "释放 Stream 内部状态并保留路径。显式关闭后，调用方�
 #. FileStream::~FileStream
 msgid "Close the stream and destroy its handle."
 msgstr "关闭 Stream 并销毁句柄。"
+
+#. FileID
+msgid "A 16-byte file identity in big-endian order. It records the cluster, pool, creation partition and local sequence. The ID stays with the file when its serving partition changes. A default-constructed ID is invalid."
+msgstr "文件的 16 字节大端序标识，由集群号、Pool 号、创建分片号和分片内序号组成。负责该文件的分片变更时，ID 保持不变。默认构造的 ID 无效。"
+
+#. FileID::MAX_PARTITION
+msgid "Largest nonzero creation partition number."
+msgstr "创建分片号的最大值，分片号从 1 开始。"
+
+#. FileID::MAX_LOCAL_SEQ
+msgid "Last sequence number a partition can allocate without carrying into the partition number."
+msgstr "分片可分配的最大序号。达到上限后禁止向分片号进位。"
+
+#. FileID::SIZE, ChunkID::SIZE
+msgid "Encoded length in bytes, excluding the format version."
+msgstr "编码后的字节数，不含格式版本。"
+
+#. FileID::make
+msgid "Encode an allocated file identity with the reserved byte set to zero."
+msgstr "将已分配的文件编号编码为 ID，预留字节置零。"
+
+#. FileID::make
+msgid "Nonzero cluster number."
+msgstr "非零集群号。"
+
+#. FileID::make
+msgid "Nonzero pool number within the cluster."
+msgstr "集群内的非零 Pool 号。"
+
+#. FileID::make
+msgid "Creation partition number from 1 through `MAX_PARTITION`."
+msgstr "创建分片号，范围为 1 至 `MAX_PARTITION`。"
+
+#. FileID::make
+msgid "Sequence allocated by that partition from 1 through `MAX_LOCAL_SEQ`."
+msgstr "该分片分配的序号，范围为 1 至 `MAX_LOCAL_SEQ`。"
+
+#. FileID::make, FileID::parse, FileID::from_str, ChunkID::make, ChunkID::parse, ChunkID::from_str
+msgid "Non-null output pointer. The value changes only on success."
+msgstr "非空输出指针。仅在成功时修改指向的值。"
+
+#. FileID::make
+msgid "OK on success, `PAIN_ERR_RESOURCE_EXHAUSTED` on sequence overflow or `PAIN_ERR_INVALID_ARGUMENT` for invalid arguments."
+msgstr "成功时返回 OK，序号溢出时返回 `PAIN_ERR_RESOURCE_EXHAUSTED`，参数无效时返回 `PAIN_ERR_INVALID_ARGUMENT`。"
+
+#. FileID::parse, ChunkID::parse
+msgid "Decode the binary representation after checking the enclosing record's format version."
+msgstr "调用方先检查外层记录的格式版本，再用此方法解码二进制 ID。"
+
+#. FileID::parse
+msgid "Exactly 16 bytes, without a version prefix."
+msgstr "恰好 16 字节，不带版本前缀。"
+
+#. FileID::parse, ChunkID::parse
+msgid "OK on success, `PAIN_ERR_UNIMPLEMENTED` for an unsupported file ID extension or `PAIN_ERR_INVALID_ARGUMENT` for invalid arguments."
+msgstr "成功时返回 OK，文件 ID 包含不支持的扩展时返回 `PAIN_ERR_UNIMPLEMENTED`，参数无效时返回 `PAIN_ERR_INVALID_ARGUMENT`。"
+
+#. FileID::from_str, ChunkID::from_str
+msgid "Parse the hexadecimal representation of an ID from external input."
+msgstr "从外部输入解析十六进制 ID。"
+
+#. FileID::from_str, FileID::from_str_or_die
+msgid "Exactly 32 hexadecimal digits, without a prefix or separators."
+msgstr "恰好 32 位十六进制数字，不带前缀或分隔符。"
+
+#. FileID::from_str, ChunkID::from_str
+msgid "The binary parser's status, or `PAIN_ERR_INVALID_ARGUMENT` for malformed text."
+msgstr "二进制解码的状态。文本格式错误时返回 `PAIN_ERR_INVALID_ARGUMENT`。"
+
+#. FileID::from_str_or_die, ChunkID::from_str_or_die
+msgid "Parse a trusted constant. Invalid input terminates the process. Use `from_str` for external input."
+msgstr "解析可信常量。输入无效时会终止进程。处理外部输入请用 `from_str`。"
+
+#. FileID::from_str_or_die, ChunkID::from_str_or_die
+msgid "The decoded ID."
+msgstr "解码后的 ID。"
+
+#. FileID::cluster_id
+msgid "The cluster number."
+msgstr "集群号。"
+
+#. FileID::pool_id
+msgid "The pool number within the cluster."
+msgstr "集群内的 Pool 号。"
+
+#. FileID::partition_id
+msgid "The creation partition number. Use the current partition table for routing."
+msgstr "创建文件时的分片号。路由请使用当前分片表。"
+
+#. FileID::local_seq
+msgid "The 40-bit sequence assigned by the creation partition."
+msgstr "创建分片分配的 40 位序号。"
+
+#. FileID::bytes
+msgid "A non-owning view of the 16 encoded bytes. Keep the ID alive and unchanged while using the view."
+msgstr "指向 16 字节编码数据的非持有视图。使用期间请保持 ID 对象存活且内容不变。"
+
+#. FileID::str
+msgid "The ID as 32 lowercase hexadecimal digits."
+msgstr "由 32 位小写十六进制数字组成的 ID 字符串。"
+
+#. FileID::operator==, FileID::operator<=>, ChunkID::operator==, ChunkID::operator<=>
+msgid "ID to compare with this one."
+msgstr "参与比较的另一个 ID。"
+
+#. FileID::operator==, ChunkID::operator==
+msgid "True if all encoded bytes match."
+msgstr "所有编码字节都相同时返回 true。"
+
+#. FileID::operator<=>, ChunkID::operator<=>
+msgid "The lexicographic ordering of the encoded bytes."
+msgstr "按编码字节的字典序比较所得的结果。"
+
+#. ChunkID
+msgid "A 24-byte identity for one replica or erasure-coded shard. Its 16-byte `FileID` prefix is followed by the chunk index, placement group and replica index in big-endian order. A default-constructed ID is invalid."
+msgstr "单个副本或纠删码分片的 24 字节标识。前 16 字节为 `FileID`，随后按大端序存放文件内的 Chunk 序号、放置组号和副本索引。默认构造的 ID 无效。"
+
+#. ChunkID::MAX_PG
+msgid "Largest nonzero placement group number."
+msgstr "放置组号的最大值，放置组号从 1 开始。"
+
+#. ChunkID::MAX_REPLICAS
+msgid "Maximum number of replica or shard positions in a placement group."
+msgstr "每个放置组可容纳的副本或纠删码分片数量上限。"
+
+#. ChunkID::make
+msgid "Encode the identity of one replica using a placement chosen by the metadata server."
+msgstr "根据元数据服务选定的放置方案，为单个副本编码 ID。"
+
+#. ChunkID::make
+msgid "Valid identity of the owning file."
+msgstr "所属文件的有效标识。"
+
+#. ChunkID::make
+msgid "Zero-based logical chunk index within the file, up to `UINT32_MAX`."
+msgstr "文件内从 0 开始的逻辑 Chunk 序号，最大为 `UINT32_MAX`。"
+
+#. ChunkID::make
+msgid "Placement group number from 1 through `MAX_PG`."
+msgstr "放置组号，范围为 1 至 `MAX_PG`。"
+
+#. ChunkID::make
+msgid "Zero-based position in the group, strictly below `MAX_REPLICAS`."
+msgstr "组内从 0 开始的位置，必须小于 `MAX_REPLICAS`。"
+
+#. ChunkID::make
+msgid "OK on success, `PAIN_ERR_RESOURCE_EXHAUSTED` on index overflow or `PAIN_ERR_INVALID_ARGUMENT` for invalid arguments."
+msgstr "成功时返回 OK，Chunk 序号溢出时返回 `PAIN_ERR_RESOURCE_EXHAUSTED`，参数无效时返回 `PAIN_ERR_INVALID_ARGUMENT`。"
+
+#. ChunkID::parse
+msgid "Exactly 24 bytes, without a version prefix."
+msgstr "恰好 24 字节，不带版本前缀。"
+
+#. ChunkID::from_str, ChunkID::from_str_or_die
+msgid "Exactly 48 hexadecimal digits, without a prefix or separators."
+msgstr "恰好 48 位十六进制数字，不带前缀或分隔符。"
+
+#. ChunkID::file_id
+msgid "A copy of the owning file's identity."
+msgstr "所属文件标识的副本。"
+
+#. ChunkID::chunk_index
+msgid "The zero-based logical chunk index within the file."
+msgstr "文件内从 0 开始的逻辑 Chunk 序号。"
+
+#. ChunkID::pg_id
+msgid "The 24-bit placement group number."
+msgstr "24 位放置组号。"
+
+#. ChunkID::replica_index
+msgid "The replica or shard position in the group. A disk number is assigned separately."
+msgstr "副本或纠删码分片在组内的位置。磁盘号单独分配。"
+
+#. ChunkID::bytes
+msgid "A non-owning view of the 24 encoded bytes. Keep the ID alive and unchanged while using the view."
+msgstr "指向 24 字节编码数据的非持有视图。使用期间请保持 ID 对象存活且内容不变。"
+
+#. ChunkID::str
+msgid "The ID as 48 lowercase hexadecimal digits."
+msgstr "由 48 位小写十六进制数字组成的 ID 字符串。"
 
 #. Controller
 msgid "Per-call settings, attachments and result. Use one controller per in-flight call."
@@ -191,3 +379,7 @@ msgstr "释放缓冲区。控制器销毁后，指向这些缓冲区的引用失
 #. Status
 msgid "The result of a filesystem or pool operation. Check `status.ok()` before using output pointers. On failure, branch on `status.error_code()` and use `status.error_str()` for diagnostics. Pain uses codes 20000–29999 from `pain::ErrorCode`. RPC and system errors retain their original codes."
 msgstr "文件系统或 Pool 的操作结果。使用输出指针前先检查 `status.ok()`。失败时根据 `status.error_code()` 决定如何处理，用 `status.error_str()` 获取诊断信息。Pain 使用 `pain::ErrorCode` 中的 20000–29999 号段。RPC 和系统错误保留原码。"
+
+#. OBJECT_ID_VERSION
+msgid "Format version carried alongside binary file and chunk IDs in RPC and storage records."
+msgstr "RPC 和存储记录在二进制文件 ID 和 Chunk ID 之外单独携带的格式版本。"

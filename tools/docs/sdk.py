@@ -102,7 +102,7 @@ def public_members(owner, decl, source):
 def entries(headers=HEADERS):
     parser = Parser(CPP)
     groups = {}
-    for path in sorted(headers.glob("*.h")):
+    for path in sorted([*headers.glob("*.h"), *headers.glob("base/*_id.h")]):
         root = parser.parse(path.read_bytes()).root_node
         if root.has_error:
             raise PluginError(f"Cannot parse {path}")
@@ -110,24 +110,30 @@ def entries(headers=HEADERS):
             if ns.type != "namespace_definition" or ns.child_by_field_name("name").text != b"pain":
                 continue
             for decl in ns.child_by_field_name("body").named_children:
-                if decl.type in ("namespace_definition", "comment"):
+                if decl.type in ("namespace_definition", "comment", "static_assert_declaration"):
                     continue
-                alias = decl.type == "alias_declaration"
-                if not alias:
-                    if decl.type not in ("class_specifier", "struct_specifier"):
-                        raise PluginError(f"{path}: unsupported SDK declaration {decl.text!r}")
-                    if not decl.child_by_field_name("body"):  # forward declaration
-                        continue
-                name = decl.child_by_field_name("name").text.decode()
+                record = decl.type in ("class_specifier", "struct_specifier")
+                if record and not decl.child_by_field_name("body"):  # forward declaration
+                    continue
+                if record or decl.type == "alias_declaration":
+                    name = decl.child_by_field_name("name")
+                elif decl.type == "declaration" and any(child.text == b"constexpr" for child in decl.named_children):
+                    items = decl.children_by_field_name("declarator")
+                    if len(items) != 1 or items[0].type != "init_declarator":
+                        raise PluginError(f"{path}: expected a single named SDK constant")
+                    name = items[0].child_by_field_name("declarator")
+                else:
+                    raise PluginError(f"{path}: unsupported SDK declaration {decl.text!r}")
+                name = name.text.decode()
                 comments = documentation(decl, path)
                 if comments is None:
                     continue
-                groups[name] = [Entry(name, path, decl.text.decode() if alias else "", comments)]
-                if not alias:
+                groups[name] = [Entry(name, path, "" if record else decl.text.decode(), comments)]
+                if record:
                     members = public_members(name, decl, path)
                     groups[name].extend(sorted(members, key=lambda m: "::~" in m.name))
     # Follow the order in which an application acquires handles.
-    order = ["FileSystem", "PoolOptions", "Pool", "FileStream", "Controller", "Status"]
+    order = ["FileSystem", "PoolOptions", "Pool", "FileStream", "FileID", "ChunkID", "Controller", "Status"]
     return [entry for name in dict.fromkeys([*order, *groups]) for entry in groups.get(name, [])]
 
 

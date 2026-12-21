@@ -1,29 +1,36 @@
 #include <gtest/gtest.h>
-#include "pain/proto/common.pb.h"
 #include "common/object_id_util.h"
 
-// NOLINTBEGIN(readability-magic-numbers)
+namespace pain::common {
 
-namespace {
-using namespace pain;
-using namespace pain::common;
+TEST(ObjectID, VersionedWireFormatPreservesEveryByte) {
+    FileID file;
+    ASSERT_TRUE(FileID::make(1, 2, 3, 4, &file).ok());
+    proto::FileID record;
+    FileID decoded;
+    EXPECT_EQ(from_proto(record, &decoded).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    to_proto(file, &record);
+    EXPECT_EQ(record.value(), file.bytes());
+    ASSERT_TRUE(from_proto(record, &decoded).ok());
+    EXPECT_EQ(decoded, file);
+    record.set_version(OBJECT_ID_VERSION + 1);
+    EXPECT_EQ(from_proto(record, &decoded).error_code(), PAIN_ERR_UNIMPLEMENTED);
 
-TEST(ObjectIdUtil, ToProto) {
-    ObjectId obj(123, UUID::from_str_or_die("050e8400-0000-0000-0000-000000000000"));
-    auto proto = to_proto(obj);
-    EXPECT_EQ(proto.partition_id(), 123);
-    EXPECT_EQ(proto.uuid().high(), 0);
-    EXPECT_EQ(proto.uuid().low(), 0x840e05);
+    ChunkID chunk;
+    ASSERT_TRUE(ChunkID::make(file, 0, 1, 0, &chunk).ok());
+    proto::ChunkID replica;
+    to_proto(chunk, &replica);
+    EXPECT_EQ(replica.value(), chunk.bytes());
+    ChunkID copy;
+    ASSERT_TRUE(from_proto(replica, &copy).ok());
+    EXPECT_EQ(chunk, copy);
+    replica.mutable_value()->at(sizeof(uint64_t)) = 1;
+    proto::ChunkID forwarded;
+    ASSERT_TRUE(forwarded.ParseFromString(replica.SerializeAsString()));
+    EXPECT_EQ(forwarded.value(), replica.value());
+    EXPECT_EQ(from_proto(forwarded, &copy).error_code(), PAIN_ERR_UNIMPLEMENTED);
+    replica.set_version(OBJECT_ID_VERSION + 1);
+    EXPECT_EQ(from_proto(replica, &copy).error_code(), PAIN_ERR_UNIMPLEMENTED);
 }
 
-TEST(ObjectIdUtil, FromProto) {
-    proto::ObjectId proto;
-    proto.set_partition_id(123);
-    to_proto(UUID::from_str_or_die("050e8400-0000-0000-0000-000000000000"), proto.mutable_uuid());
-    auto obj = from_proto(proto);
-    EXPECT_EQ(obj.partition_id(), 123);
-    EXPECT_EQ(obj.uuid().str(), "050e8400-0000-0000-0000-000000000000");
-}
-} // namespace
-
-// NOLINTEND(readability-magic-numbers)
+} // namespace pain::common

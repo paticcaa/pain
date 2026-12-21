@@ -60,9 +60,8 @@ public:
             BRANCH(SealChunk)
             BRANCH(SealAndNewChunk)
         default:
-            BOOST_ASSERT_MSG(false, fmt::format("unknown op type: {}", op_type).c_str());
+            return nullptr;
         }
-        return nullptr;
     }
 };
 

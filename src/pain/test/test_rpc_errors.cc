@@ -33,7 +33,7 @@ TEST(RpcErrors, WaitingForPlacementAndCallingYamaHaveDifferentTimeouts) {
                         proto::yama::CreatePoolResponse* response,
                         google::protobuf::Closure* done) override {
             brpc::ClosureGuard guard(done);
-            response->mutable_pool()->set_id("original");
+            response->mutable_pool()->set_id(1);
         }
         void GetPool(google::protobuf::RpcController* controller,
                      const proto::yama::GetPoolRequest* request,
@@ -41,7 +41,7 @@ TEST(RpcErrors, WaitingForPlacementAndCallingYamaHaveDifferentTimeouts) {
                      google::protobuf::Closure* done) override {
             brpc::ClosureGuard guard(done);
             if (request->name() == "replaced") {
-                response->mutable_pool()->set_id("replacement");
+                response->mutable_pool()->set_id(2);
                 return;
             }
             static_cast<brpc::Controller*>(controller)->SetFailed(brpc::ERPCTIMEDOUT, "GetPool RPC timeout");
@@ -66,7 +66,7 @@ TEST(RpcErrors, WaitingForPlacementAndCallingYamaHaveDifferentTimeouts) {
     EXPECT_EQ(pool, nullptr);
 
     proto::yama::Pool waiting;
-    waiting.set_id("original");
+    waiting.set_id(1);
     status = fs->wait_for_pool("pending", waiting, std::chrono::steady_clock::now());
     EXPECT_EQ(status.error_code(), PAIN_ERR_TIMEOUT);
     EXPECT_THAT(status.error_str(), testing::HasSubstr("pending"));

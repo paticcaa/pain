@@ -1,6 +1,6 @@
 //! Durable catalog. Hold the catalog lock only for topology changes, never
 //! while waiting for cluster readiness. Each cluster has its own lock.
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 use crate::model::{
     Cluster, Deployment, Instance, Layout, Machine, Role, SCHEMA_VERSION, Settings, check_ip,
     default_ip, now, validate_counts, validate_machines, validate_name,
@@ -233,6 +233,31 @@ impl Store {
         Ok(reserved)
     }
 
+    // The caller holds the catalog lock. Reserve the number before publishing a
+    // draft. Deleted clusters and interrupted creations must never free an ID.
+    fn allocate_cluster_id(&self) -> Result<u32> {
+        let path = self.home.join("cluster-sequence.json");
+        let last: u32 = match read_json(&path)? {
+            Some(previous) => previous,
+            None if self.names()?.is_empty() => 0,
+            None => return Err(Error::Failed("Missing cluster ID sequence".into())),
+        };
+        if self.readable()?.iter().any(|e| e.config.cluster_id > last) {
+            return Err(Error::Failed(
+                "Cluster ID sequence is behind the catalog".into(),
+            ));
+        }
+        let id = last.checked_add(1).ok_or_else(|| {
+            Error::from_status(
+                ErrorCode::PainErrResourceExhausted as i32,
+                "Cluster IDs exhausted".into(),
+            )
+        })?;
+        write_json(&path, &id)?;
+        File::open(&self.home)?.sync_all()?;
+        Ok(id)
+    }
+
     pub fn configure(&self, name: &str, settings: Settings, source: Option<&str>) -> Result<Entry> {
         validate_name(name)?;
         let _catalog = lock(&self.directory())?;
@@ -275,6 +300,10 @@ impl Store {
             schema: SCHEMA_VERSION,
             created_at: current.map_or_else(now, |c| c.created_at),
             deployment_id,
+            cluster_id: match current {
+                Some(old) => old.cluster_id,
+                None => self.allocate_cluster_id()?,
+            },
             machines,
             tracing: settings
                 .tracing

@@ -61,6 +61,34 @@ fn version_reports_each_package_without_a_core() {
 }
 
 #[test]
+fn cluster_ids_survive_edits_and_are_not_recycled() {
+    let cat = Catalog::new();
+    let first = cat.draft()["config"]["cluster_id"].as_u64().unwrap();
+    assert!(first > 0);
+    let edited = cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
+    assert_eq!(edited["config"]["cluster_id"], first);
+    let copy = cat.ok(&["cluster", "copy", "dev", "copy"]);
+    let copied = copy["config"]["cluster_id"].as_u64().unwrap();
+    assert!(copied > first);
+    for name in ["dev", "copy"] {
+        cat.ok(&["cluster", "delete", name, "--confirm", name]);
+    }
+    assert!(cat.draft()["config"]["cluster_id"].as_u64().unwrap() > copied);
+    let sequence = cat.0.path().join("cluster-sequence.json");
+    std::fs::write(&sequence, "0").unwrap();
+    cat.fails(&["cluster", "copy", "dev", "stale"], "operation_failed");
+    std::fs::remove_file(&sequence).unwrap();
+    cat.fails(&["cluster", "copy", "dev", "missing"], "operation_failed");
+    std::fs::write(&sequence, u32::MAX.to_string()).unwrap();
+    let exhausted = cat.fails(&["cluster", "copy", "dev", "full"], "conflict");
+    assert_eq!(exhausted["status"], 20009);
+    assert_eq!(
+        std::fs::read_to_string(sequence).unwrap(),
+        u32::MAX.to_string()
+    );
+}
+
+#[test]
 fn invalid_input_returns_structured_errors_without_creating_clusters() {
     let cat = Catalog::new();
     cat.fails(&["cluster", "show", "missing"], "not_found");
@@ -185,9 +213,9 @@ fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
     let draft = cat.draft();
     let path = cat.0.path().join("clusters/dev/cluster.toml");
     let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(draft["config"]["schema"], 2);
+    assert_eq!(draft["config"]["schema"], 3);
     assert_eq!(draft["config"]["machines"][0]["host"], "127.0.0.1");
-    for key in ["deployment_id", "machines", "machine"] {
+    for key in ["deployment_id", "cluster_id", "machines", "machine"] {
         let mut incomplete = config.clone();
         if key == "machine" {
             incomplete["instances"].as_array_mut().unwrap()[0]
@@ -377,7 +405,7 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
     let config = cat.0.path().join("clusters/future/cluster.toml");
     let content = fs::read_to_string(&config)
         .unwrap()
-        .replace("schema = 2", "schema = 99");
+        .replace("schema = 3", "schema = 99");
     fs::write(config, content).unwrap();
     let list = cat.ok(&["cluster", "list"]);
     assert_eq!(list["clusters"][0]["name"], "dev");

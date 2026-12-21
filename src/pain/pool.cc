@@ -1,6 +1,6 @@
 #include <braft/route_table.h>
 #include <fcntl.h>
-#include <pain/base/object_id.h>
+#include <pain/base/file_id.h>
 #include <pain/file_stream.h>
 #include <pain/file_stream_impl.h>
 #include <pain/pool.h>
@@ -9,6 +9,7 @@
 #include <fmt/ranges.h>
 #include "asura/sdk/rpc_client.h"
 #include "common/cluster/range.h"
+#include "common/object_id_util.h"
 
 namespace pain {
 namespace {
@@ -22,6 +23,8 @@ Status call(const proto::yama::Pool& routes, const char* path, Method method, Re
     if (part == nullptr) {
         return Status(PAIN_ERR_INTERNAL, "No partition for path '%s' in pool '%s'", path, routes.name().c_str());
     }
+    request->set_cluster_id(routes.cluster_id());
+    request->set_pool_id(routes.id());
     request->set_partition_id(part->id());
     return asura::call_rpc(part->group().c_str(), method, request, response);
 }
@@ -35,6 +38,11 @@ Status Pool::from_routes(proto::yama::Pool&& routes, Pool** pool) {
         return Status(PAIN_ERR_UNAVAILABLE, "Pool %s is not ready", routes.name().c_str());
     }
     for (const auto& part : routes.partitions()) {
+        const auto key = common::partition_key(part);
+        if (!key.valid() || key.cluster_id != routes.cluster_id() || key.pool_id != routes.id() ||
+            key.group() != part.group()) {
+            return Status(PAIN_ERR_INTERNAL, "Invalid pool partition identity");
+        }
         auto peers = fmt::format("{}", fmt::join(part.peers(), ","));
         if (braft::rtb::update_configuration(part.group(), peers) != 0 ||
             braft::rtb::update_leader(part.group(), braft::PeerId(part.leader())) != 0) {
@@ -64,15 +72,20 @@ Status Pool::open(const char* path, int flags, FileStream** file_stream) {
 
     PLOG_DEBUG(("desc", "open file")("file_info", response.file_info().DebugString()));
 
-    auto file_info = response.file_info();
+    FileID file_id;
+    status = common::from_proto(response.file_info().file_id(), &file_id);
+    if (!status.ok()) {
+        return status;
+    }
+    if (file_id.cluster_id() != _routes->cluster_id() || file_id.pool_id() != _routes->id()) {
+        return Status(PAIN_ERR_STALE, "File belongs to a different cluster or pool");
+    }
     auto file_stream_impl = new FileStreamImpl();
-    file_stream_impl->_file_info = file_info;
-    UUID uuid(file_info.file_id().uuid().high(), file_info.file_id().uuid().low());
-    ObjectId id(file_info.file_id().partition_id(), uuid);
-    file_stream_impl->_file_id = id.str();
+    file_stream_impl->_file_info.Swap(response.mutable_file_info());
 
     auto fs = new FileStream();
     fs->_impl = file_stream_impl;
+    fs->_file_id = file_id;
     *file_stream = fs;
     return Status::OK();
 }

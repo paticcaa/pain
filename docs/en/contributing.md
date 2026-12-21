@@ -77,7 +77,7 @@ The [official docs](https://paticcaa.github.io/pain/en/) cover the product, depl
 
 - Keep guides in `docs/cn/` and `docs/en/` in sync. The Chinese home page lives at `docs/index.md`. Register matching paths in `mkdocs.yml`. Home links use navigation titles and each page’s `description` and `icon`.
 - Group SDK docs by language. Native C++ lives under `sdk/cpp/`. Add C, Python and Rust to the site when usable interfaces and examples are available.
-- Write English `///` comments immediately above public declarations in `include/pain/*.h`. Document named parameters with `@param` and non-void results with `@return` for each overload. Describe ownership and preconditions. Use a standalone `/// @internal` for internal entry points. The generator excludes private and deleted members.
+- Write English `///` comments immediately above public declarations in `include/pain/*.h` and `include/pain/base/*_id.h`. Document named parameters with `@param` and non-void results with `@return` for each overload. Describe ownership and preconditions. Use a standalone `/// @internal` for internal entry points. The generator excludes private and deleted members.
 - After changing comments, use the Python environment below to run `python3 tools/docs/sdk.py`. Fill in `msgstr` in the [Chinese catalog](../../tools/docs/sdk.zh_CN.po). Stale translations, mismatched parameters and changed code spans fail the build. For behavior changes, update comments and tests together and review the semantics.
 - The examples come from the paired `//! [tracing]` and `//! [open-stream]` markers in [pain_demo](../../src/examples/pain_demo/demo.cc). Validate example changes with `./z.py install`, `./z.py build pain_demo` and `./z.py test test_pctl_integration` in that order.
 

@@ -11,7 +11,8 @@ namespace pain::asura {
 
 class Asura : public common::Container {
 public:
-    explicit Asura(common::StorePtr store) : _store(std::move(store)) {}
+    static constexpr int32_t OP_VERSION = 2;
+    Asura(common::StorePtr store, common::PartitionKey partition) : _store(std::move(store)), _partition(partition) {}
 
     Status load();
     Status save_snapshot(std::string_view path, std::vector<std::string>* files) override;
@@ -22,59 +23,66 @@ public:
     }
 
     template <typename Request, typename Response>
-    Status process(int32_t version, const Request* request, Response* response, int64_t index) {
-        if (version != 1) {
-            return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation version");
+    common::ApplyResult process(int32_t version, const Request* request, Response* response, int64_t index) {
+        if (version != OP_VERSION) {
+            return {Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation version"), true};
         }
         // Read-only operations run directly on the committed state.
         if (index == 0) {
-            return execute(Namespace(*_store), *request, response);
+            return execute(Namespace(*_store, _partition), *request, response);
         }
         if (index <= _applied_index) {
-            return Status::OK();
+            return {};
         }
 
         auto txn = _store->begin_txn();
         if (!txn) {
-            return Status(PAIN_ERR_IO_ERROR, "Cannot start metadata transaction");
+            return {Status(PAIN_ERR_IO_ERROR, "Cannot start metadata transaction"), true};
         }
-        auto status = execute(Namespace(*txn), *request, response);
+        auto result = execute(Namespace(*txn, _partition), *request, response);
+        if (!result.status.ok()) {
+            auto rollback = txn->rollback();
+            return rollback.ok() ? result : common::ApplyResult::storage(rollback);
+        }
+        auto status = txn->hset(META_KEY, APPLIED_INDEX_KEY, std::to_string(index));
         if (status.ok()) {
-            status = txn->hset(META_KEY, APPLIED_INDEX_KEY, std::to_string(index));
-        }
-        if (!status.ok()) {
+            status = txn->commit();
+        } else {
             txn->rollback();
-            return status;
         }
-        status = txn->commit();
         if (status.ok()) {
             _applied_index = index;
         }
-        return status;
+        return common::ApplyResult::storage(status);
     }
 
 private:
-    static Status execute(Namespace ns,
-                          const proto::asura::store::CreateFileRequest& request,
-                          proto::asura::store::CreateFileResponse* response);
-    static Status execute(Namespace ns,
-                          const proto::asura::store::CreateDirRequest& request,
-                          proto::asura::store::CreateDirResponse* response);
-    static Status execute(Namespace ns,
-                          const proto::asura::store::GetFileInfoRequest& request,
-                          proto::asura::store::GetFileInfoResponse* response);
-    static Status execute(Namespace ns,
-                          const proto::asura::store::ReadDirRequest& request,
-                          proto::asura::store::ReadDirResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::CreateFileRequest& request,
+                                       proto::asura::store::CreateFileResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::CreateDirRequest& request,
+                                       proto::asura::store::CreateDirResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::GetFileInfoRequest& request,
+                                       proto::asura::store::GetFileInfoResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::ReadDirRequest& request,
+                                       proto::asura::store::ReadDirResponse* response);
+
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::RemoveFileRequest& request,
+                                       proto::asura::store::RemoveFileResponse* response);
 
     template <typename Request, typename Response>
-    static Status execute(Namespace, const Request&, Response*) {
-        return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation");
+    static common::ApplyResult execute(Namespace, const Request&, Response*) {
+        return {Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation"), true};
     }
 
     static constexpr std::string_view META_KEY = "meta";
     static constexpr std::string_view APPLIED_INDEX_KEY = "applied_index";
     common::StorePtr _store;
+    const common::PartitionKey _partition;
     int64_t _applied_index = 0;
 };
 

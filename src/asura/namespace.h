@@ -1,6 +1,8 @@
 #pragma once
 
 #include "pain/proto/common.pb.h"
+#include "common/cluster/range.h"
+#include "common/rsm/apply_result.h"
 #include "common/store.h"
 
 namespace pain::asura {
@@ -9,17 +11,20 @@ namespace pain::asura {
 // Mutations run inside the caller's Raft apply transaction.
 class Namespace {
 public:
-    explicit Namespace(common::Store& store) : _store(store) {}
+    Namespace(common::Store& store, common::PartitionKey partition) : _store(store), _partition(partition) {}
 
-    Status create(std::string_view path, const proto::FileInfo& info);
+    Status last_sequence(uint64_t* sequence) const;
+    common::ApplyResult create(std::string_view path, proto::FileInfo* info);
     Status lookup(std::string_view path, proto::FileInfo* info) const;
-    Status remove(std::string_view path);
+    common::ApplyResult remove(std::string_view path);
     Status list(std::string_view path, google::protobuf::RepeatedPtrField<proto::DirEntry>* entries) const;
     bool empty() const;
 
 private:
     Status find(std::string_view path, proto::DirEntry* entry) const;
+    Status decode_entry(std::string_view bytes, proto::DirEntry* entry) const;
     common::Store& _store;
+    common::PartitionKey _partition;
 };
 
 } // namespace pain::asura

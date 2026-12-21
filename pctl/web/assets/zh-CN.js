@@ -139,7 +139,7 @@ export default {
   memberCounts: (replicas, leaders) => `${replicas} 副本 · ${leaders} Leader`,
   externalMembers: '外部成员',
   externalHint: '这些成员已在 RS 注册，进程由外部管理。',
-  dataWarning: 'Yama 重启后需要重新建池，旧 Pool 的数据无法通过新 Pool 访问。Oni 停止或重启后会丢失内存数据。',
+  dataWarning: 'Yama 重启后会恢复成员和 Pool 分配记录。Oni 停止或重启后会丢失内存数据。',
 
   editCluster: '编辑集群',
   nameExample: '例如 dev 或 staging',
@@ -275,8 +275,8 @@ export default {
   confirmStop: '确认停止该集群？',
   confirmInstance: (action, id) => `确认${action}进程 ${id}？操作期间该实例将不可用。`,
   impact: {
-    stop_cluster: ({cluster, active}) => `将停止集群 ${cluster} 的 ${active} 个活动进程。Yama 的成员和 Pool 路由、Oni 的内存数据将丢失。`,
-    stop_yama: ({cluster, instance}) => `停止或重启 ${cluster} 的 ${instance} 会丢失成员和全部 Pool 路由。重新启动后需重新创建 Pool，旧数据无法通过新 Pool 访问。`,
+    stop_cluster: ({cluster, active}) => `将停止集群 ${cluster} 的 ${active} 个活动进程。Yama 将保留成员和 Pool 分配记录，Oni 的内存数据将丢失。`,
+    stop_yama: ({cluster, instance}) => `停止或重启 ${cluster} 的 ${instance} 会暂时中断 Pool 路由查询。重启后需等待成员心跳和分片 Leader 就绪。`,
     stop_oni: ({cluster, instance}) => `停止或重启 ${cluster} 的 ${instance} 会丢失该进程中的全部内存数据。`,
     unknown_quorum: ({cluster, instance}) => `无法从 Yama 确认 ${cluster} 的分片多数派，停止 ${instance} 可能影响可用性。`,
     lose_quorum: ({cluster, instance, affected}) => `停止 ${cluster} 的 ${instance} 后，${affected} 个分片将无法维持 Raft 多数派。`,

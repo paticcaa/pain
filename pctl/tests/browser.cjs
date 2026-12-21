@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:5}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:6}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -239,7 +239,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:5}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:6}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
@@ -684,7 +684,7 @@ async function verify(page) {
     await page.getByRole('tab',{name:'进程管理'}).click();
     await page.locator('#query').fill('');
     await processAction('重启','yama-1');
-    await modal.getByText(/丢失成员和全部 Pool 路由/).waitFor();
+    await modal.getByText(/暂时中断 Pool 路由查询/).waitFor();
     assert(await button('确认操作',modal).isDisabled());
     await button('取消',modal).click();
     await button('日志',row('yama-1')).click();
@@ -732,7 +732,7 @@ async function verify(page) {
     await choose(page.locator('#role'),'');
     await shot('running-en');
     await processAction('Restart','yama-1');
-    await modal.getByText(/yama-1 in dev will erase membership and all pool routes/).waitFor();
+    await modal.getByText(/yama-1 in dev will temporarily interrupt pool route lookups/).waitFor();
     assert(await button('Confirm',modal).isDisabled());
     await button('Cancel',modal).click();
     await language('zh-CN');

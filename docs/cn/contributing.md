@@ -74,7 +74,7 @@
 
 - 在 `docs/cn/` 和 `docs/en/` 同步维护指南。中文首页在 `docs/index.md`。在 `mkdocs.yml` 登记相同的页面路径，首页使用导航标题和各页的 `description`、`icon`。
 - SDK 按语言组织。原生 C++ 对应 `sdk/cpp/`。C、Python 和 Rust 在有可用接口和示例后再加入官网。
-- 直接在 `include/pain/*.h` 的公开声明上方写英文 `///` 注释。每个重载都要用 `@param` 描述具名参数，非空返回值用 `@return`。注明句柄归属和调用条件。内部入口用独立的 `/// @internal` 标记，私有和已删除的方法自动排除。
+- 直接在 `include/pain/*.h` 和 `include/pain/base/*_id.h` 的公开声明上方写英文 `///` 注释。每个重载都要用 `@param` 描述具名参数，非空返回值用 `@return`。注明句柄归属和调用条件。内部入口用独立的 `/// @internal` 标记，私有和已删除的方法自动排除。
 - 更新注释后，在下方的 Python 环境运行 `python3 tools/docs/sdk.py`，补齐 [中文译文](../../tools/docs/sdk.zh_CN.po) 中的 `msgstr`。原文、参数或代码标识不匹配会导致构建失败。行为改动需要同步更新注释和测试，并通过评审确认语义。
 - 追踪和打开文件的示例直接取自 [pain_demo](../../src/examples/pain_demo/demo.cc) 中成对的 `//! [tracing]` 和 `//! [open-stream]` 标记之间的代码。改动示例后，用 `./z.py install`、`./z.py build pain_demo`、`./z.py test test_pctl_integration` 依次验证。
 

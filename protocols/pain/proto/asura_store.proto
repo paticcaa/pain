@@ -5,13 +5,12 @@ import "pain/proto/common.proto";
 
 message CreateFileRequest {
     string path = 1;
-    ObjectId file_id = 2;
-    uint64 atime = 3;
-    uint64 mtime = 4;
-    uint64 ctime = 5;
-    uint32 mode = 6;
-    uint32 uid = 7;
-    uint32 gid = 8;
+    uint64 atime = 2;
+    uint64 mtime = 3;
+    uint64 ctime = 4;
+    uint32 mode = 5;
+    uint32 uid = 6;
+    uint32 gid = 7;
 }
 
 message CreateFileResponse {
@@ -28,13 +27,12 @@ message GetFileInfoResponse {
 
 message CreateDirRequest {
     string path = 1;
-    ObjectId dir_id = 2;
-    uint64 atime = 3;
-    uint64 mtime = 4;
-    uint64 ctime = 5;
-    uint32 mode = 6;
-    uint32 uid = 7;
-    uint32 gid = 8;
+    uint64 atime = 2;
+    uint64 mtime = 3;
+    uint64 ctime = 4;
+    uint32 mode = 5;
+    uint32 uid = 6;
+    uint32 gid = 7;
 }
 
 message CreateDirResponse {
@@ -49,7 +47,9 @@ message ReadDirResponse {
     repeated DirEntry entries = 1;
 }
 
-message RemoveFileRequest {}
+message RemoveFileRequest {
+    string path = 1;
+}
 
 message RemoveFileResponse {}
 

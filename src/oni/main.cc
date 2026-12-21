@@ -6,6 +6,7 @@
 
 DEFINE_string(pain_oni_listen_address, "127.0.0.1:8101", "ChunkServer (CS) listen address");
 DEFINE_int32(pain_oni_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
+DEFINE_string(pain_oni_store, "memory://", "Chunk store URI (memory:// or local://path)");
 DEFINE_string(pain_oni_log_level, "debug", "Log level");
 DEFINE_validator(pain_oni_log_level, pain::common::set_log_level);
 
@@ -20,13 +21,15 @@ int main(int argc, char* argv[]) {
         LOG(ERROR) << status;
         return -1;
     }
-    status = pain::oni::Bank::instance().load();
+    pain::oni::Bank bank(
+        pain::oni::Store::create(FLAGS_pain_oni_store.c_str()), heartbeat.cluster_id(), heartbeat.node_id());
+    status = bank.load();
     if (!status.ok()) {
-        LOG(ERROR) << "Failed to load bank";
+        LOG(ERROR) << "Failed to load bank: " << status;
         return -1;
     }
 
-    pain::oni::OniServiceImpl oni_service_impl;
+    pain::oni::OniServiceImpl oni_service_impl(bank);
 
     brpc::Server server;
     if (server.AddService(&oni_service_impl, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {

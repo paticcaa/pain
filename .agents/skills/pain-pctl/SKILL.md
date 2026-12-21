@@ -58,7 +58,7 @@ pctl --json cluster show dev
 
 ## 风险与验证
 
-- 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 只在内存中保存成员和 Pool 路由，重启后 pctl 按配置重新注册成员，旧 Pool 无法恢复。Oni 停止或重启会丢失内存数据。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
+- 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理端的 cluster-sequence.json 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
 - 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
 - 如果 `error.impact.kind` 为 `upgrade_agents`，核对管理端、目标构建及各机的地址、原构建和 `archive` 中的旧部署 ID。版本号相同也可能是不同构建。向用户说明管理服务将重启，已停止且占用所需端口的旧部署会移入备份。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。用 `cluster events` 检查各机结果和备份路径。不要自动接管其他管理端或手动清空 Agent 目录。
 - 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时查看 `deployment.error`、`deployment.output` 和对应实例的两类日志，定位原因后才重试。

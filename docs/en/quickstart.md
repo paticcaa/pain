@@ -52,7 +52,7 @@ Look for `opened streams /db/t042/wal` both times. The first command requires a 
 
 ## Stop the test cluster
 
-Yama loses pool routes on restart and Oni loses its in-memory data on shutdown. Only stop this test cluster when you are done with its data.
+Yama restores pool routes from disk on restart. The default Oni store loses its in-memory data on shutdown. Deleting this test cluster removes its data and configuration.
 
 ```bash
 pctl cluster stop dev --confirm dev

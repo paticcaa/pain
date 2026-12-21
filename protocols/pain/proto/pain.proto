@@ -1,4 +1,3 @@
-
 syntax = "proto3";
 package pain.proto;
 
@@ -7,8 +6,7 @@ option cc_generic_services = true;
 message AppendRequest {}
 
 message AppendResponse {
-    reserved 1;
-    uint64 offset = 2;
+    uint64 offset = 1;
 }
 
 message ReadRequest {
@@ -16,9 +14,7 @@ message ReadRequest {
     uint32 length = 2;
 }
 
-message ReadResponse {
-    reserved 1;
-}
+message ReadResponse {}
 
 service FileService {
     rpc Append(AppendRequest) returns (AppendResponse);

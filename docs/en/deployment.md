@@ -29,7 +29,7 @@ Use `pctl web status` to find the console and `pctl web stop` to stop it. Stoppi
 
 ## Select a package
 
-Use matching pctl and core packages (management API 5). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+Use matching pctl and core packages (management API 6). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
 
 The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
 
@@ -75,6 +75,10 @@ Start with the deployment steps, initialization state and member heartbeats. For
 
 pctl uses `~/deployment/pain` by default. Set `PCTL_HOME` before starting the console or pass `--home` to the CLI to choose another directory. Keep the setting consistent across commands.
 
-**Yama keeps membership and pool placement in memory.** After Yama restarts, pctl registers the configured members again and initializes an empty cluster. A pool recreated with the same name uses new Raft groups and cannot recover the old pool. Oni also loses in-memory data on shutdown. Review the affected instances before confirming a stop. Deleting a cluster removes its configuration, binaries, logs and data.
+**Keep the original Yama catalog.** Yama persists the cluster number, member IDs, initialization state, pool plans and allocation counters in its instance's `data/` directory. A restart changes the heartbeat session. Wait for new heartbeats and Raft leaders before accessing the pools. If the catalog is missing, restore it along with the corresponding Asura state. A stand-alone Yama needs `--pain_yama_cluster_id` on every start and `--pain_yama_create_if_missing` only on first deployment.
+
+pctl reserves a positive 32-bit cluster number in `PCTL_HOME/cluster-sequence.json` when it creates or copies a cluster. Keep the sequence file even after deleting a cluster. Separate managers have independent number spaces. Coordinate numbers across deployments that need to recognize each other's IDs. Schema 3 configurations and the new wire and disk formats require a coordinated upgrade. The current release has no in-place migration from UUID-based metadata.
+
+Oni's default `memory://` store loses data on shutdown. With `local://data`, it validates each record's ID and owner and reopens existing replicas as sealed. A repeated create for the same ID and server preserves the payload. Deleting a cluster removes its configuration, binaries, logs and data.
 
 See the [detailed Chinese operations guide](../cn/deployment.md) for agent recovery, monitoring and the full command reference.
