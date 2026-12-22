@@ -7,20 +7,26 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: toolchain
+      shell: bash
       run: |
         .github/scripts/install-deps.sh
+        # vcpkg includes its CMake version and the compiler in package ABIs.
+        baseline=$(jq -er '."builtin-baseline"' vcpkg.json)
+        git clone --no-checkout https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+        git -C "$RUNNER_TEMP/vcpkg" checkout --detach "$baseline"
+        echo "compiler=$(git hash-object /usr/bin/g++-13)" >> "$GITHUB_OUTPUT"
         mkdir -p build/vcpkg-cache
         {
           echo "CC=gcc-13"
           echo "CXX=g++-13"
-          echo "VCPKG_ROOT="
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg"
           echo "VCPKG_DEFAULT_BINARY_CACHE=$GITHUB_WORKSPACE/build/vcpkg-cache"
         } >> "$GITHUB_ENV"
     - uses: actions/cache@v6
       with:
         path: build/vcpkg-cache
-        key: vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-${{ hashFiles('vcpkg*.json', 'CMakePresets.json', 'ports/**') }}
+        key: vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('vcpkg*.json', 'CMakePresets.json', 'ports/**') }}
         restore-keys: |
           vcpkg-ubuntu24-gcc13-${{ inputs.packages }}-
           vcpkg-ubuntu24-gcc13-
