@@ -38,4 +38,4 @@ ScopeExit<std::decay_t<FunctionType>> operator+(ScopeGuardOnExit, FunctionType&&
 
 } // namespace pain
 
-#define SCOPE_EXIT auto BOOST_PP_CAT(__scope_exit_, __LINE__) = pain::ScopeGuardOnExit() + [&]() noexcept
+#define SCOPE_EXIT auto BOOST_PP_CAT(scope_exit_, __LINE__) = pain::ScopeGuardOnExit() + [&]() noexcept

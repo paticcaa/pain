@@ -51,7 +51,9 @@ To open the same path again, add `--pain_demo_create=false`. You can omit parent
 
 ### Parse object IDs
 
-Use `<pain/base/file_id.h>` for [`pain::FileID`](api.md#fileid) and `<pain/base/chunk_id.h>` for [`pain::ChunkID`](api.md#chunkid). Their `str()` methods produce 32 and 48 hexadecimal digits respectively. For external input, call `from_str(text, &id)` and check the returned `pain::Status` before using the result. Reserve `from_str_or_die(text)` for trusted constants. It returns the ID directly and terminates the process on invalid input.
+Use `<pain/base/file_id.h>` for [`pain::FileID`](api.md#fileid) and `<pain/base/chunk_id.h>` for [`pain::ChunkID`](api.md#chunkid). Their `to_string()` methods produce strings of 32 and 48 hexadecimal digits respectively. `as_bytes()` returns a read-only view of the encoded bytes. Keep the ID alive and unchanged while using the view.
+
+For external input, call `from_str(text, &id)` and check the returned `pain::Status` before using the result. Reserve `from_str_or_die(text)` for trusted constants. It returns the ID directly and terminates the process on invalid input.
 
 ## Code for opening a stream
 

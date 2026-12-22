@@ -45,19 +45,19 @@ Status FileID::parse(std::string_view bytes, FileID* result) {
 }
 
 uint32_t FileID::cluster_id() const {
-    return id_codec::read<uint32_t>(bytes(), 0);
+    return id_codec::read<uint32_t>(as_bytes(), 0);
 }
 uint32_t FileID::pool_id() const {
-    return id_codec::read<uint32_t>(bytes(), kPoolOffset);
+    return id_codec::read<uint32_t>(as_bytes(), kPoolOffset);
 }
 uint32_t FileID::partition_id() const {
-    return id_codec::read<uint16_t>(bytes(), kSeqOffset + 1);
+    return id_codec::read<uint16_t>(as_bytes(), kSeqOffset + 1);
 }
 uint64_t FileID::local_seq() const {
-    return id_codec::read<uint64_t>(bytes(), kSeqOffset) & kMaxLocalSeq;
+    return id_codec::read<uint64_t>(as_bytes(), kSeqOffset) & kMaxLocalSeq;
 }
-std::string FileID::str() const {
-    return id_codec::hex_encode(bytes());
+std::string FileID::to_string() const {
+    return id_codec::hex_encode(as_bytes());
 }
 Status FileID::from_str(std::string_view text, FileID* result) {
     return id_codec::hex_decode(text, result);

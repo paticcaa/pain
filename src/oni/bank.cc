@@ -19,7 +19,7 @@ Status Bank::load() {
         if (!status.ok()) {
             return status;
         }
-        if (path != id.str() || id.file_id().cluster_id() != _cluster_id) {
+        if (path != id.to_string() || id.file_id().cluster_id() != _cluster_id) {
             return Status(PAIN_ERR_FAILED_PRECONDITION, "Unexpected chunk path '%s'", path.c_str());
         }
         ChunkPtr chunk;
@@ -59,7 +59,7 @@ Status Bank::get_chunk(ChunkID chunk_id, ChunkPtr* chunk) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
-        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.str().c_str());
+        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.to_string().c_str());
     }
     *chunk = it->second;
     return Status::OK();
@@ -69,9 +69,9 @@ Status Bank::remove_chunk(ChunkID chunk_id) {
     std::unique_lock lock(_mutex);
     auto it = _chunks.find(chunk_id);
     if (it == _chunks.end()) {
-        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.str().c_str());
+        return Status(PAIN_ERR_NOT_FOUND, "Chunk '%s' not found", chunk_id.to_string().c_str());
     }
-    auto status = _store->remove(chunk_id.str().c_str()).get();
+    auto status = _store->remove(chunk_id.to_string().c_str()).get();
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }

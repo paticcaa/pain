@@ -128,7 +128,7 @@ TEST_F(TestNamespace, SequenceCommitsWithEntryAndSurvivesDeletion) {
     txn = _store->begin_txn();
     Namespace retry(*txn, kKey);
     ASSERT_TRUE(retry.create("/x", &file).status.ok());
-    EXPECT_EQ(file.file_id().value(), original.bytes());
+    EXPECT_EQ(file.file_id().value(), original.as_bytes());
     EXPECT_EQ(retry.create("/x", &file).status.error_code(), PAIN_ERR_ALREADY_EXISTS);
     ASSERT_TRUE(retry.remove("/x").status.ok());
     ASSERT_TRUE(txn->commit().ok());
@@ -192,7 +192,7 @@ TEST_F(TestNamespace, SequenceExhaustionAndWrongPartitionFailClosed) {
     EXPECT_TRUE(ns.lookup("/last", &file).ok());
     EXPECT_EQ(create(Namespace(*txn, {1, 2, 4}), "/elsewhere").error_code(), PAIN_ERR_INTERNAL);
     EXPECT_TRUE(Namespace(*txn, {1, 2, 4}).lookup("/last", &file).ok());
-    EXPECT_EQ(file.file_id().value(), id.bytes());
+    EXPECT_EQ(file.file_id().value(), id.as_bytes());
     EXPECT_EQ(Namespace(*txn, {1, 3, 3}).lookup("/last", &file).error_code(), PAIN_ERR_INTERNAL);
 }
 

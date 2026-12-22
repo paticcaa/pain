@@ -8,12 +8,12 @@ namespace pain::common {
 
 inline void to_proto(const FileID& id, proto::FileID* out) {
     out->set_version(kObjectIdVersion);
-    out->set_value(id.bytes().data(), id.bytes().size());
+    out->set_value(id.as_bytes().data(), id.as_bytes().size());
 }
 
 inline void to_proto(const ChunkID& id, proto::ChunkID* out) {
     out->set_version(kObjectIdVersion);
-    out->set_value(id.bytes().data(), id.bytes().size());
+    out->set_value(id.as_bytes().data(), id.as_bytes().size());
 }
 
 inline Status from_proto(const proto::FileID& in, FileID* out) {

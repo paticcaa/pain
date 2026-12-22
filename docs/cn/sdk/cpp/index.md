@@ -51,7 +51,9 @@ build/debug+asan/bin/pain_demo \
 
 ### 解析对象 ID
 
-`<pain/base/file_id.h>` 提供 [`pain::FileID`](api.md#fileid)，`<pain/base/chunk_id.h>` 提供 [`pain::ChunkID`](api.md#chunkid)。两者的 `str()` 分别输出 32 位和 48 位十六进制字符串。解析外部输入时用 `from_str(text, &id)`，检查返回的 `pain::Status` 后再使用结果。`from_str_or_die(text)` 直接返回 ID，输入无效时会终止进程，仅适合已知有效的常量。
+`<pain/base/file_id.h>` 提供 [`pain::FileID`](api.md#fileid)，`<pain/base/chunk_id.h>` 提供 [`pain::ChunkID`](api.md#chunkid)。`to_string()` 分别生成 32 位和 48 位十六进制字符串。`as_bytes()` 返回原始编码的只读视图，使用视图期间请保持 ID 存活且不变。
+
+解析外部输入时用 `from_str(text, &id)`，检查返回的 `pain::Status` 后再使用结果。`from_str_or_die(text)` 直接返回 ID，输入无效时会终止进程，仅适合已知有效的常量。
 
 ## 打开 Stream 的代码片段
 

@@ -24,7 +24,7 @@ public:
         return *reinterpret_cast<const uint64_t*>(data + 8); // NOLINT
     }
 
-    static bool valid(std::string_view uuid) {
+    static bool is_valid(std::string_view uuid) {
         // such as: 73404092-a3c7-471c-8364-10e96c1dada1
         constexpr size_t kUuidLength = 36U;
         if (uuid.length() != kUuidLength) {
@@ -49,7 +49,7 @@ public:
     }
 
     static std::optional<UUID> from_str(std::string_view str) {
-        if (!valid(str)) {
+        if (!is_valid(str)) {
             return std::nullopt;
         }
 
@@ -58,7 +58,7 @@ public:
     }
 
     static UUID from_str_or_die(std::string_view str) {
-        BOOST_ASSERT_MSG(valid(str), fmt::format("Invalid UUID string: {}", str).c_str());
+        BOOST_ASSERT_MSG(is_valid(str), fmt::format("Invalid UUID string: {}", str).c_str());
         auto uuid = UUIDv4::UUID::fromStrFactory(str.data());
         return UUID(uuid);
     }

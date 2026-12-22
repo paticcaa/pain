@@ -53,7 +53,7 @@ TEST_F(TestChunk, BasicCreate) {
     // 验证初始状态
     ASSERT_EQ(chunk->state(), ChunkState::kOpen);
     ASSERT_EQ(chunk->size(), 0);
-    ASSERT_FALSE(chunk->chunk_id().str().empty());
+    ASSERT_FALSE(chunk->chunk_id().to_string().empty());
 }
 
 TEST_F(TestChunk, CreateWithID) {
@@ -67,7 +67,7 @@ TEST_F(TestChunk, CreateWithID) {
 
     // 验证状态
     ASSERT_EQ(chunk->state(), ChunkState::kOpen);
-    ASSERT_EQ(chunk->chunk_id().str(), chunk_id.str());
+    ASSERT_EQ(chunk->chunk_id().to_string(), chunk_id.to_string());
 }
 
 TEST_F(TestChunk, CreateMultipleChunks) {
@@ -86,7 +86,7 @@ TEST_F(TestChunk, CreateMultipleChunks) {
     // 验证所有chunk都有不同的ID
     std::set<std::string> chunk_ids;
     for (const auto& chunk : chunks) {
-        chunk_ids.insert(chunk->chunk_id().str());
+        chunk_ids.insert(chunk->chunk_id().to_string());
     }
     ASSERT_EQ(chunk_ids.size(), 5) << "All chunks should have unique IDs";
 }

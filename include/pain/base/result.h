@@ -104,12 +104,12 @@ private:
 };
 
 template <typename T, typename E>
-constexpr Result<T, E> Ok(T v) { // NOLINT(readability-identifier-naming)
+constexpr Result<T, E> ok(T v) {
     return Result<T, E>(typename Result<T, E>::Ok{std::move(v)});
 }
 
 template <typename T, typename E>
-constexpr Result<T, E> Err(E e) { // NOLINT(readability-identifier-naming)
+constexpr Result<T, E> err(E e) {
     return Result<T, E>(typename Result<T, E>::Err{std::move(e)});
 }
 } // namespace pain

@@ -6,22 +6,24 @@
 #include "sad/macro.h"
 #include "yama/sdk/rpc_client.h"
 
-#define REGISTER_YAMA_CMD(cmd, ...) REGISTER(cmd, yama_parser, DEFER(__VA_ARGS__))
+#define REGISTER_YAMA_CMD(cmd, ...) REGISTER(cmd, yama_parser(), __VA_ARGS__)
 
 namespace pain::sad {
 argparse::ArgumentParser& program();
 }
 namespace pain::sad::yama {
-// NOLINTNEXTLINE
-argparse::ArgumentParser yama_parser("yama", "1.0", argparse::default_arguments::none);
+argparse::ArgumentParser& yama_parser() {
+    static argparse::ArgumentParser s_yama_parser("yama", "1.0", argparse::default_arguments::none);
+    return s_yama_parser;
+}
 
-EXECUTE(program().add_subparser(yama_parser));
-EXECUTE(yama_parser.add_description("manage the cluster and pools on Yama")
+EXECUTE(program().add_subparser(yama_parser()));
+EXECUTE(yama_parser()
+            .add_description("manage the cluster and pools on Yama")
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8201")));
 
-// NOLINTNEXTLINE
-static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> subcommands = {};
+static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> g_subcommands = {};
 
 void add(const std::string& name, std::function<Status(argparse::ArgumentParser& parser)> func) {
     std::string normalized_name;
@@ -31,11 +33,11 @@ void add(const std::string& name, std::function<Status(argparse::ArgumentParser&
         }
         normalized_name += c;
     }
-    subcommands[normalized_name] = func;
+    g_subcommands[normalized_name] = func;
 }
 
 Status execute(argparse::ArgumentParser& parser) {
-    for (const auto& [name, func] : subcommands) {
+    for (const auto& [name, func] : g_subcommands) {
         if (parser.is_subcommand_used(name)) {
             SPAN(span, name);
             return func(parser.at<argparse::ArgumentParser>(name));

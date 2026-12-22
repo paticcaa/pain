@@ -11,13 +11,12 @@
 #include "sad/common.h"
 #include "sad/macro.h"
 
-#define REGISTER_ASURA_CMD(cmd, ...) REGISTER(cmd, asura_parser(), DEFER(__VA_ARGS__))
+#define REGISTER_ASURA_CMD(cmd, ...) REGISTER(cmd, asura_parser(), __VA_ARGS__)
 
 namespace pain::sad {
 argparse::ArgumentParser& program();
 }
 namespace pain::sad::asura {
-// NOLINTNEXTLINE
 argparse::ArgumentParser& asura_parser() {
     static argparse::ArgumentParser s_asura_parser("asura", "1.0", argparse::default_arguments::none);
     return s_asura_parser;
@@ -29,8 +28,7 @@ EXECUTE(asura_parser()
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8001")));
 
-// NOLINTNEXTLINE
-static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> subcommands = {};
+static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> g_subcommands = {};
 
 void add(const std::string& name, std::function<Status(argparse::ArgumentParser& parser)> func) {
     std::string normalized_name;
@@ -40,11 +38,11 @@ void add(const std::string& name, std::function<Status(argparse::ArgumentParser&
         }
         normalized_name += c;
     }
-    subcommands[normalized_name] = func;
+    g_subcommands[normalized_name] = func;
 }
 
 Status execute(argparse::ArgumentParser& parser) {
-    for (const auto& [name, func] : subcommands) {
+    for (const auto& [name, func] : g_subcommands) {
         if (parser.is_subcommand_used(name)) {
             SPAN(span, name);
             return func(parser.at<argparse::ArgumentParser>(name));
@@ -125,7 +123,7 @@ COMMAND(open) {
         return status;
     }
     print(cntl, &response, [&](Json& out) {
-        out["file_info"]["file_id"] = id.str();
+        out["file_info"]["file_id"] = id.to_string();
     });
     return Status::OK();
 }
