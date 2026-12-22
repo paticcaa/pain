@@ -10,14 +10,14 @@ namespace {
 TEST(ChunkID, ProposalEncodingAndRepeatedPlacementGroup) {
     const auto file = FileID::from_str_or_die("0000000100000002000003000000002a");
     std::set<ChunkID> ids;
-    constexpr uint32_t pgs[] = {7, 12, 7};
-    for (uint32_t i = 0; i < std::size(pgs); ++i) {
+    constexpr uint32_t kPgIds[] = {7, 12, 7};
+    for (uint32_t i = 0; i < std::size(kPgIds); ++i) {
         for (uint32_t replica = 0; replica < 3; ++replica) {
             ChunkID id;
-            ASSERT_TRUE(ChunkID::make(file, i, pgs[i], replica, &id).ok());
+            ASSERT_TRUE(ChunkID::make(file, i, kPgIds[i], replica, &id).ok());
             EXPECT_EQ(id.file_id(), file);
             EXPECT_EQ(id.chunk_index(), i);
-            EXPECT_EQ(id.pg_id(), pgs[i]);
+            EXPECT_EQ(id.pg_id(), kPgIds[i]);
             EXPECT_EQ(id.replica_index(), replica);
             EXPECT_TRUE(ids.insert(id).second);
             ChunkID copy;
@@ -32,11 +32,11 @@ TEST(ChunkID, ProposalEncodingAndRepeatedPlacementGroup) {
 
 TEST(ChunkID, LimitsDoNotTruncateOrCarry) {
     FileID file;
-    ASSERT_TRUE(FileID::make(UINT32_MAX, UINT32_MAX, UINT16_MAX, FileID::MAX_LOCAL_SEQ, &file).ok());
+    ASSERT_TRUE(FileID::make(UINT32_MAX, UINT32_MAX, UINT16_MAX, FileID::kMaxLocalSeq, &file).ok());
     ChunkID id;
-    ASSERT_TRUE(ChunkID::make(file, UINT32_MAX, ChunkID::MAX_PG, 255, &id).ok());
+    ASSERT_TRUE(ChunkID::make(file, UINT32_MAX, ChunkID::kMaxPg, 255, &id).ok());
     EXPECT_EQ(id.str(), file.str() + "ffffffffffffffff");
-    EXPECT_EQ(id.pg_id(), ChunkID::MAX_PG);
+    EXPECT_EQ(id.pg_id(), ChunkID::kMaxPg);
     EXPECT_EQ(id.replica_index(), 255);
     EXPECT_EQ(id.chunk_index(), UINT32_MAX);
     EXPECT_EQ(ChunkID::make(file, 1ULL << 32, 7, 0, &id).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
@@ -46,8 +46,8 @@ TEST(ChunkID, LimitsDoNotTruncateOrCarry) {
 }
 
 TEST(ChunkID, FromStrOrDieUsesTheSameValidation) {
-    constexpr std::string_view text = "0000000100000002000003000000002a0000000200000701";
-    EXPECT_EQ(ChunkID::from_str_or_die(text).str(), text);
+    constexpr std::string_view kText = "0000000100000002000003000000002a0000000200000701";
+    EXPECT_EQ(ChunkID::from_str_or_die(kText).str(), kText);
     EXPECT_DEATH(ChunkID::from_str_or_die("0000000100000002000003000000002a0000000200000001"), "Invalid PG in ChunkID");
 }
 

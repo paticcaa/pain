@@ -5,14 +5,14 @@
 
 namespace pain::asura {
 namespace {
-constexpr std::string_view PATH_INDEX = "paths";
-constexpr std::string_view FILE_INFO = "file_info";
-constexpr std::string_view LAST_FILE_ID = "last_file_id";
+constexpr std::string_view kPathIndex = "paths";
+constexpr std::string_view kFileInfo = "file_info";
+constexpr std::string_view kLastFileId = "last_file_id";
 } // namespace
 
 Status Namespace::find(std::string_view path, proto::DirEntry* entry) const {
     std::string bytes;
-    auto status = _store.hget(PATH_INDEX, path, &bytes);
+    auto status = _store.hget(kPathIndex, path, &bytes);
     if (status.error_code() == PAIN_ERR_NOT_FOUND) {
         return Status(PAIN_ERR_NOT_FOUND, fmt::format("Path '{}' does not exist", path));
     }
@@ -40,7 +40,7 @@ Status Namespace::decode_entry(std::string_view bytes, proto::DirEntry* entry) c
 
 Status Namespace::last_sequence(uint64_t* sequence) const {
     std::string bytes;
-    auto status = _store.hget("meta", LAST_FILE_ID, &bytes);
+    auto status = _store.hget("meta", kLastFileId, &bytes);
     if (status.error_code() == PAIN_ERR_NOT_FOUND && (!empty() || _store.hgetall("meta")->valid())) {
         return Status(PAIN_ERR_INTERNAL, "Missing file sequence in a nonempty partition");
     }
@@ -91,12 +91,12 @@ common::ApplyResult Namespace::create(std::string_view path, proto::FileInfo* in
     common::to_proto(id, info->mutable_file_id());
     *entry.mutable_file_id() = info->file_id();
     entry.set_type(info->type());
-    status = _store.hset("meta", LAST_FILE_ID, entry.file_id().SerializeAsString());
+    status = _store.hset("meta", kLastFileId, entry.file_id().SerializeAsString());
     if (status.ok()) {
-        status = _store.hset(PATH_INDEX, path, entry.SerializeAsString());
+        status = _store.hset(kPathIndex, path, entry.SerializeAsString());
     }
     if (status.ok()) {
-        status = _store.hset(FILE_INFO, id.bytes(), info->SerializeAsString());
+        status = _store.hset(kFileInfo, id.bytes(), info->SerializeAsString());
     }
     return common::ApplyResult::storage(status);
 }
@@ -108,7 +108,7 @@ Status Namespace::lookup(std::string_view path, proto::FileInfo* info) const {
         return status;
     }
     std::string bytes;
-    status = _store.hget(FILE_INFO, entry.file_id().value(), &bytes);
+    status = _store.hget(kFileInfo, entry.file_id().value(), &bytes);
     if (status.error_code() == PAIN_ERR_NOT_FOUND) {
         return Status(PAIN_ERR_INTERNAL, fmt::format("Missing file metadata for path '{}'", path));
     }
@@ -128,9 +128,9 @@ common::ApplyResult Namespace::remove(std::string_view path) {
     if (!status.ok()) {
         return {status, status.error_code() != PAIN_ERR_NOT_FOUND};
     }
-    status = _store.hdel(PATH_INDEX, path);
+    status = _store.hdel(kPathIndex, path);
     if (status.ok()) {
-        status = _store.hdel(FILE_INFO, entry.file_id().value());
+        status = _store.hdel(kFileInfo, entry.file_id().value());
     }
     return common::ApplyResult::storage(status);
 }
@@ -140,7 +140,7 @@ Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField
     if (!prefix.ends_with('/')) {
         prefix += '/';
     }
-    for (auto it = _store.hgetall(PATH_INDEX, prefix); it->valid(); it->next()) {
+    for (auto it = _store.hgetall(kPathIndex, prefix); it->valid(); it->next()) {
         auto name = it->field().substr(prefix.size());
         if (name.contains('/')) {
             continue;
@@ -156,7 +156,7 @@ Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField
 }
 
 bool Namespace::empty() const {
-    return !_store.hgetall(PATH_INDEX)->valid() && !_store.hgetall(FILE_INFO)->valid();
+    return !_store.hgetall(kPathIndex)->valid() && !_store.hgetall(kFileInfo)->valid();
 }
 
 } // namespace pain::asura

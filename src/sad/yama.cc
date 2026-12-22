@@ -67,8 +67,8 @@ template <typename Request, typename Response>
 Status
 execute_rpc(argparse::ArgumentParser& args, pain::yama::Method<Request, Response> method, const Request& request) {
     brpc::Channel channel;
-    constexpr int timeout_ms = 10000;
-    auto status = pain::yama::connect(&channel, args.get<std::string>("--host"), timeout_ms);
+    constexpr int kTimeoutMs = 10000;
+    auto status = pain::yama::connect(&channel, args.get<std::string>("--host"), kTimeoutMs);
     if (!status.ok()) {
         return status;
     }

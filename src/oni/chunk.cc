@@ -13,12 +13,12 @@ namespace pain::oni {
 namespace {
 // Only the filename uses hex. The record holds the exact wire bytes after
 // the format version and the owning server number, both in network order.
-constexpr size_t PREFIX_SIZE = 2 * sizeof(uint32_t);
-constexpr size_t HEADER_SIZE = PREFIX_SIZE + ChunkID::SIZE;
+constexpr size_t kPrefixSize = 2 * sizeof(uint32_t);
+constexpr size_t kHeaderSize = kPrefixSize + ChunkID::kSize;
 
 std::string header(const ChunkOptions& options, const ChunkID& id) {
-    std::string bytes(PREFIX_SIZE, '\0');
-    butil::WriteBigEndian(bytes.data(), OBJECT_ID_VERSION);
+    std::string bytes(kPrefixSize, '\0');
+    butil::WriteBigEndian(bytes.data(), kObjectIdVersion);
     butil::WriteBigEndian(bytes.data() + sizeof(uint32_t), options.oni_id);
     bytes.append(id.bytes());
     return bytes;
@@ -63,8 +63,8 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
         rq->chunk = this;
         rq->start = butil::cpuwide_time_ns();
         rq->span = span;
-        constexpr uint64_t timeout_us = 5 * 1000 * 1000; // 5s
-        auto abstime = butil::microseconds_from_now(timeout_us);
+        constexpr uint64_t kTimeoutUs = 5 * 1000 * 1000; // 5s
+        auto abstime = butil::microseconds_from_now(kTimeoutUs);
 
         // add ref to prevent rq from being destroyed before the timer callback is called
         intrusive_ptr_add_ref(rq.get());
@@ -101,7 +101,7 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
         return status;
     }
 
-    auto status = chunk_io_status(_fh->append(HEADER_SIZE + offset, buf).get(), _chunk_id);
+    auto status = chunk_io_status(_fh->append(kHeaderSize + offset, buf).get(), _chunk_id);
 
     if (!status.ok()) {
         return status;
@@ -120,7 +120,7 @@ Status Chunk::append(const IOBuf& buf, uint64_t offset) {
                            std::format("invalid offset at {}@{}, current size:{}", rq->offset, rq->buf.size(), _size)));
             }
         } else if (rq->offset == _size) {
-            auto status = chunk_io_status(_fh->append(HEADER_SIZE + rq->offset, rq->buf).get(), _chunk_id);
+            auto status = chunk_io_status(_fh->append(kHeaderSize + rq->offset, rq->buf).get(), _chunk_id);
             if (status.ok()) {
                 _size += rq->buf.size();
             }
@@ -168,7 +168,7 @@ Status Chunk::read(uint64_t offset, uint64_t size, IOBuf* buf) const {
     if (!status.ok()) {
         return chunk_io_status(status, _chunk_id);
     }
-    return chunk_io_status(fh->read(HEADER_SIZE + offset, size, buf).get(), _chunk_id);
+    return chunk_io_status(fh->read(kHeaderSize + offset, size, buf).get(), _chunk_id);
 }
 
 Status Chunk::create(const ChunkOptions& options, StorePtr store, const ChunkID& chunk_id, ChunkPtr* chunk) {
@@ -216,21 +216,21 @@ Status Chunk::recover(const ChunkOptions& options, StorePtr store, const ChunkID
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }
-    if (size < HEADER_SIZE) {
+    if (size < kHeaderSize) {
         return Status(PAIN_ERR_IO_ERROR, "Truncated chunk header");
     }
     IOBuf record;
-    status = fh->read(0, HEADER_SIZE, &record).get();
+    status = fh->read(0, kHeaderSize, &record).get();
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }
     const auto bytes = record.to_string();
-    if (bytes.size() != HEADER_SIZE) {
+    if (bytes.size() != kHeaderSize) {
         return Status(PAIN_ERR_IO_ERROR, "Short chunk header read");
     }
     uint32_t version = 0;
     butil::ReadBigEndian(bytes.data(), &version);
-    if (version != OBJECT_ID_VERSION) {
+    if (version != kObjectIdVersion) {
         return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported chunk header version");
     }
     if (bytes != header(options, chunk_id)) {
@@ -240,7 +240,7 @@ Status Chunk::recover(const ChunkOptions& options, StorePtr store, const ChunkID
     c->_chunk_id = chunk_id;
     c->_options = options;
     c->_store = std::move(store);
-    c->_size = size - HEADER_SIZE;
+    c->_size = size - kHeaderSize;
     c->_state = ChunkState::kSealed;
     *chunk = std::move(c);
     return Status::OK();

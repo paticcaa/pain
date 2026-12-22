@@ -14,6 +14,30 @@ Before you begin contributing, please ensure that you have:
 
 Please follow the detailed instructions in [README.md](https://github.com/paticcaa/pain/blob/main/README.md) to configure your development environment, including necessary dependencies and toolchains.
 
+## Coding and Naming Conventions
+
+Pain draws on the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/naming.html) for C++ types, functions, and interfaces. Fixed constants and enumerators follow [Google's C++ constant naming style](https://google.github.io/styleguide/cppguide.html#Constant_Names).
+
+| Kind | Style | Examples |
+| --- | --- | --- |
+| Files and namespaces | `snake_case` | `file_stream.cc`, `pain::oni` |
+| Classes, structs, enum types, type aliases, and type parameters | `PascalCase` | `FileStream`, `ChunkState`, `ChunkPtr`, `T` |
+| Functions and methods at all access levels | `snake_case` | `create_chunk()`, `query_and_seal()` |
+| Parameters, ordinary local variables, and public non-static data members | `snake_case` | `partition_id`, `file_size` |
+| Private and protected non-static data members | `_snake_case` | `_chunk_id`, `_store` |
+| Mutable globals and static data members | `g_snake_case` | `g_txn_store` |
+| Mutable function-local statics | `s_snake_case` | `s_instance` |
+| Fixed constants (including locals) and enumerators | `kPascalCase` | `kDefaultTimeoutMs`, `kBufferSize`, `ChunkState::kOpen` |
+| Macros | `UPPER_SNAKE_CASE` | `PLOG_ERROR` |
+
+Prefer `constexpr` for fixed values, as in `constexpr int kRetryLimit = 3;`. Read-only results that can vary between calls keep ordinary variable names, as in `const auto file_size = file->size();`. For plain local `const` variables, clang-tidy accepts both styles. Check which applies during review.
+
+### API Naming
+
+- Read a property with `chunk_id()` and update it with `set_chunk_id()`. A lookup by key can use `get_chunk(id, ...)`. Use predicates such as `is_ready()` and `has_value()`. Include units when the meaning of a number could be ambiguous, as in `timeout_us`.
+- Name conversions to convey their source or cost. Use `from_str()` to construct from a string, `as_bytes()` to borrow a view, `to_string()` to create a new string, and `into_inner()` to consume a wrapper and move out its contents. A fallible conversion can use `try_from()`.
+- In [Protobuf](https://protobuf.dev/programming-guides/style/), use `PascalCase` for messages, services, enum types, and RPCs. Use `snake_case` for fields and `UPPER_SNAKE_CASE` for enum values. Prefix new package-level enum values with the type name, as in `CHUNK_STATE_SEALED`. Preserve names when implementing generated or third-party interfaces. For example, `OniServiceImpl::CreateChunk` calls `Bank::create_chunk`.
+
 ## Code Quality Requirements
 
 The compilation, testing, formatting, and lint requirements below apply to source changes. For documentation or instructional skill changes only, follow the documentation checks below.
@@ -33,7 +57,7 @@ All new features and modifications must include corresponding test cases. Before
 
 ### 2. Code Formatting
 
-The project uses unified code formatting standards. Before submitting code, please run the following command to automatically format your code:
+Follow [`.clang-format`](../../.clang-format). C++ uses four-space indentation and a 120-column limit. Protobuf uses Google style with four-space indentation.
 
 ```bash
 # Automatically format code
@@ -43,8 +67,10 @@ The project uses unified code formatting standards. Before submitting code, plea
 ### 3. Code Quality Inspection
 
 The lint command prepares the compilation database and generated protocol
-headers for the selected preset, then runs clang-tidy on C++ sources and the
-project headers they include. Run rustfmt and Clippy separately for the Rust workspace.
+headers for the selected preset. It runs [clang-tidy](../../.clang-tidy) on C++
+sources under `src/` (excluding `src/examples/`) and the project headers they
+include. Check file and Protobuf names during review. Run rustfmt and Clippy
+separately for the Rust workspace.
 
 ```bash
 ./z.py lint

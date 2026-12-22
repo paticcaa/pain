@@ -4,10 +4,10 @@
 namespace pain::yama {
 
 Status connect(brpc::Channel* channel, const std::string& address, int timeout_ms) {
-    constexpr int max_connect_timeout_ms = 2000;
+    constexpr int kMaxConnectTimeoutMs = 2000;
     brpc::ChannelOptions options;
     options.timeout_ms = timeout_ms;
-    options.connect_timeout_ms = std::min(max_connect_timeout_ms, timeout_ms);
+    options.connect_timeout_ms = std::min(kMaxConnectTimeoutMs, timeout_ms);
     options.max_retry = 0;
     const bool discovery = address.contains("://");
     if (address.empty() ||

@@ -9,17 +9,17 @@ namespace pain {
 class ChunkID {
 public:
     /// Largest nonzero placement group number.
-    static constexpr uint32_t MAX_PG = (1U << 24) - 1;
+    static constexpr uint32_t kMaxPg = (1U << 24) - 1;
     /// Maximum number of replica or shard positions in a placement group.
-    static constexpr uint32_t MAX_REPLICAS = 256;
+    static constexpr uint32_t kMaxReplicas = 256;
     /// Encoded length in bytes, excluding the format version.
-    static constexpr size_t SIZE = 24;
+    static constexpr size_t kSize = 24;
 
     /// Encode the identity of one replica using a placement chosen by Asura.
     /// @param file Valid identity of the owning file.
     /// @param index Zero-based logical chunk index within the file, up to `UINT32_MAX`.
-    /// @param pg Placement group number from 1 through `MAX_PG`.
-    /// @param replica Zero-based position in the group, strictly below `MAX_REPLICAS`.
+    /// @param pg Placement group number from 1 through `kMaxPg`.
+    /// @param replica Zero-based position in the group, strictly below `kMaxReplicas`.
     /// @param result Non-null output pointer. The value changes only on success.
     /// @return OK on success, `PAIN_ERR_RESOURCE_EXHAUSTED` on index overflow or `PAIN_ERR_INVALID_ARGUMENT` for
     /// invalid arguments.
@@ -74,9 +74,9 @@ public:
     }
 
 private:
-    std::array<char, SIZE> _data{};
+    std::array<char, kSize> _data{};
 };
 
-static_assert(sizeof(ChunkID) == ChunkID::SIZE);
+static_assert(sizeof(ChunkID) == ChunkID::kSize);
 
 } // namespace pain

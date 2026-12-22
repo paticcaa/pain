@@ -36,8 +36,8 @@ private:
 
 LocalStore::LocalStore(const char* data_path) : _data_path(data_path) {
     BOOST_ASSERT(data_path != nullptr);
-    constexpr mode_t mode = 0774;
-    int r = ::mkdir(data_path, mode);
+    constexpr mode_t kDirectoryMode = 0774;
+    int r = ::mkdir(data_path, kDirectoryMode);
     if (r < 0 && errno != EEXIST) {
         PLOG_ERROR(("desc", "failed to create data path")("path", data_path));
     }
@@ -51,8 +51,8 @@ Future<Status> LocalStore::open(const char* path, int flags, FileHandlePtr* fh) 
         return make_ready_future(Status(EINVAL, "fh is nullptr"));
     }
     auto data_path = std::format("{}/{}", _data_path, path);
-    constexpr mode_t mode = 0666;
-    int fd = ::open(data_path.c_str(), flags, mode);
+    constexpr mode_t kFileMode = 0666;
+    int fd = ::open(data_path.c_str(), flags, kFileMode);
     if (fd < 0) {
         return make_ready_future(Status(errno, "failed to open file"));
     }
@@ -119,8 +119,8 @@ Future<Status> LocalStore::seal(FileHandlePtr fh) {
     }
 
     int fd = fh->as<LocalFileHandle>()->handle();
-    constexpr mode_t mode = 0444;
-    int r = ::fchmod(fd, mode);
+    constexpr mode_t kSealedMode = 0444;
+    int r = ::fchmod(fd, kSealedMode);
     if (r < 0) {
         return make_ready_future(Status(errno, "failed to fchmod"));
     }
@@ -189,8 +189,8 @@ Future<Status> LocalStore::get_attr(FileHandlePtr fh, const char* key, std::stri
     }
 
     int fd = fh->as<LocalFileHandle>()->handle();
-    constexpr size_t buf_size = 1024;
-    char buf[buf_size];
+    constexpr size_t kBufferSize = 1024;
+    char buf[kBufferSize];
     int r = fgetxattr(fd, key, buf, sizeof(buf));
     if (r < 0) {
         return make_ready_future(Status(errno, "failed to fgetxattr"));
@@ -208,16 +208,16 @@ Future<Status> LocalStore::list_attrs(FileHandlePtr fh, std::map<std::string, st
     }
 
     int fd = fh->as<LocalFileHandle>()->handle();
-    constexpr size_t buf_size = 1024;
-    char buf[buf_size];
+    constexpr size_t kBufferSize = 1024;
+    char buf[kBufferSize];
     int r = flistxattr(fd, buf, sizeof(buf));
     if (r < 0) {
         return make_ready_future(Status(errno, "failed to flistxattr"));
     }
 
     for (int i = 0; i < r; i++) {
-        constexpr size_t key_size = 1024;
-        char key[key_size];
+        constexpr size_t kKeySize = 1024;
+        char key[kKeySize];
         int n = fgetxattr(fd, buf + i, key, sizeof(key));
         if (n < 0) {
             return make_ready_future(Status(errno, "failed to fgetxattr"));

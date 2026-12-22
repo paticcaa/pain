@@ -9,14 +9,14 @@ namespace {
 using namespace std::chrono_literals;
 using proto::yama::YamaService;
 using Clock = std::chrono::steady_clock;
-constexpr std::chrono::milliseconds RPC_TIMEOUT = 20s;
-constexpr auto READY_TIMEOUT = 60s;
-constexpr auto POLL_INTERVAL = 400ms;
+constexpr std::chrono::milliseconds kRpcTimeout = 20s;
+constexpr auto kReadyTimeout = 60s;
+constexpr auto kPollInterval = 400ms;
 
 Status get_pool(brpc::Channel& channel,
                 const char* name,
                 proto::yama::Pool* routes,
-                std::chrono::milliseconds timeout = RPC_TIMEOUT) {
+                std::chrono::milliseconds timeout = kRpcTimeout) {
     proto::yama::GetPoolRequest request;
     proto::yama::GetPoolResponse response;
     brpc::Controller controller;
@@ -38,7 +38,7 @@ Status FileSystem::create(const char* uri, FileSystem** fs) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Yama address and output are required");
     }
     auto channel = std::make_unique<brpc::Channel>();
-    auto status = yama::connect(channel.get(), uri, RPC_TIMEOUT.count());
+    auto status = yama::connect(channel.get(), uri, kRpcTimeout.count());
     if (status.ok()) {
         *fs = new FileSystem(std::move(channel));
     }
@@ -68,7 +68,7 @@ Status FileSystem::create_pool(const char* name, const PoolOptions& options, Poo
 
     // Placement is immediate, but the replicas start and elect leaders asynchronously.
     auto& routes = *response.mutable_pool();
-    status = wait_for_pool(name, routes, Clock::now() + READY_TIMEOUT);
+    status = wait_for_pool(name, routes, Clock::now() + kReadyTimeout);
     return status.ok() ? Pool::from_routes(std::move(routes), pool) : status;
 }
 
@@ -76,12 +76,12 @@ Status FileSystem::wait_for_pool(const char* name, proto::yama::Pool& routes, Cl
     const auto id = routes.id();
     const auto cluster_id = routes.cluster_id();
     while (!routes.ready()) {
-        std::this_thread::sleep_until(std::min(deadline, Clock::now() + POLL_INTERVAL));
+        std::this_thread::sleep_until(std::min(deadline, Clock::now() + kPollInterval));
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
         if (remaining <= 0ms) {
             return Status(PAIN_ERR_TIMEOUT, "Timed out waiting for pool %s", name);
         }
-        auto status = get_pool(*_yama, name, &routes, std::min(remaining, RPC_TIMEOUT));
+        auto status = get_pool(*_yama, name, &routes, std::min(remaining, kRpcTimeout));
         if (!status.ok()) {
             return status;
         }

@@ -11,7 +11,7 @@ namespace pain::asura {
 
 class Asura : public common::Container {
 public:
-    static constexpr int32_t OP_VERSION = 2;
+    static constexpr int32_t kOpVersion = 2;
     Asura(common::StorePtr store, common::PartitionKey partition) : _store(std::move(store)), _partition(partition) {}
 
     Status load();
@@ -24,7 +24,7 @@ public:
 
     template <typename Request, typename Response>
     common::ApplyResult process(int32_t version, const Request* request, Response* response, int64_t index) {
-        if (version != OP_VERSION) {
+        if (version != kOpVersion) {
             return {Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation version"), true};
         }
         // Read-only operations run directly on the committed state.
@@ -44,7 +44,7 @@ public:
             auto rollback = txn->rollback();
             return rollback.ok() ? result : common::ApplyResult::storage(rollback);
         }
-        auto status = txn->hset(META_KEY, APPLIED_INDEX_KEY, std::to_string(index));
+        auto status = txn->hset(kMetaKey, kAppliedIndexKey, std::to_string(index));
         if (status.ok()) {
             status = txn->commit();
         } else {
@@ -79,8 +79,8 @@ private:
         return {Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported metadata operation"), true};
     }
 
-    static constexpr std::string_view META_KEY = "meta";
-    static constexpr std::string_view APPLIED_INDEX_KEY = "applied_index";
+    static constexpr std::string_view kMetaKey = "meta";
+    static constexpr std::string_view kAppliedIndexKey = "applied_index";
     common::StorePtr _store;
     const common::PartitionKey _partition;
     int64_t _applied_index = 0;

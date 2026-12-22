@@ -14,7 +14,7 @@ struct PartitionKey {
 
     auto operator<=>(const PartitionKey&) const = default;
     bool valid() const {
-        return cluster_id != 0 && pool_id != 0 && partition_id != 0 && partition_id <= FileID::MAX_PARTITION;
+        return cluster_id != 0 && pool_id != 0 && partition_id != 0 && partition_id <= FileID::kMaxPartition;
     }
     std::string group() const {
         return std::to_string(cluster_id) + "-" + std::to_string(pool_id) + "-" + std::to_string(partition_id);

@@ -28,8 +28,8 @@ int main() {
     pain::FileSystem* fs = nullptr;
     auto status = pain::FileSystem::create("", &fs);
     std::unique_ptr<pain::FileSystem> guard(fs);
-    constexpr pain::ErrorCode expected = pain::PAIN_ERR_INVALID_ARGUMENT;
-    if (status.error_code() != expected || guard || pain::ErrorCode_descriptor()->full_name() != "pain.ErrorCode" ||
+    constexpr pain::ErrorCode kExpected = pain::PAIN_ERR_INVALID_ARGUMENT;
+    if (status.error_code() != kExpected || guard || pain::ErrorCode_descriptor()->full_name() != "pain.ErrorCode" ||
         pain::ErrorCode_Name(status.error_code()) != "PAIN_ERR_INVALID_ARGUMENT") {
         return 3;
     }

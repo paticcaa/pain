@@ -26,12 +26,12 @@ public:
 
     static bool valid(std::string_view uuid) {
         // such as: 73404092-a3c7-471c-8364-10e96c1dada1
-        constexpr size_t guid_length = 36U;
-        if (uuid.length() != guid_length) {
+        constexpr size_t kUuidLength = 36U;
+        if (uuid.length() != kUuidLength) {
             return false;
         }
 
-        const std::string hexchars = "0123456789abcdef";
+        const std::string kHexChars = "0123456789abcdef";
         for (uint32_t i = 0; i < uuid.length(); ++i) {
             char current = uuid[i];
             if (i == 8 || i == 13 || i == 18 || i == 23) { // NOLINT(readability-magic-numbers)
@@ -39,7 +39,7 @@ public:
                     return false;
                 }
             } else {
-                if (hexchars.find(current) == std::string::npos) {
+                if (kHexChars.find(current) == std::string::npos) {
                     return false;
                 }
             }

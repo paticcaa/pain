@@ -7,6 +7,11 @@
 #include <iterator>
 #include <string>
 
+static_assert(pain::kObjectIdVersion == 1);
+static_assert(pain::FileID::kSize == 16 && pain::ChunkID::kSize == 24);
+static_assert(pain::FileID::kMaxPartition == 0xffff && pain::FileID::kMaxLocalSeq == 0xffffffffff);
+static_assert(pain::ChunkID::kMaxPg == 0xffffff && pain::ChunkID::kMaxReplicas == 256);
+
 int main() {
     pain::FileID file;
     pain::ChunkID id;

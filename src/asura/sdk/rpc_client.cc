@@ -8,13 +8,11 @@ butil::Status init_channel(const char* group, const braft::PeerId& leader, ::brp
     if (channel == nullptr) {
         return butil::Status(PAIN_ERR_INVALID_ARGUMENT, "Channel is nullptr");
     }
-    const int default_timeout_ms = 20000;
-    const int default_connect_timeout_ms = 2000;
     SPAN("asura", init_channel_span, "init-channel");
     ::brpc::ChannelOptions opts;
-    opts.timeout_ms = default_timeout_ms;
+    opts.timeout_ms = kDefaultTimeoutMs;
     opts.max_retry = 0;
-    opts.connect_timeout_ms = default_connect_timeout_ms;
+    opts.connect_timeout_ms = kDefaultConnectTimeoutMs;
 
     if (channel->Init(leader.addr, &opts) != 0) {
         PLOG_ERROR(("desc", "Fail to init channel to")("leader", leader.to_string()));

@@ -557,29 +557,29 @@ TEST_F(TestRocksdbTxnStore, TransactionIsolation) {
 
 // 测试并发事务
 TEST_F(TestRocksdbTxnStore, ConcurrentTransactions) {
-    const int num_transactions = 10;
+    constexpr int kNumTransactions = 10;
     std::vector<std::unique_ptr<RocksdbTxnStore>> transactions;
     std::vector<std::thread> threads;
 
     // 创建多个事务
-    for (int i = 0; i < num_transactions; ++i) {
+    for (int i = 0; i < kNumTransactions; ++i) {
         transactions.push_back(create_transaction());
     }
 
     // 在每个事务中设置不同的值
-    for (int i = 0; i < num_transactions; ++i) {
+    for (int i = 0; i < kNumTransactions; ++i) {
         auto status = transactions[i]->hset("concurrent_test", fmt::format("field{}", i), fmt::format("value{}", i));
         ASSERT_TRUE(status.ok()) << status.error_str();
     }
 
     // 并发提交所有事务
-    for (int i = 0; i < num_transactions; ++i) {
+    for (int i = 0; i < kNumTransactions; ++i) {
         auto status = transactions[i]->commit();
         ASSERT_TRUE(status.ok()) << status.error_str();
     }
 
     // 验证所有值都已设置
-    for (int i = 0; i < num_transactions; ++i) {
+    for (int i = 0; i < kNumTransactions; ++i) {
         std::string key = fmt::format("concurrent_test\1field{}", i);
         ASSERT_TRUE(key_exists(key));
         ASSERT_EQ(get_value(key), fmt::format("value{}", i));
@@ -609,13 +609,13 @@ TEST_F(TestRocksdbTxnStore, ErrorHandling) {
 
 // 性能测试
 TEST_F(TestRocksdbTxnStore, PerformanceTest) {
-    const int num_operations = 1000;
+    constexpr int kNumOperations = 1000;
     auto txn = create_transaction();
 
     auto start_time = std::chrono::high_resolution_clock::now();
 
     // 批量设置值
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         auto status = txn->hset("perf_test", fmt::format("field{}", i), fmt::format("value{}", i));
         ASSERT_TRUE(status.ok()) << status.error_str();
     }
@@ -633,7 +633,7 @@ TEST_F(TestRocksdbTxnStore, PerformanceTest) {
     auto commit_duration = std::chrono::duration_cast<std::chrono::microseconds>(commit_end_time - set_end_time);
 
     // 验证所有操作都成功
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         std::string key = fmt::format("perf_test\1field{}", i);
         ASSERT_TRUE(key_exists(key));
         ASSERT_EQ(get_value(key), fmt::format("value{}", i));
@@ -641,10 +641,10 @@ TEST_F(TestRocksdbTxnStore, PerformanceTest) {
 
     // 输出性能信息（可选）
     std::cout << "Performance test results:" << std::endl;
-    std::cout << "  Set operations: " << num_operations << " in " << set_duration.count() << " microseconds"
+    std::cout << "  Set operations: " << kNumOperations << " in " << set_duration.count() << " microseconds"
               << std::endl;
     std::cout << "  Commit time: " << commit_duration.count() << " microseconds" << std::endl;
-    std::cout << "  Average set time per operation: " << (set_duration.count() / num_operations) << " microseconds"
+    std::cout << "  Average set time per operation: " << (set_duration.count() / kNumOperations) << " microseconds"
               << std::endl;
 }
 

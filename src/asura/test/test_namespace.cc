@@ -33,14 +33,14 @@ protected:
         return ns.create(path, &file).status;
     }
 
-    static constexpr common::PartitionKey KEY{1, 2, 3};
+    static constexpr common::PartitionKey kKey{1, 2, 3};
     std::string _data_path = "/tmp/test_namespace_XXXXXX";
     common::RocksdbStorePtr _store;
 };
 
 TEST_F(TestNamespace, LookupByFullPath) {
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     auto file = info();
     auto other = info();
     ASSERT_TRUE(ns.create("/a/b/c", &file).status.ok());
@@ -49,7 +49,7 @@ TEST_F(TestNamespace, LookupByFullPath) {
     EXPECT_EQ(create(ns, "/").error_code(), PAIN_ERR_FAILED_PRECONDITION);
     ASSERT_TRUE(txn->commit().ok());
 
-    Namespace committed(*_store, KEY);
+    Namespace committed(*_store, kKey);
     proto::FileInfo result;
     ASSERT_TRUE(committed.lookup("/a/b/c", &result).ok());
     EXPECT_EQ(result.SerializeAsString(), file.SerializeAsString());
@@ -60,7 +60,7 @@ TEST_F(TestNamespace, LookupByFullPath) {
 }
 
 TEST_F(TestNamespace, MissingMetadataIsNotAMissingPath) {
-    Namespace ns(*_store, KEY);
+    Namespace ns(*_store, kKey);
     auto file = info();
     ASSERT_TRUE(ns.create("/wal", &file).status.ok());
     ASSERT_TRUE(_store->hdel("file_info", file.file_id().value()).ok());
@@ -70,17 +70,17 @@ TEST_F(TestNamespace, MissingMetadataIsNotAMissingPath) {
 
 TEST_F(TestNamespace, TransactionIsolation) {
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     ASSERT_TRUE(create(ns, "/a/b").ok());
     EXPECT_FALSE(ns.empty());
-    EXPECT_TRUE(Namespace(*_store, KEY).empty());
+    EXPECT_TRUE(Namespace(*_store, kKey).empty());
     ASSERT_TRUE(txn->rollback().ok());
-    EXPECT_TRUE(Namespace(*_store, KEY).empty());
+    EXPECT_TRUE(Namespace(*_store, kKey).empty());
 }
 
 TEST_F(TestNamespace, RemoveOnlyExactPath) {
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     ASSERT_TRUE(create(ns, "/a", proto::FILE_TYPE_DIRECTORY).ok());
     ASSERT_TRUE(create(ns, "/a/b").ok());
     ASSERT_TRUE(ns.remove("/a").status.ok());
@@ -89,12 +89,12 @@ TEST_F(TestNamespace, RemoveOnlyExactPath) {
     EXPECT_TRUE(ns.lookup("/a/b", &result).ok());
     ASSERT_TRUE(ns.remove("/a/b").status.ok());
     ASSERT_TRUE(txn->commit().ok());
-    EXPECT_TRUE(Namespace(*_store, KEY).empty());
+    EXPECT_TRUE(Namespace(*_store, kKey).empty());
 }
 
 TEST_F(TestNamespace, PrefixScanUsesLexicographicOrder) {
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     ASSERT_TRUE(create(ns, "/a/z").ok());
     ASSERT_TRUE(create(ns, "/a/b/deep").ok());
     ASSERT_TRUE(create(ns, "/a/b", proto::FILE_TYPE_DIRECTORY).ok());
@@ -106,7 +106,7 @@ TEST_F(TestNamespace, PrefixScanUsesLexicographicOrder) {
     ASSERT_EQ(entries.size(), 3);
     ASSERT_TRUE(txn->commit().ok());
     entries.Clear();
-    ASSERT_TRUE(Namespace(*_store, KEY).list("/a", &entries).ok());
+    ASSERT_TRUE(Namespace(*_store, kKey).list("/a", &entries).ok());
     ASSERT_EQ(entries.size(), 3);
     EXPECT_EQ(entries[0].name(), "b");
     EXPECT_EQ(entries[0].type(), proto::FILE_TYPE_DIRECTORY);
@@ -118,7 +118,7 @@ TEST_F(TestNamespace, PrefixScanUsesLexicographicOrder) {
 
 TEST_F(TestNamespace, SequenceCommitsWithEntryAndSurvivesDeletion) {
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     auto file = info();
     ASSERT_TRUE(ns.create("/x", &file).status.ok());
     FileID original;
@@ -126,7 +126,7 @@ TEST_F(TestNamespace, SequenceCommitsWithEntryAndSurvivesDeletion) {
     EXPECT_EQ(original.local_seq(), 1);
     ASSERT_TRUE(txn->rollback().ok());
     txn = _store->begin_txn();
-    Namespace retry(*txn, KEY);
+    Namespace retry(*txn, kKey);
     ASSERT_TRUE(retry.create("/x", &file).status.ok());
     EXPECT_EQ(file.file_id().value(), original.bytes());
     EXPECT_EQ(retry.create("/x", &file).status.error_code(), PAIN_ERR_ALREADY_EXISTS);
@@ -134,24 +134,24 @@ TEST_F(TestNamespace, SequenceCommitsWithEntryAndSurvivesDeletion) {
     ASSERT_TRUE(txn->commit().ok());
 
     txn = _store->begin_txn();
-    ASSERT_TRUE(Namespace(*txn, KEY).create("/x", &file).status.ok());
+    ASSERT_TRUE(Namespace(*txn, kKey).create("/x", &file).status.ok());
     FileID recreated;
     ASSERT_TRUE(common::from_proto(file.file_id(), &recreated).ok());
     EXPECT_EQ(recreated.local_seq(), 2);
-    EXPECT_EQ(recreated.partition_id(), KEY.partition_id);
-    EXPECT_EQ(recreated.pool_id(), KEY.pool_id);
-    EXPECT_EQ(recreated.cluster_id(), KEY.cluster_id);
+    EXPECT_EQ(recreated.partition_id(), kKey.partition_id);
+    EXPECT_EQ(recreated.pool_id(), kKey.pool_id);
+    EXPECT_EQ(recreated.cluster_id(), kKey.cluster_id);
     ASSERT_TRUE(txn->commit().ok());
 }
 
 TEST_F(TestNamespace, StopReplayOnLostCounterButNotOnDuplicateCreates) {
-    Asura asura(_store, KEY);
+    Asura asura(_store, kKey);
     ASSERT_TRUE(asura.load().ok());
     proto::asura::store::CreateFileRequest request;
     proto::asura::store::CreateFileResponse response;
     request.set_path("/first");
     auto apply = [&](int64_t index) {
-        return asura.process(Asura::OP_VERSION, &request, &response, index);
+        return asura.process(Asura::kOpVersion, &request, &response, index);
     };
     ASSERT_TRUE(apply(1).status.ok());
     auto duplicate = apply(2);
@@ -169,22 +169,22 @@ TEST_F(TestNamespace, StopReplayOnLostCounterButNotOnDuplicateCreates) {
     EXPECT_EQ(failure.status.error_code(), PAIN_ERR_INTERNAL);
     EXPECT_FALSE(_store->hexists("paths", "/third"));
     EXPECT_EQ(asura.load().error_code(), PAIN_ERR_INTERNAL);
-    EXPECT_TRUE(asura.process(Asura::OP_VERSION - 1, &request, &response, 4).fatal);
+    EXPECT_TRUE(asura.process(Asura::kOpVersion - 1, &request, &response, 4).fatal);
 }
 
 TEST_F(TestNamespace, SequenceExhaustionAndWrongPartitionFailClosed) {
     FileID id;
-    ASSERT_TRUE(FileID::make(KEY.cluster_id, KEY.pool_id, KEY.partition_id, FileID::MAX_LOCAL_SEQ - 1, &id).ok());
+    ASSERT_TRUE(FileID::make(kKey.cluster_id, kKey.pool_id, kKey.partition_id, FileID::kMaxLocalSeq - 1, &id).ok());
     proto::FileID record;
     common::to_proto(id, &record);
     ASSERT_TRUE(_store->hset("meta", "last_file_id", record.SerializeAsString()).ok());
     auto txn = _store->begin_txn();
-    Namespace ns(*txn, KEY);
+    Namespace ns(*txn, kKey);
     auto file = info();
     ASSERT_TRUE(ns.create("/last", &file).status.ok());
     ASSERT_TRUE(common::from_proto(file.file_id(), &id).ok());
-    EXPECT_EQ(id.local_seq(), FileID::MAX_LOCAL_SEQ);
-    EXPECT_EQ(id.partition_id(), KEY.partition_id);
+    EXPECT_EQ(id.local_seq(), FileID::kMaxLocalSeq);
+    EXPECT_EQ(id.partition_id(), kKey.partition_id);
     auto exhausted = ns.create("/overflow", &file);
     EXPECT_FALSE(exhausted.fatal);
     EXPECT_EQ(exhausted.status.error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);

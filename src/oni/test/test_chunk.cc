@@ -391,8 +391,8 @@ TEST_F(TestChunk, LargeDataHandling) {
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 写入大量数据
-    const size_t large_size = 1024 * 1024; // 1MB
-    std::vector<char> large_data(large_size, 'A');
+    constexpr size_t kLargeSize = 1024 * 1024; // 1MB
+    std::vector<char> large_data(kLargeSize, 'A');
 
     IOBuf large_buf;
     large_buf.append(large_data.data(), large_data.size());
@@ -401,7 +401,7 @@ TEST_F(TestChunk, LargeDataHandling) {
     ASSERT_TRUE(status.ok()) << "Failed to append large data: " << status.error_str();
 
     // 验证大小
-    ASSERT_EQ(chunk->size(), large_size);
+    ASSERT_EQ(chunk->size(), kLargeSize);
 
     // 读取部分数据
     IOBuf read_buf;
@@ -510,13 +510,13 @@ TEST_F(TestChunk, ConcurrentAppends) {
     ASSERT_TRUE(status.ok()) << "Failed to create chunk: " << status.error_str();
 
     // 并发写入数据
-    const int num_threads = 10;
-    const int writes_per_thread = 100;
+    constexpr int kNumThreads = 10;
+    constexpr int kWritesPerThread = 100;
     std::vector<std::future<Status>> futures;
     std::atomic<int> offset = 0;
-    for (int i = 0; i < num_threads; ++i) {
+    for (int i = 0; i < kNumThreads; ++i) {
         futures.emplace_back(std::async(std::launch::async, [chunk, i, &offset]() {
-            for (int j = 0; j < writes_per_thread; ++j) {
+            for (int j = 0; j < kWritesPerThread; ++j) {
                 std::string data = "Thread" + std::to_string(i) + "_Write" + std::to_string(j);
                 IOBuf buf;
                 buf.append(data.c_str(), data.length());
@@ -552,13 +552,13 @@ TEST_F(TestChunk, ConcurrentReads) {
     ASSERT_TRUE(status.ok()) << "Failed to append data: " << status.error_str();
 
     // 并发读取数据
-    const int num_threads = 10;
-    const int reads_per_thread = 100;
+    constexpr int kNumThreads = 10;
+    constexpr int kReadsPerThread = 100;
     std::vector<std::future<Status>> futures;
 
-    for (int i = 0; i < num_threads; ++i) {
-        futures.emplace_back(std::async(std::launch::async, [chunk, i, reads_per_thread]() {
-            for (int j = 0; j < reads_per_thread; ++j) {
+    for (int i = 0; i < kNumThreads; ++i) {
+        futures.emplace_back(std::async(std::launch::async, [chunk, i, kReadsPerThread]() {
+            for (int j = 0; j < kReadsPerThread; ++j) {
                 IOBuf read_buf;
                 auto status = chunk->read(0, 5, &read_buf);
                 if (!status.ok()) {

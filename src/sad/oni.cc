@@ -84,10 +84,10 @@ Status call(argparse::ArgumentParser& args, Method<Request, Response> method, Re
     }
     brpc::Channel channel;
     brpc::ChannelOptions options;
-    constexpr int connect_timeout_ms = 2000;
-    constexpr int timeout_ms = 10000;
-    options.connect_timeout_ms = connect_timeout_ms;
-    options.timeout_ms = timeout_ms;
+    constexpr int kConnectTimeoutMs = 2000;
+    constexpr int kTimeoutMs = 10000;
+    options.connect_timeout_ms = kConnectTimeoutMs;
+    options.timeout_ms = kTimeoutMs;
     options.max_retry = 0;
     if (channel.Init(args.get<std::string>("--host").c_str(), &options) != 0) {
         return Status(PAIN_ERR_UNAVAILABLE, "Fail to initialize channel");
