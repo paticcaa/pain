@@ -51,6 +51,13 @@ int state;
         self.assertEqual(api[2].signature, "Item& find(const Key& key) const;")
         self.assertEqual(api[2].comments["key"], "The key.")
 
+    def test_document_scoped_enum_with_terminator(self):
+        declaration = "enum class Mode { kRead, kCreate };"
+        (self.headers / "mode.h").write_text(f"namespace pain {{\n/// How to open.\n{declaration}\n}}")
+        mode, = entries(self.headers)
+        self.assertEqual(mode.name, "Mode")
+        self.assertEqual(mode.signature, declaration)
+
     def test_reject_missing_or_stale_comments(self):
         for member in [
             "void added();",

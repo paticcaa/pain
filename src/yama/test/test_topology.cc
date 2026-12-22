@@ -295,18 +295,18 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     EXPECT_EQ(describe().pools_size(), 2);
 
     FileStream* stream = nullptr;
-    EXPECT_EQ(logs->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_EQ(logs->open("/m", {}, &stream).error_code(), PAIN_ERR_NOT_FOUND);
     EXPECT_EQ(asura.partition_id.load(), routes.partitions(1).id());
     EXPECT_EQ(asura.pool_id.load(), routes.id());
-    EXPECT_EQ(opened->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_EQ(opened->open("/m", {}, &stream).error_code(), PAIN_ERR_NOT_FOUND);
     EXPECT_EQ(asura.partition_id.load(), archive.partitions(0).id());
     EXPECT_EQ(asura.pool_id.load(), archive.id());
 
     asura.reply_pool = archive.id();
-    EXPECT_EQ(logs->open("/m", O_RDONLY, &stream).error_code(), PAIN_ERR_STALE);
+    EXPECT_EQ(logs->open("/m", {}, &stream).error_code(), PAIN_ERR_STALE);
     EXPECT_EQ(stream, nullptr);
     asura.reply_pool = routes.id();
-    ASSERT_TRUE(logs->open("/m", O_RDONLY, &stream).ok());
+    ASSERT_TRUE(logs->open("/m", {}, &stream).ok());
     std::unique_ptr<FileStream> handle(stream);
     auto id = handle->file_id();
     EXPECT_EQ(id.pool_id(), routes.id());

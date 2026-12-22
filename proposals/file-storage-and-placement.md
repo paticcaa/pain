@@ -1,6 +1,6 @@
 # 文件存储选项与 Chunk 放置提案
 
-> **评审草案**　以下接口和行为尚未实现。
+> **当前进度**　已定义 [C++ OpenOptions](../include/pain/pool.h) 和 [Asura OpenFile 协议](../protocols/pain/proto/asura.proto)，两端共用参数校验。省略存储选项时可创建或打开文件。显式指定合法的冗余或故障域时，Asura 返回 `PAIN_ERR_UNIMPLEMENTED`，不会创建文件。下文的默认值解析、存储类和 PG 放置仍是设计草案。
 
 应用在 `Pool::open` 创建文件时指定副本数或纠删码（EC）参数，还可以要求跨主机、跨机架，或让系统根据可用拓扑自适应放置。未指定的选项取自 Pool 默认值。系统按需创建和复用内部存储类（StorageClass），为同一文件的相邻 Chunk 选择不同的放置组（Placement Group，PG）。应用无需创建 StorageClass、选择 PG 或指定存储节点。
 
@@ -14,32 +14,7 @@
 
 ## 应用接口
 
-建议用 `OpenOptions` 收纳打开方式和创建参数，替换 `open(path, flags, &file)` 中的整数标志。错误名称沿用 [Pain 错误码提案](error-codes.md)。以下为 C++ 接口草案，省略头文件和命名空间。
-
-```cpp
-enum class OpenMode { kRead, kAppend, kCreate };
-enum class FailureDomain { kAuto, kHost, kRack };
-
-struct Replication {
-    uint32_t replicas;
-};
-
-struct ErasureCoding {
-    uint32_t k;  // 数据分片数
-    uint32_t m;  // 校验分片数
-};
-
-using Redundancy = std::variant<Replication, ErasureCoding>;
-
-struct OpenOptions {
-    OpenMode mode = OpenMode::kRead;
-    std::optional<Redundancy> redundancy;
-    std::optional<FailureDomain> failure_domain;
-};
-
-// Pool 的成员函数
-Status open(const char* path, const OpenOptions& options, FileStream** file);
-```
+`Pool::open(path, options, &file)` 使用 `OpenOptions` 指定打开方式和创建参数。错误名称沿用 [Pain 错误码提案](error-codes.md)。
 
 | 打开方式 | 原调用的标志 | 路径不存在 | 文件已存在 |
 | --- | --- | --- | --- |
@@ -47,7 +22,7 @@ Status open(const char* path, const OpenOptions& options, FileStream** file);
 | `kAppend` | `O_WRONLY` | `PAIN_ERR_NOT_FOUND` | 打开并追加 |
 | `kCreate` | `O_CREAT \| O_WRONLY` | 创建并获得追加句柄 | `PAIN_ERR_ALREADY_EXISTS` |
 
-下面的调用相互独立，省略状态检查和句柄释放。
+下面的调用相互独立，省略状态检查和句柄释放。包含存储选项的示例展示放置接入后的用法。
 
 ```cpp
 pool->open("/db/t042/data", {.mode = OpenMode::kCreate}, &file);

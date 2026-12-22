@@ -6,6 +6,7 @@
 #include "pain/proto/asura_store.pb.h"
 #include "asura/asura.h"
 #include "asura/bridge.h"
+#include "common/open_options.h"
 #include "common/rpc_status.h"
 
 #define ASURA_SERVICE_METHOD(name)                                                                                     \
@@ -45,7 +46,14 @@ ASURA_SERVICE_METHOD(OpenFile) {
     brpc::ClosureGuard done_guard(done);
     DEFINE_SPAN("asura", span, controller);
     dispatch(_partitions, *request, cntl, [&](const common::RsmPtr& rsm) {
-        if ((request->flags() & proto::asura::OPEN_CREATE) != 0) {
+        const auto& options = request->options();
+        if (auto status = common::validate_open_options(options); !status.ok()) {
+            return status;
+        }
+        if (options.mode() == proto::asura::OPEN_MODE_CREATE) {
+            if (common::has_storage_options(options)) {
+                return Status(PAIN_ERR_UNIMPLEMENTED, "File placement is not implemented");
+            }
             store::CreateFileRequest create;
             store::CreateFileResponse result;
             init_entry(&create, request->path(), DEFFILEMODE);

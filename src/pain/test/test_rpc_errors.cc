@@ -105,7 +105,7 @@ TEST(RpcErrors, PreservesUnknownCodesAndNeverReplaysAmbiguousWrites) {
     ASSERT_EQ(braft::rtb::update_configuration(kGroup, butil::endpoint2str(address).c_str()), 0);
     ASSERT_EQ(braft::rtb::update_leader(kGroup, braft::PeerId(address)), 0);
     proto::asura::OpenFileRequest request;
-    request.set_flags(proto::asura::OPEN_CREATE);
+    request.mutable_options()->set_mode(proto::asura::OPEN_MODE_CREATE);
     proto::asura::OpenFileResponse response;
     const auto open = [&](const char* path, int timeout_ms = asura::kDefaultTimeoutMs) {
         request.set_path(path);

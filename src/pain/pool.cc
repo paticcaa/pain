@@ -1,5 +1,4 @@
 #include <braft/route_table.h>
-#include <fcntl.h>
 #include <pain/base/file_id.h>
 #include <pain/file_stream.h>
 #include <pain/file_stream_impl.h>
@@ -10,9 +9,27 @@
 #include "asura/sdk/rpc_client.h"
 #include "common/cluster/range.h"
 #include "common/object_id_util.h"
+#include "common/open_options.h"
 
 namespace pain {
 namespace {
+void encode_options(const OpenOptions& options, proto::asura::OpenOptions* out) {
+    out->set_mode(static_cast<proto::asura::OpenMode>(options.mode));
+    if (options.redundancy) {
+        if (const auto* copies = std::get_if<Replication>(&*options.redundancy)) {
+            out->set_replicas(copies->replicas);
+        } else {
+            const auto& ec = std::get<ErasureCoding>(*options.redundancy);
+            auto* coding = out->mutable_erasure_coding();
+            coding->set_k(ec.k);
+            coding->set_m(ec.m);
+        }
+    }
+    if (options.failure_domain) {
+        out->set_failure_domain(static_cast<proto::asura::FailureDomain>(*options.failure_domain));
+    }
+}
+
 template <typename Method, typename Request, typename Response>
 Status call(const proto::yama::Pool& routes, const char* path, Method method, Request* request, Response* response) {
     auto status = common::normalize_path(path ? path : "", request->mutable_path());
@@ -53,19 +70,19 @@ Status Pool::from_routes(proto::yama::Pool&& routes, Pool** pool) {
     return Status::OK();
 }
 
-Status Pool::open(const char* path, int flags, FileStream** file_stream) {
+Status Pool::open(const char* path, const OpenOptions& options, FileStream** file_stream) {
     SPAN("pain", open_file_span);
     if (file_stream == nullptr) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "File stream output is required");
     }
     proto::asura::OpenFileRequest request;
     proto::asura::OpenFileResponse response;
-    uint32_t asura_flags = (flags & O_ACCMODE) == O_RDONLY ? proto::asura::OPEN_READ : proto::asura::OPEN_APPEND;
-    if ((flags & O_CREAT) != 0) {
-        asura_flags |= proto::asura::OPEN_CREATE;
+    encode_options(options, request.mutable_options());
+    auto status = common::validate_open_options(request.options());
+    if (!status.ok()) {
+        return status;
     }
-    request.set_flags(asura_flags);
-    auto status = call(*_routes, path, &proto::asura::AsuraService::OpenFile, &request, &response);
+    status = call(*_routes, path, &proto::asura::AsuraService::OpenFile, &request, &response);
     if (!status.ok()) {
         return status;
     }
