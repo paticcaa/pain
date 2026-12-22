@@ -36,7 +36,23 @@ The OTLP HTTP endpoint defaults to `http://localhost:4318/v1/traces`. To change 
 
 ## Set the endpoint
 
-On the manager, read `data.endpoint` from `pctl --json cluster show dev` or copy the endpoint from the Rinne cluster view. Substitute that address below. Use a new path in a ready pool.
+On the `dev` page in Rinne, select the copy icon next to the address.
+
+[![Copy the Yama endpoint 127.0.0.1:8201 under dev][address]][address]
+
+[address]: ../../../images/rinne/en/address.png
+
+On the manager, you can also find the endpoint at the end of the first line.
+
+```bash
+pctl cluster show dev
+```
+
+```output
+dev   running   127.0.0.1:8201
+```
+
+Substitute your endpoint below. Use a new path in a ready pool. If you already ran the [quickstart](../../quickstart.md#create-and-reopen-a-stream), add `--pain_demo_create=false` to reopen the path.
 
 ```bash
 build/debug+asan/bin/pain_demo \
@@ -45,9 +61,13 @@ build/debug+asan/bin/pain_demo \
   --pain_demo_path=/db/t042/wal
 ```
 
-The demo operates on stream metadata only. The SDK reports `PAIN_ERR_UNIMPLEMENTED` through `pain::Controller` for `Append` and `Read`.
+```output
+opened streams /db/t042/wal file_id=00000001000000010000050000000001
+```
 
-To open the same path again, add `--pain_demo_create=false`. You can omit parent directories. The demo prints the 16-byte value returned by `FileStream::file_id()` as 32 hexadecimal digits. Reopening the same file preserves its ID. Deleting and recreating the path assigns a new one.
+You can omit parent directories. The demo prints the 16-byte value returned by `FileStream::file_id()` as 32 hexadecimal digits. Reopening the same file preserves its ID. Deleting and recreating the path assigns a new one.
+
+The demo operates on stream metadata only. The SDK reports `PAIN_ERR_UNIMPLEMENTED` through `pain::Controller` for `Append` and `Read`.
 
 ### Parse object IDs
 

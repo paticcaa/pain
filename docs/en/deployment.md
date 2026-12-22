@@ -11,23 +11,59 @@ Use Rinne, the web console built into pctl, to manage Linux clusters. The diagra
 
 ## Start Rinne
 
-After installing the [prerequisites](../../README.md#system-requirements), run the following from the repository root.
+Install the [prerequisites](../../README.md#system-requirements), then start the console from the repository root.
 
 ```bash
 ./z.py install
 export PATH="$PWD/output/bin:$PATH"
-pctl --json version
 pctl web start --listen 127.0.0.1:8080
 ```
 
-Open the printed URL. The loopback address keeps Rinne on this host. Set the service IP separately in the machine list. The management API has no login and can deploy executables, control processes and read logs. Only expose it to a trusted network.
+```output
+Pain Console  http://127.0.0.1:8080
+```
 
-1. Choose **Create cluster**. Enter a new name, mark the manager as local and choose the installed core or import a deployment package.
-2. Select a template and review machines, ports and flags under **Yama**, **Asura** and **Oni**.
-3. Save the configuration and choose **Deploy and start**. The manager registers Asura and Oni with Yama, starts them and waits for heartbeats before initialization.
-4. When the cluster is running, choose **Create pool**. Wait for all partitions to become ready. Give clients the **Endpoint** and pool name.
+Open the printed URL on this host. **Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
 
-Use `pctl web status` to find the console and `pctl web stop` to stop it. Stopping Rinne leaves clusters running.
+### 1. Add the local machine
+
+Select **Create cluster** and name it `dev`. Choose **Local**, enter `127.0.0.1` and keep the default package. Select **Next**.
+
+[![The dev cluster with one local machine at 127.0.0.1 in Rinne][machine]][machine]
+
+[machine]: ../images/rinne/en/machine.png
+
+### 2. Check the roles
+
+Keep the balanced template with one Yama, three Asura instances and one Oni. Leave ports blank for automatic assignment. Select **Save configuration**.
+
+[![Asura selected with three instances and automatic ports on the local machine][roles]][roles]
+
+[roles]: ../images/rinne/en/roles.png
+
+### 3. Deploy and start
+
+When `dev` shows **Draft**, select **Deploy and start**. Deployment continues even if you close the browser.
+
+[![Draft cluster dev with Deploy and start on the right][draft-head]][draft-head]
+
+[draft-head]: ../images/rinne/en/draft-head.png
+
+Wait for all five processes to show **Running**. Look for **Online** under each Asura and Oni address. Select **Logs** on a row to investigate a problem.
+
+[![Deployment complete with five running processes, four online members and a Create pool button below][running]][running]
+
+[running]: ../images/rinne/en/running.png
+
+### 4. Create the first pool
+
+Below the process table, select **Create pool**. [Enter the name](pools.md#create-in-rinne) `streams` and keep three replicas per partition. Once the pool is **Ready**, select **View partitions**, then [copy the endpoint](pools.md#connect-a-client).
+
+[![The ready streams pool with 12 partitions, three replicas per partition and View partitions on the right][pools]][pools]
+
+[pools]: ../images/rinne/en/pools.png
+
+Use `pctl web status` to find the console and `pctl web stop` to stop it. Stopping Rinne leaves clusters running. The service IP in the machine list is independent of the console address.
 
 ## Select a package
 
@@ -52,15 +88,38 @@ Start the console on the manager with a stable private IPv4 address reachable by
 
 The manager installs a pctl agent on each remote host and reuses it across deployments managed from the same address. Before approving an agent upgrade, check the affected hosts and stopped deployments. The agent keeps a backup of the previous binary and settings. Running core processes continue during the upgrade.
 
-To add instances, first check the current topology. For example, to grow a local cluster from three Asura instances to four and one Oni to two, run the following.
+## Scale out a local cluster
+
+Start with the initialized `dev` cluster and check that all five processes are running.
 
 ```bash
-pctl cluster show dev
-pctl cluster scale dev --asuras 4 --onis 2
-pctl --json cluster show dev
+pctl cluster list
 ```
 
-Counts are totals. Confirm the new heartbeats and check that the cluster ID is unchanged. Existing partitions stay where they are. New pools can use the added instances.
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        5/5          127.0.0.1:8201
+```
+
+Select **Scale out** on the process tab. Keep the local machine and select **Next**. On both the Asura and Oni tabs, select the machine and set **Add** to `1`. Check the totals and select **Add and start**.
+
+[![Add one Asura and one Oni to dev for a total of one Yama, four Asura instances and two Oni instances][scale]][scale]
+
+[scale]: ../images/rinne/en/scale.png
+
+For the same change from the CLI, pass the **new totals** to `--asuras` and `--onis`. Look for `7/7` when the new processes are running.
+
+```bash
+pctl cluster scale dev --asuras 4 --onis 2
+pctl cluster list
+```
+
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        7/7          127.0.0.1:8201
+```
+
+Use `pctl --json cluster show dev` to check the new heartbeats and confirm the cluster ID is unchanged. Existing partitions stay where they are. New pools can use the added instances.
 
 ## Register an Oni instance and add disks
 
@@ -68,8 +127,20 @@ Register an external Oni instance with optional initial disk numbers. Set `oni_i
 
 ```bash
 pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+```
+
+```bash
 pctl --json add-disk --cluster dev --oni "$oni_id" --index 0,2,5
+```
+
+Wait for the next heartbeat. Here is the result for the local managed Oni (`oni_id=1`). The `registered` and `reported` lists should match.
+
+```bash
 pctl cluster show dev
+```
+
+```output
+Oni 1   127.0.0.1:8101   registered=[0,2,5]   reported=[0,2,5]
 ```
 
 `--host` identifies a machine within the cluster. `--region`, `--zone` (availability zone) and `--rack` are optional. Omitted labels are unknown. All Oni processes on the same host must agree on its location. Inspect the `node` fields for each Oni instance in `pctl --json cluster show dev`. Placement does not use these labels yet.
@@ -82,16 +153,65 @@ Oni currently tracks numbers in memory. Retry `add-disk` after restarting it. No
 
 ## Inspect a deployment
 
+In **Events**, filter by **Success**. The newest events appear first. Look for the creation of `streams` just above the completed deployment of `dev`.
+
+[![Successful events from creating the cluster configuration through startup, initialization and pool creation][events]][events]
+
+[events]: ../images/rinne/en/events.png
+
+For a cluster with one pool, check initialization and the pool count.
+
 ```bash
-pctl --json cluster show dev
-pctl --json pool show streams --cluster dev
-pctl --json cluster events dev
-pctl instance logs asura-1 --cluster dev --tail 80
-pctl instance logs asura-1 --cluster dev --source stdout
-pctl --json instance flags asura-1 --cluster dev
+pctl cluster show dev
 ```
 
-Start with the deployment steps, initialization state and member heartbeats. For a pool that is still waiting, compare each partition’s peers, active peers and leader. See [Manage pools](pools.md) for troubleshooting steps.
+```output
+dev   running   127.0.0.1:8201
+Cluster 1   initialized=true   pools=1
+```
+
+| What to inspect | Command |
+| --- | --- |
+| Deployment steps and heartbeats | `pctl --json cluster show dev` |
+| [Partitions and leaders](pools.md#check-readiness) | `pctl --json pool show streams --cluster dev` |
+| Cluster events | `pctl --json cluster events dev` |
+| Service logs | `pctl instance logs asura-1 --cluster dev --tail 80` |
+| Startup output | `pctl instance logs asura-1 --cluster dev --source stdout` |
+| Runtime flags | `pctl --json instance flags asura-1 --cluster dev` |
+
+### Change runtime settings
+
+In the process table, open the menu for `asura-1` and select **Runtime settings**. For temporary debugging, set `pain_asura_log_level` to `debug`, leave **Save for this instance** unchecked and select **Apply changes**.
+
+[![Change the log level of asura-1 from info to debug without saving it for the next restart][settings]][settings]
+
+[settings]: ../images/rinne/en/settings.png
+
+From the CLI, a temporary change updates `value` and keeps `startup` at `info`.
+
+```bash
+pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=debug
+```
+
+```output
+      "role_value": "info",
+      "startup": "info",
+      "value": "debug"
+```
+
+To keep `warn` across restarts, add `--persist`. Check both `startup` and `value`.
+
+```bash
+pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=warn --persist
+```
+
+```output
+      "role_value": "info",
+      "startup": "warn",
+      "value": "warn"
+```
+
+To remove the override, set the flag back to `role_value` with `--persist`.
 
 ## Data and recovery
 

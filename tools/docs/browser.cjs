@@ -28,7 +28,21 @@ async function verify(browser, width, en) {
     const language = await page.locator('html').getAttribute('lang');
     assert.equal(await page.locator('.languages [aria-current]').getAttribute('lang'), language);
     if (['home', 'deployment', 'pools'].includes(name)) {
-      assert.ok(await page.locator('main img').evaluate(img => img.alt && img.width > 0), name);
+      assert.ok(await page.locator('main img').evaluateAll(images =>
+        images.length && images.every(img => img.alt && img.naturalWidth > 0)), name);
+    }
+    if (['guide', 'deployment', 'pools', 'example'].includes(name)) {
+      const folder = language === 'en' ? '/images/rinne/en/' : '/images/rinne/cn/';
+      assert.ok(await page.locator('article a > img').evaluateAll((images, folder) =>
+        images.length && images.every(img => img.alt && img.src.includes(folder) && img.src === img.parentNode.href),
+        folder), name);
+      const results = page.locator('.command-output');
+      assert.ok(await results.count(), name);
+      assert.equal(await results.locator('button').count(), 0);
+      assert.equal(await results.first().locator('span').innerText(), language === 'en' ? 'Output excerpt' : '输出节选');
+      assert.equal(await page.locator('.code-block:has(.language-bash) + .command-output').count(), await results.count());
+      assert.ok(await results.locator('.language-output').evaluateAll(items =>
+        items.every(code => code.parentNode.scrollWidth <= code.parentNode.clientWidth)), name);
     }
     if (name === 'sdk' || name === 'guide') {
       const steps = page.locator('.flow code');
@@ -59,6 +73,11 @@ async function verify(browser, width, en) {
   for (const language of ['cpp', 'bash', 'cmake']) {
     if (language !== 'cpp') await page.locator(`label[for="${language}"]`).click();
     await checkHighlight(example.locator('code'), language);
+    assert.equal(await page.locator('.examples').evaluate(el =>
+      getComputedStyle(el, '::before').content !== 'none'), language === 'bash');
+    if (screenshots && language === 'bash') {
+      await page.locator('.examples').screenshot({path: join(screenshots, `${en ? 'en' : 'cn'}-${width}-bash.png`)});
+    }
   }
   await page.keyboard.press('ArrowLeft');
   assert.match(await example.innerText(), /pctl version/);
@@ -72,7 +91,7 @@ async function verify(browser, width, en) {
     if (name === 'deployment' && !en) {
       await checkHighlight(page.locator('.language-json'), 'json');
       assert.match(await page.locator('.language-text').textContent(), /packages\/<sha256>\//);
-      const details = page.locator('article details:not(.local-toc)');
+      const details = page.locator('article details:not(.local-toc)').first();
       await details.locator('summary').click();
       assert.ok(await details.locator('p').first().isVisible());
     }
@@ -102,6 +121,20 @@ async function verify(browser, width, en) {
   }
   await page.waitForURL('**/quickstart/');
   await check('guide');
+  const terminal = page.locator('.code-block:has(+ .command-output)').first();
+  assert.ok(await terminal.evaluate(block => {
+    const title = block.querySelector('.code-bar span').getBoundingClientRect();
+    const box = block.getBoundingClientRect();
+    const output = block.nextElementSibling;
+    return Math.abs(title.left + title.right - box.left - box.right) < 1 &&
+      box.bottom === output.getBoundingClientRect().top &&
+      getComputedStyle(block).backgroundColor === getComputedStyle(output).backgroundColor;
+  }));
+  assert.doesNotMatch(await terminal.locator('code').textContent(), /^\$/);
+  await checkCopy(terminal);
+  const result = page.locator('details:has(img)');
+  await result.locator('summary').click();
+  assert.ok(await result.locator('img').isVisible());
   await page.locator('.flow a').last().click();
   assert.match(await page.locator('h2:target').innerText(), /stream/i);
   await page.locator('.brand').click();

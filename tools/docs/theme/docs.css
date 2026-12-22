@@ -99,19 +99,60 @@ footer { background: var(--light); color: var(--quiet); }
 .code-block :is(.s, .s1, .s2) { color: #77efc6; }
 .code-block :is(.m, .mi, .o, .si, .se) { color: #ffac93; }
 .code-block :is(.c, .c1, .cm) { color: #96afbf; font-style: italic; }
-.examples { position: relative; display: grid; grid-template-columns: repeat(3, max-content) 1fr; grid-template-rows: 48px 1fr; column-gap: 24px; border-radius: 12px; background: var(--navy); }
+.examples { position: relative; display: grid; grid-template-columns: 1fr repeat(3, max-content) 1fr; grid-template-rows: 48px 1fr; column-gap: 24px; border-radius: 12px; background: var(--navy); }
 .examples input { position: absolute; opacity: 0; pointer-events: none; }
 .examples label { color: var(--pale); cursor: pointer; font-weight: 600; line-height: 48px; }
-.examples label:first-of-type { margin-left: 20px; }
+.examples label:first-of-type { grid-column: 2; }
 .examples label:hover { color: white; }
 .examples input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: -2px; }
 .examples input:checked + label { color: var(--accent); box-shadow: inset 0 -2px; }
 .examples input:not(:checked) + label + .code-block { visibility: hidden; }
 .examples .code-block { grid-area: 2 / 1 / 3 / -1; border-radius: 0; display: grid; align-items: center; }
-.examples .code-bar { position: absolute; right: 4px; top: 4px; padding: 0; }
+.examples .code-bar { position: absolute; right: 4px; top: 4px; padding: 0; background: none; }
 .examples .code-bar span { display: none; }
 .examples pre { padding: 20px; }
 .examples pre, .examples code { line-height: 24px; }
+
+/* On the home page the language tabs double as the terminal title bar. */
+.examples:has(#bash:checked), article .code-block:has(.language-bash), .command-output {
+  border-radius: 12px;
+  box-shadow: 0 6px 18px #142d3a1f;
+}
+.examples:has(#bash:checked), article .code-block:has(.language-bash) .code-bar {
+  background: linear-gradient(#31434f, #253743 40px);
+}
+.examples:has(#bash:checked)::before, article .code-block:has(.language-bash) .code-bar::before {
+  content: "";
+  align-self: center;
+  margin-left: 16px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow: 18px 0 #febc2e, 36px 0 #28c840;
+  pointer-events: none;
+}
+article .code-block:has(.language-bash) .code-bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  padding: 0;
+  color: var(--pale);
+  font: inherit;
+  font-weight: 600;
+  box-shadow: inset 0 -1px #ffffff1a;
+}
+article .code-block:has(.language-bash) button { justify-self: end; margin-right: 4px; }
+.language-bash { display: block; position: relative; padding-left: 2ch; }
+.language-bash::before { content: "$" / ""; position: absolute; left: 0; color: var(--accent); user-select: none; }
+article .code-block:has(+ .command-output) { border-radius: 12px 12px 0 0; }
+.command-output { color: var(--pale); background: var(--terminal); border-top: 1px solid #ffffff1a; border-radius: 0 0 12px 12px; padding: 12px 16px; }
+.command-output span { color: var(--accent); font-size: 12px; font-weight: 500; }
+.command-output pre { margin-top: 4px; overflow-x: auto; color-scheme: dark; }
+.command-output pre:has(.language-output-table) {
+  background: linear-gradient(to left, var(--terminal) 40%, transparent) right / 40px 100% no-repeat local,
+              linear-gradient(to left, #050e1780, transparent) right / 12px 100% no-repeat;
+}
+.language-output { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Guides and API reference */
 .reader { display: grid; grid-template-columns: 208px minmax(0,1fr) 176px; align-items: start; gap: 48px; padding-block: 40px; }
@@ -143,6 +184,8 @@ article th { font-size: 13px; font-weight: 500; }
 article td:first-child { font-weight: 500; }
 article :target { border-color: var(--green); }
 article p > img { display: block; width: 100%; }
+article a > img { display: block; max-width: 100%; max-height: 640px; margin-inline: auto; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in; }
+article details a > img { max-height: none; }
 article details:not(.local-toc) { margin-top: 12px; padding: 12px 16px; border-radius: 8px; background: var(--light); }
 article details:not(.local-toc) summary { font-weight: 500; color: var(--green); }
 .flow { container-type: inline-size; }
@@ -213,7 +256,8 @@ dialog p { padding: 12px 20px; font-size: 13px; color: var(--quiet); }
   .actions { gap: 8px; }
   .actions a { padding-inline: 12px; }
   .examples { column-gap: 16px; }
-  .code-block pre { padding-inline: 12px; }
-  .code-block pre, .code-block code { font-size: 12px; }
+  .code-block pre, .command-output { padding-inline: 12px; }
+  .language-bash { padding-left: 1.5ch; }
+  :is(.code-block, .command-output) :is(pre, code) { font-size: 12px; }
   .foot { font-size: 12px; }
 }

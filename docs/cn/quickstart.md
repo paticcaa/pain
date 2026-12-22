@@ -26,44 +26,108 @@ export PATH="$PWD/output/bin:$PATH"
 pctl version
 ```
 
-`install` 生成优化过的管理程序和核心服务。`pain_demo` 使用当前工作树的 SDK，单独构建。想接入已有集群，可直接看 [C++ 接入示例](sdk/cpp/index.md)。
+```output
+  "core": {
+    "management_api": 7,
+    "version": "0.2.0"
+  },
+  "core_error": null,
+```
+
+`core_error` 为 `null` 就可以继续。以下输出来自一次本机部署，版本号、端口和文件编号可能不同。想用浏览器部署，可看 [Rinne 操作截图](deployment.md#第一次部署)。
 
 ## 部署集群
 
-以下集群只监听本机回环地址。如果 `dev` 已被占用，请在所有命令中换用新名称。
+只监听本机。如果已有 `dev`，请在所有命令中换用新名称。
 
 ```bash
 pctl cluster create dev --machine 127.0.0.1
 pctl cluster deploy dev
-pctl --json cluster show dev
 ```
 
-`create` 保存配置，`deploy` 启动一个 Yama、三个 Asura 和一个 Oni。等 `data.state` 为 `running`、`data.initialized` 为 `true`，记下 `data.endpoint`。新集群没有 Pool。
+```output
+dev   draft   127.0.0.1:8201
+dev   running   127.0.0.1:8201
+Cluster 1   initialized=true   pools=0
+```
+
+`draft` 表示配置已保存。看到 `running` 和 `initialized=true` 后，记下接入地址。本次是 `127.0.0.1:8201`。
+
+```bash
+pctl cluster list
+```
+
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        5/5          127.0.0.1:8201
+```
+
+`5/5` 表示 1 个 Yama、3 个 Asura 和 1 个 Oni 都在运行。
 
 ## 创建 Pool
 
 ```bash
 pctl pool create streams --cluster dev
-pctl --json pool show streams --cluster dev
 ```
 
-等 `data.ready` 为 `true` 再接入应用。如果一直未就绪，按[管理 Pool](pools.md)中的步骤检查。
+```output
+streams   1   ready=true   partitions=12   replicas=3
+```
+
+`ready=true` 后就能打开 Stream。若创建超时，先[检查 Pool 和分片](pools.md#检查是否就绪)。
+
+<details markdown="1">
+<summary>在 Rinne 对照这次运行的结果</summary>
+
+在[控制台](deployment.md#第一次部署)打开已有的 `dev`。上方有 5 个进程，下方的 `streams` 已就绪。
+
+[![dev 运行中，5 个进程都已启动，streams 已就绪，12 个分片各有 3 个副本][ready]][ready]
+
+[ready]: ../images/rinne/cn/ready.png
+
+</details>
 
 ## 创建并重新打开 Stream
 
+先创建一条新路径。如果路径已存在，直接执行下一条只读命令。
+
 ```bash
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal
-PCTL_CLUSTER=dev bash scripts/test_pain_demo.sh --pain_demo_pool streams --pain_demo_path /db/t042/wal --pain_demo_create=false
+PCTL_CLUSTER=dev \
+  bash scripts/test_pain_demo.sh \
+  --pain_demo_pool=streams \
+  --pain_demo_path=/db/t042/wal
 ```
 
-两次输出都应包含 `opened streams /db/t042/wal`。第一条命令要求路径尚不存在，第二条只打开已有路径。
+```output
+PAIN_YAMA_ADDRESS: 127.0.0.1:8201
+PAIN_ONI_ADDRESS: 127.0.0.1:8101
+opened streams /db/t042/wal file_id=00000001000000010000050000000001
+```
+
+加上 `--pain_demo_create=false`，重新打开同一路径。
+
+```bash
+PCTL_CLUSTER=dev \
+  bash scripts/test_pain_demo.sh \
+  --pain_demo_pool=streams \
+  --pain_demo_path=/db/t042/wal \
+  --pain_demo_create=false
+```
+
+```output
+opened streams /db/t042/wal file_id=00000001000000010000050000000001
+```
+
+对比两次 `opened` 行。`file_id` 相同，说明打开的是同一条 Stream。接入代码见 [C++ 示例](sdk/cpp/index.md)。
 
 ## 停止测试集群
 
-Yama 重启后会从磁盘恢复 Pool 路由。默认的 Oni 内存存储在停机后会丢失数据。删除集群会清除配置和数据，确认不再需要后再执行以下命令。
+**默认的 Oni 在停机时会丢失内存数据。** 还要继续试用时请保留集群运行。Yama 重启后会从磁盘恢复 Pool 路由。
 
 ```bash
 pctl cluster stop dev --confirm dev
 ```
 
-如需查看日志、管理机器或通过 Rinne 控制台操作，请继续阅读[部署与运维](deployment.md)。
+```output
+dev   stopped   127.0.0.1:8201
+```

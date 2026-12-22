@@ -52,12 +52,22 @@ def shell_tokens(tokens):
 
 def on_post_page(output, page, config):
     """Highlight fenced code after MkDocs indexes the unbroken source text."""
+    english = page.file.src_uri.startswith("en/")
+
     def render(match):
         language = match[1] or "text"
+        if language in {"output", "output-table"}:
+            label = "Output excerpt" if english else "输出节选"
+            # Keep long values such as file IDs intact on narrow screens.
+            content = match[2].replace("=", "=<wbr>") if language == "output" else match[2]
+            return (
+                f'<div class="command-output"><span>{label}</span>'
+                f'<pre><code class="language-{language}">{content}</code></pre></div>'
+            )
         lexer = code_lexer(language)
         label = lexer.name
         if isinstance(lexer, TextLexer):
-            label = "Text" if page.file.src_uri.startswith("en/") else "纯文本"
+            label = "Text" if english else "纯文本"
         tokens = lexer.get_tokens(unescape(match[2]))
         if language == "bash":
             tokens = shell_tokens(tokens)

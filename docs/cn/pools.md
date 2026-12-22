@@ -11,35 +11,75 @@ description: 创建 Pool、检查状态并获取接入地址。
 
 ## 选择或创建 Pool
 
-先按[快速开始](quickstart.md)启动集群。以下命令使用集群 `dev`。如果已经有可用的 Pool，直接查询它即可。
+先用 [Rinne](deployment.md#第一次部署) 或[命令行](quickstart.md#部署集群)部署 `dev`。已有 `streams` 时，直接[检查是否就绪](#检查是否就绪)。
 
-```bash
-pctl --json cluster show dev
-pctl --json pool list --cluster dev
-```
+### 在 Rinne 中创建
 
-确认集群的 `data.initialized` 为 `true`。新集群的 Pool 列表为空。在 Rinne 的集群详情页点击 **创建 Pool**，输入 `streams`，也可以在命令行执行以下命令。
+在 `dev` 详情页点击 **创建 Pool**。名称填 `streams`，保留默认的 3 个副本。下方会显示 **12 个分片 · 36 个副本**，核对后点击 **创建 Pool**。
+
+[![在 dev 上创建 streams，3 个 Asura 在线，每个分片 3 个副本][pool]][pool]
+
+[pool]: ../images/rinne/cn/pool.png
+
+### 在命令行创建
 
 ```bash
 pctl pool create streams --cluster dev
-pctl --json pool show streams --cluster dev
 ```
 
-默认配置需要至少三个在线的 Asura 实例。只有一个 Asura 的测试环境可以使用 `pctl pool create scratch --cluster dev --replicas 1`。单副本无法容忍实例故障。
+```output
+streams   1   ready=true   partitions=12   replicas=3
+```
+
+默认配置需要 3 个在线的 Asura。只有 1 个 Asura 时，可以用 `pctl pool create scratch --cluster dev --replicas 1` 创建测试池。单副本无法容忍实例故障。
 
 ## 检查是否就绪
 
-池状态显示 **已就绪** 或 `pool show` 返回的 `data.ready` 为 `true` 时，即可使用。超时后先查询现有 Pool。用相同名称和配置重试会复用它，更改副本数或分界键后用同名重试会产生冲突。
+找到 `streams` 这一行。**已就绪** 表示客户端可以接入。点击右侧 **查看分片**，每个分片应有一个 Leader。
 
-尚未就绪时，按以下顺序检查。
+[![streams 行显示已就绪，右侧有查看分片按钮][pools]][pools]
 
-1. 用 `pctl cluster show dev` 确认 Asura 实例正在运行，心跳在线。
-2. 在 Rinne 点击 **查看分片**，或查看 `data.partitions`。逐项比较 `peers` 和 `active_peers`，检查 `leader` 是否为空。
-3. 对缺少心跳的实例查看日志，例如 `pctl instance logs asura-1 --cluster dev --tail 80`。恢复实例后重新查询 Pool。
+[pools]: ../images/rinne/cn/pools.png
+
+<details markdown="1">
+<summary>查看 12 个分片的副本和 Leader 截图</summary>
+
+[![分片分布窗口中，12 个分片各有 3 个副本，其中一个标记为 Leader][partitions]][partitions]
+
+[partitions]: ../images/rinne/cn/partitions.png
+
+</details>
+
+在终端执行 `pool show`。本次第 1 个分片的 Leader 是 `127.0.0.1:8001`，`ACTIVE` 为 `3`。选主后地址可能变化。
+
+```bash
+pctl pool show streams --cluster dev
+```
+
+```output-table
+streams   1   ready=true   partitions=12   replicas=3
+ID       RANGE                    LEADER                  ACTIVE   PEERS
+1 [−∞, /3)                 127.0.0.1:8001          3        ["127.0.0.1:8001","127.0.0.1:8002","127.0.0.1:8003"]
+```
+
+<details markdown="1">
+<summary>创建超时或一直未就绪</summary>
+
+1. 先用 `pctl pool list --cluster dev` 查看已有 Pool。用相同名称和配置重试会复用它。更改副本数或分界键后用同名重试会产生冲突。
+2. 用 `pctl cluster show dev` 检查 Asura 进程和心跳。用 `pctl --json pool show streams --cluster dev` 检查 `data.partitions`，对比 `peers` 和 `active_peers`，查找缺少 `leader` 的分片。
+3. 查看缺少心跳的实例日志，例如 `pctl instance logs asura-1 --cluster dev --tail 80`。恢复后重新查询，等 `data.ready` 变为 `true`。
+
+</details>
 
 ## 交给客户端使用
 
-从 Rinne 复制 **接入地址**，或读取 `pctl --json cluster show dev` 的 `data.endpoint`。把这个地址和 Pool 名称交给应用。客户端还需要能访问各个 Asura 地址。回环地址只适用于本机客户端。
+点击 `dev` 下方地址旁的复制图标。这里交给 SDK 的是 Yama 地址 `127.0.0.1:8201` 和 Pool 名 `streams`。
+
+[![dev 集群名下方的 127.0.0.1:8201 和复制接入地址图标][address]][address]
+
+[address]: ../images/rinne/cn/address.png
+
+脚本可读取 `pctl --json cluster show dev` 的 `data.endpoint`。客户端还需能访问各个 Asura 地址。回环地址只适用于本机客户端。
 
 按 [C++ 接入示例](sdk/cpp/index.md)打开已有 Pool。也可直接在应用中调用 [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool) 建池。
 
