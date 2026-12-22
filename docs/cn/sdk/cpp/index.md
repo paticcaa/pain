@@ -55,6 +55,10 @@ build/debug+asan/bin/pain_demo \
 
 ## 打开 Stream 的代码片段
 
+`Pool::open` 的第二个参数是 [OpenOptions](api.md#openoptions)。传入 `{}` 只读打开已有路径，传入 `{.mode = pain::OpenMode::kAppend}` 打开已有路径用于追加。使用 `kCreate` 创建新路径时，如果路径已存在，调用会返回 `PAIN_ERR_ALREADY_EXISTS`。
+
+只有 `kCreate` 可以指定 `redundancy` 和 `failure_domain`。当前版本会校验这两个选项，参数非法时返回 `PAIN_ERR_INVALID_ARGUMENT`。放置功能尚未接入，显式指定任一合法选项会返回 `PAIN_ERR_UNIMPLEMENTED`，不会创建文件。现在创建文件时请只指定 `mode`。
+
 这个[示例](https://github.com/paticcaa/pain/blob/main/src/examples/pain_demo/demo.cc)依次获取 [FileSystem](api.md#filesystem)、[Pool](api.md#pool) 和 [FileStream](api.md#filestream)。每次成功后立即把返回的指针交给 `std::unique_ptr`，后续调用失败时前面的句柄也会自动释放。
 
 <!-- pain_demo:open-stream -->

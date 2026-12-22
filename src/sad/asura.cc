@@ -106,13 +106,12 @@ COMMAND(open) {
     pain::proto::asura::AsuraService::Stub stub(&channel);
     pain::inject_tracer(&cntl);
 
-    using pain::proto::asura::OpenFlag;
     request.set_path(path);
     request.set_cluster_id(args.get<uint32_t>("--cluster-id"));
     request.set_pool_id(args.get<uint32_t>("--pool-id"));
     request.set_partition_id(args.get<uint32_t>("--partition-id"));
     if (create) {
-        request.set_flags(OpenFlag::OPEN_CREATE | OpenFlag::OPEN_APPEND);
+        request.mutable_options()->set_mode(proto::asura::OPEN_MODE_CREATE);
     }
 
     stub.OpenFile(&cntl, &request, &response, nullptr);

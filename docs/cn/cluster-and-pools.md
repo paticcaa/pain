@@ -40,7 +40,7 @@ Asura 每次上报当前已启动的全部副本。Yama 先校验整份报告。
 | --- | --- |
 | `fs->create_pool("streams", &pool)` | 向 Yama 请求建池，等待所有分片就绪后返回句柄。同名同配置的请求可以重试，配置冲突返回 `PAIN_ERR_ALREADY_EXISTS` |
 | `fs->open_pool("streams", &pool)` | 只查询已有 Pool。不存在时返回 `PAIN_ERR_NOT_FOUND`，尚未就绪时返回 `PAIN_ERR_UNAVAILABLE` |
-| `pool->open("/db/t042/wal", flags, &file)` | 在选定 Pool 内按路径打开 Stream。`O_CREAT` 只创建 Stream |
+| `pool->open("/db/t042/wal", options, &file)` | 用 `{}` 只读打开已有 Stream，或通过 [OpenOptions](sdk/cpp/index.md) 选择追加或独占创建 |
 
 Yama 返回放置方案后，`create_pool` 最多等待 60 秒让分片就绪。等待超时会返回 `PAIN_ERR_TIMEOUT`，Yama 保留放置方案，客户端可以稍后调用 `open_pool`。单次 RPC 超时保留框架原码，无法据此判断建池是否生效。
 

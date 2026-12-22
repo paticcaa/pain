@@ -55,6 +55,10 @@ Use `<pain/base/file_id.h>` for [`pain::FileID`](api.md#fileid) and `<pain/base/
 
 ## Code for opening a stream
 
+The second argument to `Pool::open` is [OpenOptions](api.md#openoptions). Pass `{}` to read an existing stream or `{.mode = pain::OpenMode::kAppend}` to open it for appending. Use `kCreate` for a new path. If the path exists, creation returns `PAIN_ERR_ALREADY_EXISTS`.
+
+Only `kCreate` accepts `redundancy` and `failure_domain`. Invalid options return `PAIN_ERR_INVALID_ARGUMENT`. Until placement is available, specifying either option with a valid value returns `PAIN_ERR_UNIMPLEMENTED` and leaves the path untouched. For now, set only `mode` when creating a stream.
+
 The [example](https://github.com/paticcaa/pain/blob/main/src/examples/pain_demo/demo.cc) acquires a [FileSystem](api.md#filesystem), [Pool](api.md#pool) and [FileStream](api.md#filestream) in order. Each successfully returned pointer moves into a `std::unique_ptr` so earlier handles are released even if a later operation fails.
 
 <!-- pain_demo:open-stream -->

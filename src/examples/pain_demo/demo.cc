@@ -40,7 +40,8 @@ int main(int argc, char* argv[]) {
     }
     std::unique_ptr<pain::Pool> pool_guard(pool);
     pain::FileStream* file = nullptr;
-    status = pool->open(FLAGS_pain_demo_path.c_str(), FLAGS_pain_demo_create ? O_CREAT | O_WRONLY : O_RDONLY, &file);
+    const auto mode = FLAGS_pain_demo_create ? pain::OpenMode::kCreate : pain::OpenMode::kRead;
+    status = pool->open(FLAGS_pain_demo_path.c_str(), {.mode = mode}, &file);
     if (!status.ok()) {
         std::cerr << "open file failed (" << status.error_code() << "): " << status.error_str() << std::endl;
         return 1;

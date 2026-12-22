@@ -115,7 +115,7 @@ def entries(headers=HEADERS):
                 record = decl.type in ("class_specifier", "struct_specifier")
                 if record and not decl.child_by_field_name("body"):  # forward declaration
                     continue
-                if record or decl.type == "alias_declaration":
+                if record or decl.type in ("alias_declaration", "enum_specifier"):
                     name = decl.child_by_field_name("name")
                 elif decl.type == "declaration" and any(child.text == b"constexpr" for child in decl.named_children):
                     items = decl.children_by_field_name("declarator")
@@ -128,12 +128,16 @@ def entries(headers=HEADERS):
                 comments = documentation(decl, path)
                 if comments is None:
                     continue
-                groups[name] = [Entry(name, path, "" if record else decl.text.decode(), comments)]
+                signature = "" if record else decl.text.decode().removesuffix(";") + ";"
+                groups[name] = [Entry(name, path, signature, comments)]
                 if record:
                     members = public_members(name, decl, path)
                     groups[name].extend(sorted(members, key=lambda m: "::~" in m.name))
     # Follow the order in which an application acquires handles.
-    order = ["FileSystem", "PoolOptions", "Pool", "FileStream", "FileID", "ChunkID", "Controller", "Status"]
+    order = [
+        "FileSystem", "PoolOptions", "Pool", "OpenOptions", "OpenMode", "Redundancy",
+        "Replication", "ErasureCoding", "FailureDomain", "FileStream", "FileID", "ChunkID", "Controller", "Status",
+    ]
     return [entry for name in dict.fromkeys([*order, *groups]) for entry in groups.get(name, [])]
 
 

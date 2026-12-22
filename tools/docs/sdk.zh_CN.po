@@ -89,16 +89,16 @@ msgid "Absolute stream path in this pool."
 msgstr "当前 Pool 内的 Stream 绝对路径。"
 
 #. Pool::open
-msgid "Use `O_CREAT | O_WRONLY` for a new path, or `O_RDONLY` or `O_WRONLY` for an existing path."
-msgstr "创建新路径时使用 `O_CREAT | O_WRONLY`，打开已有路径时使用 `O_RDONLY` 或 `O_WRONLY`。"
+msgid "Use `{}` for read-only access, `kAppend` to append or `kCreate` for exclusive creation."
+msgstr "传入 `{}` 只读打开已有路径，用 `kAppend` 追加，或用 `kCreate` 独占创建新路径。"
 
 #. Pool::open
 msgid "Output pointer that receives a caller-owned stream handle on success."
 msgstr "输出参数。成功时接收由调用方管理的 Stream 句柄。"
 
 #. Pool::open
-msgid "The open status. Creation fails if the path already exists."
-msgstr "打开结果。创建时如果路径已存在，调用会失败。"
+msgid "Invalid options return `PAIN_ERR_INVALID_ARGUMENT`. Until placement is available, explicit storage options return `PAIN_ERR_UNIMPLEMENTED` without creating a stream."
+msgstr "选项无效时返回 `PAIN_ERR_INVALID_ARGUMENT`。放置功能接入前，显式指定存储选项会返回 `PAIN_ERR_UNIMPLEMENTED`，不会创建 Stream。"
 
 #. Pool::mkdir
 msgid "Create a directory entry in the pool."
@@ -115,6 +115,54 @@ msgstr "目录创建结果。"
 #. Pool::~Pool
 msgid "Release the local handle. The pool remains available to other clients."
 msgstr "释放本地句柄。其他客户端仍可使用这个 Pool。"
+
+#. OpenOptions
+msgid "Only `kCreate` accepts storage options. Omit both to use the pool defaults."
+msgstr "只有 `kCreate` 接受存储选项。省略这两项表示沿用 Pool 默认值。"
+
+#. OpenOptions::mode
+msgid "How to open the stream. The default is read-only."
+msgstr "打开 Stream 的方式，默认为只读。"
+
+#. OpenOptions::redundancy
+msgid "Override the data redundancy independently of the metadata replica count."
+msgstr "指定数据冗余策略，与元数据副本数相互独立。"
+
+#. OpenOptions::failure_domain
+msgid "Omit to inherit the pool policy. Explicit `kAuto` requests adaptive placement."
+msgstr "省略时沿用 Pool 策略。显式指定 `kAuto` 表示请求自适应放置。"
+
+#. OpenMode
+msgid "Read or append to an existing stream, or create a new stream for appending."
+msgstr "以只读或追加方式打开已有 Stream，或创建新 Stream 用于追加。"
+
+#. Redundancy
+msgid "Choose either replication or erasure coding for stream data."
+msgstr "选择多副本或纠删码作为 Stream 的数据冗余方式。"
+
+#. Replication
+msgid "Store identical copies of each chunk."
+msgstr "为每个 Chunk 存储内容相同的副本。"
+
+#. Replication::replicas
+msgid "Number of copies, from 1 through 256."
+msgstr "副本数，取值为 1 到 256。"
+
+#. ErasureCoding
+msgid "Split each chunk into data and parity shards. The total cannot exceed 256."
+msgstr "把每个 Chunk 拆分为数据片和校验片，总数不能超过 256。"
+
+#. ErasureCoding::k
+msgid "Number of data shards, at least one."
+msgstr "数据片数量，至少为 1。"
+
+#. ErasureCoding::m
+msgid "Number of parity shards, at least one."
+msgstr "校验片数量，至少为 1。"
+
+#. FailureDomain
+msgid "Request adaptive placement, distinct hosts or distinct racks."
+msgstr "请求自适应、跨主机或跨机架放置。"
 
 #. FileStream
 msgid "A stream opened by `Pool::open`. Manage the handle with `std::unique_ptr<pain::FileStream>`."

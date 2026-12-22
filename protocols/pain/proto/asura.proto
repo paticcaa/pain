@@ -20,11 +20,31 @@ service AsuraService {
         returns (SealAndNewChunkResponse);
 }
 
-enum OpenFlag {
-    OPEN_NONE = 0;
-    OPEN_READ = 1;
-    OPEN_APPEND = 2;
-    OPEN_CREATE = 4;
+enum OpenMode {
+    OPEN_MODE_READ = 0;
+    OPEN_MODE_APPEND = 1;
+    OPEN_MODE_CREATE = 2;
+}
+
+enum FailureDomain {
+    FAILURE_DOMAIN_AUTO = 0;
+    FAILURE_DOMAIN_HOST = 1;
+    FAILURE_DOMAIN_RACK = 2;
+}
+
+message ErasureCoding {
+    uint32 k = 1;
+    uint32 m = 2;
+}
+
+message OpenOptions {
+    OpenMode mode = 1;
+    // Creation only. Each omitted option inherits its own pool default.
+    oneof redundancy {
+        uint32 replicas = 2;
+        ErasureCoding erasure_coding = 3;
+    }
+    optional FailureDomain failure_domain = 4;
 }
 
 message OpenFileRequest {
@@ -32,7 +52,7 @@ message OpenFileRequest {
     uint32 pool_id = 2;
     uint32 partition_id = 3;
     string path = 4;
-    uint32 flags = 5;
+    OpenOptions options = 5;
 }
 
 message OpenFileResponse {

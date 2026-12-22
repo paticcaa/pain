@@ -1,6 +1,6 @@
 # Pain 设计提案
 
-这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。错误码已在 C++ SDK、服务端和命令行实现。对象 ID 已实现集群与节点编号、Pool 和分片编号、FileID 分配、ChunkID 编解码与按指定编号创建副本。已支持 Oni 注册、批量登记盘号和心跳上报。分配 RPC、PG 放置和设备接入仍在设计中。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
+这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。错误码已在 C++ SDK、服务端和命令行实现。对象 ID 已实现集群与节点编号、Pool 和分片编号、FileID 分配、ChunkID 编解码与按指定编号创建副本。已支持 Oni 注册、批量登记盘号和心跳上报。文件创建已支持 `OpenOptions` 接口和参数校验。显式存储策略暂时返回 `PAIN_ERR_UNIMPLEMENTED`。分配 RPC、PG 放置和设备接入仍在设计中。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
 
 | 提案 | 评审重点 |
 | --- | --- |
