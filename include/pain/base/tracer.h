@@ -31,11 +31,11 @@ inline std::shared_ptr<opentelemetry::trace::Tracer> get_tracer(const std::strin
 }
 
 inline std::string get_trace_id(const std::shared_ptr<opentelemetry::trace::Span>& span) {
-    constexpr int trace_id_len = 32;
+    constexpr int kTraceIdLength = 32;
     opentelemetry::trace::SpanContext span_context = span->GetContext();
-    char trace_id_buf[trace_id_len] = {};
+    char trace_id_buf[kTraceIdLength] = {};
     span_context.trace_id().ToLowerBase16(trace_id_buf);
-    std::string trace_id = std::string(trace_id_buf, trace_id_len);
+    std::string trace_id = std::string(trace_id_buf, kTraceIdLength);
     return trace_id;
 }
 

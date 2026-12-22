@@ -71,12 +71,12 @@ void MockAsura::stop() {
 
 Status MockAsura::wait_for_leader(std::string* addr, int timeout_ms) {
     PLOG_INFO(("desc", "wait_for_leader")("timeout_ms", timeout_ms));
-    constexpr int sleep_interval_ms = 500;
-    for (int i = 0; i < timeout_ms / sleep_interval_ms; i++) {
+    constexpr int kSleepIntervalMs = 500;
+    for (int i = 0; i < timeout_ms / kSleepIntervalMs; i++) {
         // braft can announce a leader before on_leader_start runs. Wait for
         // the same readiness signal that Asura reports to Yama.
         braft::PeerId leader;
-        if (braft::rtb::refresh_leader(_group, sleep_interval_ms).ok() &&
+        if (braft::rtb::refresh_leader(_group, kSleepIntervalMs).ok() &&
             braft::rtb::select_leader(_group, &leader) == 0 &&
             std::ranges::any_of(_asura_machine, [&leader](const auto& machine) {
                 return machine && machine->reports_leader(leader);
@@ -84,7 +84,7 @@ Status MockAsura::wait_for_leader(std::string* addr, int timeout_ms) {
             *addr = leader.to_string();
             return Status::OK();
         }
-        bthread_usleep(sleep_interval_ms * 1000); // NOLINT(readability-magic-numbers)
+        bthread_usleep(kSleepIntervalMs * 1000); // NOLINT(readability-magic-numbers)
     }
     return Status(ENODEV, "No ready leader for %s", _group.c_str());
 }

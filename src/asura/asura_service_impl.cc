@@ -49,7 +49,7 @@ ASURA_SERVICE_METHOD(OpenFile) {
             store::CreateFileRequest create;
             store::CreateFileResponse result;
             init_entry(&create, request->path(), DEFFILEMODE);
-            auto status = bridge<Asura, OpType::kCreateFile>(Asura::OP_VERSION, rsm, create, &result).get();
+            auto status = bridge<Asura, OpType::kCreateFile>(Asura::kOpVersion, rsm, create, &result).get();
             if (status.ok()) {
                 response->mutable_file_info()->Swap(result.mutable_file_info());
             }
@@ -58,7 +58,7 @@ ASURA_SERVICE_METHOD(OpenFile) {
         store::GetFileInfoRequest lookup;
         store::GetFileInfoResponse result;
         lookup.set_path(request->path());
-        auto status = bridge<Asura, OpType::kGetFileInfo>(Asura::OP_VERSION, rsm, lookup, &result).get();
+        auto status = bridge<Asura, OpType::kGetFileInfo>(Asura::kOpVersion, rsm, lookup, &result).get();
         if (status.ok()) {
             response->mutable_file_info()->Swap(result.mutable_file_info());
         }
@@ -73,7 +73,7 @@ ASURA_SERVICE_METHOD(Mkdir) {
         store::CreateDirRequest create;
         store::CreateDirResponse result;
         init_entry(&create, request->path(), ACCESSPERMS);
-        auto status = bridge<Asura, OpType::kCreateDir>(Asura::OP_VERSION, rsm, create, &result).get();
+        auto status = bridge<Asura, OpType::kCreateDir>(Asura::kOpVersion, rsm, create, &result).get();
         if (status.ok()) {
             response->mutable_file_info()->Swap(result.mutable_file_info());
         }
@@ -88,7 +88,7 @@ ASURA_SERVICE_METHOD(ReadDir) {
         store::ReadDirRequest read;
         store::ReadDirResponse result;
         read.set_path(request->path());
-        auto status = bridge<Asura, OpType::kReadDir>(Asura::OP_VERSION, rsm, read, &result).get();
+        auto status = bridge<Asura, OpType::kReadDir>(Asura::kOpVersion, rsm, read, &result).get();
         if (status.ok()) {
             response->mutable_entries()->Swap(result.mutable_entries());
         }
@@ -103,7 +103,7 @@ ASURA_SERVICE_METHOD(RemoveFile) {
         store::RemoveFileRequest remove;
         store::RemoveFileResponse result;
         remove.set_path(request->path());
-        return bridge<Asura, OpType::kRemoveFile>(Asura::OP_VERSION, rsm, remove, &result).get();
+        return bridge<Asura, OpType::kRemoveFile>(Asura::kOpVersion, rsm, remove, &result).get();
     });
 }
 

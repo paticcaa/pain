@@ -13,7 +13,7 @@ TEST(ObjectID, VersionedWireFormatPreservesEveryByte) {
     EXPECT_EQ(record.value(), file.bytes());
     ASSERT_TRUE(from_proto(record, &decoded).ok());
     EXPECT_EQ(decoded, file);
-    record.set_version(OBJECT_ID_VERSION + 1);
+    record.set_version(kObjectIdVersion + 1);
     EXPECT_EQ(from_proto(record, &decoded).error_code(), PAIN_ERR_UNIMPLEMENTED);
 
     ChunkID chunk;
@@ -29,7 +29,7 @@ TEST(ObjectID, VersionedWireFormatPreservesEveryByte) {
     ASSERT_TRUE(forwarded.ParseFromString(replica.SerializeAsString()));
     EXPECT_EQ(forwarded.value(), replica.value());
     EXPECT_EQ(from_proto(forwarded, &copy).error_code(), PAIN_ERR_UNIMPLEMENTED);
-    replica.set_version(OBJECT_ID_VERSION + 1);
+    replica.set_version(kObjectIdVersion + 1);
     EXPECT_EQ(from_proto(replica, &copy).error_code(), PAIN_ERR_UNIMPLEMENTED);
 }
 

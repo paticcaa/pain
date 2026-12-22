@@ -379,13 +379,13 @@ TEST_F(TestMemStore, DISABLED_ConcurrentAccess) {
     ASSERT_TRUE(status.ok()) << "Failed to open file: " << status.error_str();
 
     // 并发写入
-    const int num_threads = 10;
-    const int writes_per_thread = 100;
+    constexpr int kNumThreads = 10;
+    constexpr int kWritesPerThread = 100;
     std::vector<std::future<Status>> futures;
 
-    for (int i = 0; i < num_threads; ++i) {
-        futures.emplace_back(std::async(std::launch::async, [this, fh, i, writes_per_thread]() {
-            for (int j = 0; j < writes_per_thread; ++j) {
+    for (int i = 0; i < kNumThreads; ++i) {
+        futures.emplace_back(std::async(std::launch::async, [this, fh, i, kWritesPerThread]() {
+            for (int j = 0; j < kWritesPerThread; ++j) {
                 IOBuf buf;
                 std::string data = "Thread" + std::to_string(i) + "_Write" + std::to_string(j);
                 buf.append(data.c_str(), data.length());
@@ -421,8 +421,8 @@ TEST_F(TestMemStore, LargeDataHandling) {
     ASSERT_TRUE(status.ok()) << "Failed to open file: " << status.error_str();
 
     // 写入大量数据
-    const size_t large_size = 1024 * 1024; // 1MB
-    std::vector<char> large_data(large_size, 'A');
+    constexpr size_t kLargeSize = 1024 * 1024; // 1MB
+    std::vector<char> large_data(kLargeSize, 'A');
 
     IOBuf write_buf;
     write_buf.append(large_data.data(), large_data.size());
@@ -436,7 +436,7 @@ TEST_F(TestMemStore, LargeDataHandling) {
     auto size_future = _store->size(fh, &size);
     status = size_future.get();
     ASSERT_TRUE(status.ok());
-    ASSERT_EQ(size, large_size);
+    ASSERT_EQ(size, kLargeSize);
 
     // 读取部分数据
     IOBuf read_buf;
@@ -1030,11 +1030,11 @@ TEST_F(TestMemStore, LargeOffsetOperations) {
 
 TEST_F(TestMemStore, MemoryLeakPrevention) {
     // 测试内存泄漏防护
-    const int num_files = 100;
+    constexpr int kNumFiles = 100;
     std::vector<FileHandlePtr> handles;
 
     // 创建大量文件
-    for (int i = 0; i < num_files; ++i) {
+    for (int i = 0; i < kNumFiles; ++i) {
         FileHandlePtr fh;
         auto path = "/test/memory_test_" + std::to_string(i);
         auto future = _store->open(path.c_str(), O_RDWR | O_CREAT, &fh);
@@ -1050,7 +1050,7 @@ TEST_F(TestMemStore, MemoryLeakPrevention) {
     }
 
     // 验证所有文件都存在
-    ASSERT_EQ(handles.size(), num_files);
+    ASSERT_EQ(handles.size(), kNumFiles);
 
     // 释放所有句柄
     handles.clear();
@@ -1061,7 +1061,7 @@ TEST_F(TestMemStore, MemoryLeakPrevention) {
         found_paths.emplace_back(path);
     });
 
-    ASSERT_EQ(found_paths.size(), num_files);
+    ASSERT_EQ(found_paths.size(), kNumFiles);
 }
 
 TEST_F(TestMemStore, ErrorCodeConsistency) {
@@ -1094,10 +1094,10 @@ TEST_F(TestMemStore, ErrorCodeConsistency) {
 TEST_F(TestMemStore, ThreadSafetyWithMultipleStores) {
     // 测试多个存储实例的线程安全性
     std::vector<StorePtr> stores;
-    const int num_stores = 5;
+    constexpr int kNumStores = 5;
 
     // 创建多个存储实例
-    for (int i = 0; i < num_stores; ++i) {
+    for (int i = 0; i < kNumStores; ++i) {
         auto store = Store::create("memory://");
         ASSERT_TRUE(store != nullptr);
         stores.push_back(store);
@@ -1106,7 +1106,7 @@ TEST_F(TestMemStore, ThreadSafetyWithMultipleStores) {
     // 在每个存储中创建文件
     std::vector<std::future<Status>> futures;
 
-    for (int i = 0; i < num_stores; ++i) {
+    for (int i = 0; i < kNumStores; ++i) {
         futures.emplace_back(std::async(std::launch::async, [&stores, i]() {
             auto store = stores[i];
             FileHandlePtr fh;

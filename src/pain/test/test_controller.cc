@@ -11,9 +11,9 @@ TEST(ControllerTest, ReportsFailureAndResetsForReuse) {
     EXPECT_FALSE(controller.Failed());
     EXPECT_EQ(controller.error_code(), 0);
     EXPECT_TRUE(controller.ErrorText().empty());
-    constexpr int timeout_us = 100;
-    controller.set_timeout_us(timeout_us);
-    EXPECT_EQ(controller.timeout_us(), timeout_us);
+    constexpr int kTimeoutUs = 100;
+    controller.set_timeout_us(kTimeoutUs);
+    EXPECT_EQ(controller.timeout_us(), kTimeoutUs);
     controller.set_direct_io(false);
     controller.request_attachment().append("request");
     controller.response_attachment().append("response");
@@ -53,8 +53,8 @@ TEST(ControllerTest, UnimplementedFileOperationsFail) {
     Controller controller;
     proto::AppendRequest append;
     proto::AppendResponse appended;
-    constexpr std::string_view payload = "payload";
-    controller.request_attachment().append(payload.data(), payload.size());
+    constexpr std::string_view kPayload = "payload";
+    controller.request_attachment().append(kPayload.data(), kPayload.size());
     stub.Append(&controller, &append, &appended, nullptr);
     EXPECT_TRUE(controller.Failed());
     EXPECT_EQ(controller.error_code(), PAIN_ERR_UNIMPLEMENTED);
@@ -63,7 +63,7 @@ TEST(ControllerTest, UnimplementedFileOperationsFail) {
     controller.Reset();
     proto::ReadRequest read;
     proto::ReadResponse data;
-    read.set_length(payload.size());
+    read.set_length(kPayload.size());
     stub.Read(&controller, &read, &data, nullptr);
     EXPECT_TRUE(controller.Failed());
     EXPECT_EQ(controller.error_code(), PAIN_ERR_UNIMPLEMENTED);

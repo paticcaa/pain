@@ -19,8 +19,8 @@
 
 namespace pain::asura {
 
-constexpr int DEFAULT_TIMEOUT_MS = 20000;
-constexpr int DEFAULT_CONNECT_TIMEOUT_MS = 2000;
+constexpr int kDefaultTimeoutMs = 20000;
+constexpr int kDefaultConnectTimeoutMs = 2000;
 
 template <typename T>
 struct MemberWrapper {};
@@ -38,16 +38,16 @@ butil::Status call_rpc(const char* group,
                        const CallFunc& call_func,
                        const Request* request,
                        Response* response,
-                       int timeout_ms = DEFAULT_TIMEOUT_MS,
-                       int connect_timeout_ms = DEFAULT_CONNECT_TIMEOUT_MS) {
+                       int timeout_ms = kDefaultTimeoutMs,
+                       int connect_timeout_ms = kDefaultConnectTimeoutMs) {
     BOOST_ASSERT(response != nullptr);
     PLOG_DEBUG(("desc", "rpc request")("request", request->DebugString()));
 
     SPAN("asura", span);
 
     // A redirect is safe to retry. Never replay an ambiguous transport failure.
-    constexpr int max_attempts = 3;
-    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+    constexpr int kMaxAttempts = 3;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         braft::PeerId leader;
         if (braft::rtb::select_leader(group, &leader) != 0) {
             auto status = braft::rtb::refresh_leader(group, connect_timeout_ms);

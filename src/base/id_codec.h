@@ -11,8 +11,8 @@
 
 namespace pain::id_codec {
 
-constexpr unsigned HEX_RADIX = 16;
-constexpr unsigned NIBBLE_BITS = 4;
+constexpr unsigned kHexRadix = 16;
+constexpr unsigned kNibbleBits = 4;
 
 template <typename T>
 T read(std::string_view bytes, size_t offset) {
@@ -22,26 +22,26 @@ T read(std::string_view bytes, size_t offset) {
 }
 
 inline std::string hex_encode(std::string_view bytes) {
-    constexpr std::string_view digits = "0123456789abcdef";
+    constexpr std::string_view kDigits = "0123456789abcdef";
     std::string output;
     output.reserve(bytes.size() * 2);
     for (unsigned char c : bytes) {
-        output += digits[c >> NIBBLE_BITS];
-        output += digits[c & (HEX_RADIX - 1)];
+        output += kDigits[c >> kNibbleBits];
+        output += kDigits[c & (kHexRadix - 1)];
     }
     return output;
 }
 
 template <typename ID>
 Status hex_decode(std::string_view text, ID* id) {
-    if (text.size() != 2 * ID::SIZE) {
+    if (text.size() != 2 * ID::kSize) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid hex ID length");
     }
-    std::array<char, ID::SIZE> bytes;
+    std::array<char, ID::kSize> bytes;
     for (char& c : bytes) {
         uint8_t value = 0;
         const auto* end = text.data() + 2;
-        auto [ptr, ec] = std::from_chars(text.data(), end, value, HEX_RADIX);
+        auto [ptr, ec] = std::from_chars(text.data(), end, value, kHexRadix);
         if (ec != std::errc() || ptr != end) {
             return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid hex ID");
         }

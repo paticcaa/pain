@@ -9,14 +9,14 @@
 namespace pain::oni {
 
 StorePtr Store::create(const char* uri) {
-    constexpr size_t local_prefix_len = 8;
-    constexpr size_t memory_prefix_len = 9;
-    if (strncmp(uri, "local://", local_prefix_len) == 0) {
-        const char* data_path = uri + local_prefix_len;
+    constexpr size_t kLocalPrefixLen = 8;
+    constexpr size_t kMemoryPrefixLen = 9;
+    if (strncmp(uri, "local://", kLocalPrefixLen) == 0) {
+        const char* data_path = uri + kLocalPrefixLen;
         return StorePtr(new LocalStore(data_path));
     }
 
-    if (strncmp(uri, "memory://", memory_prefix_len) == 0) {
+    if (strncmp(uri, "memory://", kMemoryPrefixLen) == 0) {
         return StorePtr(new MemStore());
     }
 

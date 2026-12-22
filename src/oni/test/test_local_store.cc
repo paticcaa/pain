@@ -419,8 +419,8 @@ TEST_F(TestLocalStore, LargeDataHandling) {
     ASSERT_TRUE(status.ok());
 
     // 写入大量数据
-    const size_t large_size = 1024 * 1024; // 1MB
-    std::vector<char> large_data(large_size, 'A');
+    constexpr size_t kLargeSize = 1024 * 1024; // 1MB
+    std::vector<char> large_data(kLargeSize, 'A');
 
     IOBuf write_buf;
     write_buf.append(large_data.data(), large_data.size());
@@ -434,7 +434,7 @@ TEST_F(TestLocalStore, LargeDataHandling) {
     auto size_future = _store->size(fh, &size);
     status = size_future.get();
     ASSERT_TRUE(status.ok());
-    ASSERT_EQ(size, large_size);
+    ASSERT_EQ(size, kLargeSize);
 
     // 读取部分数据
     IOBuf read_buf;
@@ -1049,10 +1049,10 @@ TEST_F(TestLocalStore, ErrorCodeConsistency) {
 TEST_F(TestLocalStore, ThreadSafetyWithMultipleStores) {
     // 测试多个存储实例的线程安全性
     std::vector<StorePtr> stores;
-    const int num_stores = 5;
+    constexpr int kNumStores = 5;
 
     // 创建多个存储实例
-    for (int i = 0; i < num_stores; ++i) {
+    for (int i = 0; i < kNumStores; ++i) {
         auto store_path = "local://" + (_test_dir / ("store_" + std::to_string(i))).string();
         auto store = Store::create(store_path.c_str());
         ASSERT_TRUE(store != nullptr);
@@ -1062,7 +1062,7 @@ TEST_F(TestLocalStore, ThreadSafetyWithMultipleStores) {
     // 在每个存储中创建文件
     std::vector<std::future<Status>> futures;
 
-    for (int i = 0; i < num_stores; ++i) {
+    for (int i = 0; i < kNumStores; ++i) {
         futures.emplace_back(std::async(std::launch::async, [&stores, i]() {
             auto store = stores[i];
             FileHandlePtr fh;

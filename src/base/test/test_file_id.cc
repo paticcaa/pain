@@ -20,11 +20,11 @@ TEST(FileID, ProposalEncoding) {
 
 TEST(FileID, LimitsDoNotTruncateOrCarry) {
     FileID last;
-    ASSERT_TRUE(FileID::make(UINT32_MAX, UINT32_MAX, UINT16_MAX, FileID::MAX_LOCAL_SEQ, &last).ok());
+    ASSERT_TRUE(FileID::make(UINT32_MAX, UINT32_MAX, UINT16_MAX, FileID::kMaxLocalSeq, &last).ok());
     EXPECT_EQ(last.str(), "ffffffffffffffff00ffffffffffffff");
-    EXPECT_EQ(last.local_seq(), FileID::MAX_LOCAL_SEQ);
+    EXPECT_EQ(last.local_seq(), FileID::kMaxLocalSeq);
     FileID file;
-    EXPECT_EQ(FileID::make(1, 2, 3, FileID::MAX_LOCAL_SEQ + 1, &file).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    EXPECT_EQ(FileID::make(1, 2, 3, FileID::kMaxLocalSeq + 1, &file).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
     EXPECT_EQ(FileID::make(1, 2, 65536, 1, &file).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_EQ(FileID::make(0, 1, 1, 1, &file).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_EQ(FileID::make(1, 0, 1, 1, &file).error_code(), PAIN_ERR_INVALID_ARGUMENT);
@@ -35,8 +35,8 @@ TEST(FileID, LimitsDoNotTruncateOrCarry) {
 }
 
 TEST(FileID, FromStrOrDieUsesTheSameValidation) {
-    constexpr std::string_view text = "0000000100000002000003000000002a";
-    EXPECT_EQ(FileID::from_str_or_die(text).str(), text);
+    constexpr std::string_view kText = "0000000100000002000003000000002a";
+    EXPECT_EQ(FileID::from_str_or_die(kText).str(), kText);
     EXPECT_DEATH(FileID::from_str_or_die("0000000100000002010003000000002a"), "Unsupported FileID extension");
 }
 

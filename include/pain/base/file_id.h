@@ -9,24 +9,24 @@
 namespace pain {
 
 /// Format version carried alongside binary file and chunk IDs in RPC and storage records.
-inline constexpr uint32_t OBJECT_ID_VERSION = 1;
+inline constexpr uint32_t kObjectIdVersion = 1;
 
 /// A 16-byte file identity in big-endian order. It records the cluster, pool, creation partition and local sequence.
 /// The ID stays with the file when its serving partition changes. A default-constructed ID is invalid.
 class FileID {
 public:
     /// Largest nonzero creation partition number.
-    static constexpr uint32_t MAX_PARTITION = UINT16_MAX;
+    static constexpr uint32_t kMaxPartition = UINT16_MAX;
     /// Last sequence number a partition can allocate without carrying into the partition number.
-    static constexpr uint64_t MAX_LOCAL_SEQ = (uint64_t{1} << 40) - 1;
+    static constexpr uint64_t kMaxLocalSeq = (uint64_t{1} << 40) - 1;
     /// Encoded length in bytes, excluding the format version.
-    static constexpr size_t SIZE = 16;
+    static constexpr size_t kSize = 16;
 
     /// Encode an allocated file identity with the reserved byte set to zero.
     /// @param cluster Nonzero cluster number.
     /// @param pool Nonzero pool number within the cluster.
-    /// @param partition Creation partition number from 1 through `MAX_PARTITION`.
-    /// @param local_seq Sequence allocated by that partition from 1 through `MAX_LOCAL_SEQ`.
+    /// @param partition Creation partition number from 1 through `kMaxPartition`.
+    /// @param local_seq Sequence allocated by that partition from 1 through `kMaxLocalSeq`.
     /// @param result Non-null output pointer. The value changes only on success.
     /// @return OK on success, `PAIN_ERR_RESOURCE_EXHAUSTED` on sequence overflow or `PAIN_ERR_INVALID_ARGUMENT` for
     /// invalid arguments.
@@ -82,9 +82,9 @@ public:
 
 private:
     friend class ChunkID;
-    std::array<char, SIZE> _data{};
+    std::array<char, kSize> _data{};
 };
 
-static_assert(sizeof(FileID) == FileID::SIZE);
+static_assert(sizeof(FileID) == FileID::kSize);
 
 } // namespace pain

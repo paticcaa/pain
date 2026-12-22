@@ -33,9 +33,9 @@ public:
               const google::LogMessageTime&,
               const char* message,
               size_t size) override {
-        static constexpr spdlog::level::level_enum levels[] = {
+        static constexpr spdlog::level::level_enum kLevels[] = {
             spdlog::level::debug, spdlog::level::warn, spdlog::level::err, spdlog::level::critical};
-        write(levels[severity], file, line, {message, size});
+        write(kLevels[severity], file, line, {message, size});
     }
 
 private:

@@ -14,6 +14,30 @@
 
 请按照 [README.md](https://github.com/paticcaa/pain/blob/main/README.md) 中的详细说明配置您的开发环境，包括必要的依赖项和工具链。
 
+## 代码与命名规范
+
+Pain 的 C++ 类型、函数和接口命名参考 [Rust API 指南](https://rust-lang.github.io/api-guidelines/naming.html)。固定常量和枚举值采用 [Google C++ 的常量命名方式](https://google.github.io/styleguide/cppguide.html#Constant_Names)。
+
+| 对象 | 写法 | 示例 |
+| --- | --- | --- |
+| 文件名、命名空间 | `snake_case` | `file_stream.cc`、`pain::oni` |
+| 类、结构体、枚举类型、类型别名、类型参数 | `PascalCase` | `FileStream`、`ChunkState`、`ChunkPtr`、`T` |
+| 函数和方法，不区分访问权限 | `snake_case` | `create_chunk()`、`query_and_seal()` |
+| 参数、普通局部变量、公开的非静态数据成员 | `snake_case` | `partition_id`、`file_size` |
+| 私有和受保护的非静态数据成员 | `_snake_case` | `_chunk_id`、`_store` |
+| 可写的全局变量和类静态数据成员 | `g_snake_case` | `g_txn_store` |
+| 函数内可写的静态变量 | `s_snake_case` | `s_instance` |
+| 固定常量（包括局部常量）、枚举值 | `kPascalCase` | `kDefaultTimeoutMs`、`kBufferSize`、`ChunkState::kOpen` |
+| 宏 | `UPPER_SNAKE_CASE` | `PLOG_ERROR` |
+
+固定值优先用 `constexpr`，如 `constexpr int kRetryLimit = 3;`。随调用变化的只读结果仍用普通变量名，如 `const auto file_size = file->size();`。对于普通局部 `const`，clang-tidy 允许这两种写法，评审时根据值的含义判断。
+
+### 接口命名
+
+- 属性直接用 `chunk_id()` 读取，用 `set_chunk_id()` 修改。按键查找对象可以用 `get_chunk(id, ...)`。状态判断用 `is_ready()`、`has_value()` 等。数值的单位不明显时写进名称，如 `timeout_us`。
+- 转换名称说明来源或代价。`from_str()` 从字符串构造对象，`as_bytes()` 借用现有数据，`to_string()` 创建新字符串，`into_inner()` 消耗原对象并移出内容。可失败的转换可用 `try_from()`。
+- [Protobuf](https://protobuf.dev/programming-guides/style/) 的消息、服务、枚举类型和 RPC 用 `PascalCase`，字段用 `snake_case`，枚举值用 `UPPER_SNAKE_CASE`，新增的包级枚举值加类型前缀，如 `CHUNK_STATE_SEALED`。实现生成接口或第三方接口时保留原名，如 `OniServiceImpl::CreateChunk` 调用 `Bank::create_chunk`。
+
 ## 代码质量要求
 
 以下编译、测试、格式化和 lint 要求针对源码改动；仅修改文档或说明型 skill 时，执行下文的文档检查。
@@ -33,7 +57,7 @@
 
 ### 2. 代码格式化
 
-项目使用统一的代码格式标准。在提交代码之前，请运行以下命令自动格式化您的代码：
+格式以 [`.clang-format`](../../.clang-format) 为准。C++ 使用 4 个空格缩进，行宽为 120 列。Protobuf 使用 Google 风格和 4 个空格缩进。
 
 ```bash
 # 自动格式化代码
@@ -42,7 +66,7 @@
 
 ### 3. 代码质量检查
 
-运行 `./z.py lint` 时，脚本会准备所选预设的编译数据库和生成的协议头文件，再用 clang-tidy 检查 C++ 源码及其引用的项目头文件。Rust 工作区单独使用 rustfmt 和 Clippy。
+运行 `./z.py lint` 时，脚本会准备所选预设的编译数据库和生成的协议头文件，再按 [`.clang-tidy`](../../.clang-tidy) 检查 `src/` 下除 `examples/` 外的 C++ 源码及其引用的项目头文件。评审时核对文件名和 Protobuf 命名。Rust 工作区单独使用 rustfmt 和 Clippy。
 
 ```bash
 ./z.py lint

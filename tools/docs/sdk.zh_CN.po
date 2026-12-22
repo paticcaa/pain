@@ -140,15 +140,15 @@ msgstr "关闭 Stream 并销毁句柄。"
 msgid "A 16-byte file identity in big-endian order. It records the cluster, pool, creation partition and local sequence. The ID stays with the file when its serving partition changes. A default-constructed ID is invalid."
 msgstr "文件的 16 字节大端序标识，由集群号、Pool 号、创建分片号和分片内序号组成。负责该文件的分片变更时，ID 保持不变。默认构造的 ID 无效。"
 
-#. FileID::MAX_PARTITION
+#. FileID::kMaxPartition
 msgid "Largest nonzero creation partition number."
 msgstr "创建分片号的最大值，分片号从 1 开始。"
 
-#. FileID::MAX_LOCAL_SEQ
+#. FileID::kMaxLocalSeq
 msgid "Last sequence number a partition can allocate without carrying into the partition number."
 msgstr "分片可分配的最大序号。达到上限后禁止向分片号进位。"
 
-#. FileID::SIZE, ChunkID::SIZE
+#. FileID::kSize, ChunkID::kSize
 msgid "Encoded length in bytes, excluding the format version."
 msgstr "编码后的字节数，不含格式版本。"
 
@@ -165,12 +165,12 @@ msgid "Nonzero pool number within the cluster."
 msgstr "集群内的非零 Pool 号。"
 
 #. FileID::make
-msgid "Creation partition number from 1 through `MAX_PARTITION`."
-msgstr "创建分片号，范围为 1 至 `MAX_PARTITION`。"
+msgid "Creation partition number from 1 through `kMaxPartition`."
+msgstr "创建分片号，范围为 1 至 `kMaxPartition`。"
 
 #. FileID::make
-msgid "Sequence allocated by that partition from 1 through `MAX_LOCAL_SEQ`."
-msgstr "该分片分配的序号，范围为 1 至 `MAX_LOCAL_SEQ`。"
+msgid "Sequence allocated by that partition from 1 through `kMaxLocalSeq`."
+msgstr "该分片分配的序号，范围为 1 至 `kMaxLocalSeq`。"
 
 #. FileID::make, FileID::parse, FileID::from_str, ChunkID::make, ChunkID::parse, ChunkID::from_str
 msgid "Non-null output pointer. The value changes only on success."
@@ -252,11 +252,11 @@ msgstr "按编码字节的字典序比较所得的结果。"
 msgid "A 24-byte identity for one replica or erasure-coded shard. Its 16-byte `FileID` prefix is followed by the chunk index, placement group and replica index in big-endian order. A default-constructed ID is invalid."
 msgstr "单个副本或纠删码分片的 24 字节标识。前 16 字节为 `FileID`，随后按大端序存放文件内的 Chunk 序号、放置组号和副本索引。默认构造的 ID 无效。"
 
-#. ChunkID::MAX_PG
+#. ChunkID::kMaxPg
 msgid "Largest nonzero placement group number."
 msgstr "放置组号的最大值，放置组号从 1 开始。"
 
-#. ChunkID::MAX_REPLICAS
+#. ChunkID::kMaxReplicas
 msgid "Maximum number of replica or shard positions in a placement group."
 msgstr "每个放置组可容纳的副本或纠删码分片数量上限。"
 
@@ -273,12 +273,12 @@ msgid "Zero-based logical chunk index within the file, up to `UINT32_MAX`."
 msgstr "文件内从 0 开始的逻辑 Chunk 序号，最大为 `UINT32_MAX`。"
 
 #. ChunkID::make
-msgid "Placement group number from 1 through `MAX_PG`."
-msgstr "放置组号，范围为 1 至 `MAX_PG`。"
+msgid "Placement group number from 1 through `kMaxPg`."
+msgstr "放置组号，范围为 1 至 `kMaxPg`。"
 
 #. ChunkID::make
-msgid "Zero-based position in the group, strictly below `MAX_REPLICAS`."
-msgstr "组内从 0 开始的位置，必须小于 `MAX_REPLICAS`。"
+msgid "Zero-based position in the group, strictly below `kMaxReplicas`."
+msgstr "组内从 0 开始的位置，必须小于 `kMaxReplicas`。"
 
 #. ChunkID::make
 msgid "OK on success, `PAIN_ERR_RESOURCE_EXHAUSTED` on index overflow or `PAIN_ERR_INVALID_ARGUMENT` for invalid arguments."
@@ -380,6 +380,6 @@ msgstr "释放缓冲区。控制器销毁后，指向这些缓冲区的引用失
 msgid "The result of a filesystem or pool operation. Check `status.ok()` before using output pointers. On failure, branch on `status.error_code()` and use `status.error_str()` for diagnostics. Pain uses codes 20000–29999 from `pain::ErrorCode`. RPC and system errors retain their original codes."
 msgstr "文件系统或 Pool 的操作结果。使用输出指针前先检查 `status.ok()`。失败时根据 `status.error_code()` 决定如何处理，用 `status.error_str()` 获取诊断信息。Pain 使用 `pain::ErrorCode` 中的 20000–29999 号段。RPC 和系统错误保留原码。"
 
-#. OBJECT_ID_VERSION
+#. kObjectIdVersion
 msgid "Format version carried alongside binary file and chunk IDs in RPC and storage records."
 msgstr "RPC 和存储记录在二进制文件 ID 和 Chunk ID 之外单独携带的格式版本。"

@@ -61,12 +61,12 @@ REGISTER_ASURA_CMD(leader, [](argparse::ArgumentParser& parser) {
 });
 COMMAND(leader) {
     SPAN(span);
-    constexpr int timeout_ms = 500;
+    constexpr int kTimeoutMs = 500;
     const auto group = args.get<std::string>("--group");
     if (braft::rtb::update_configuration(group, args.get<std::string>("--peers")) != 0) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Asura peer list");
     }
-    auto status = braft::rtb::refresh_leader(group, timeout_ms);
+    auto status = braft::rtb::refresh_leader(group, kTimeoutMs);
     if (!status.ok()) {
         return status;
     }

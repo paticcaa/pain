@@ -17,30 +17,30 @@ namespace pain::yama {
 namespace {
 using namespace proto::yama;
 
-constexpr uint32_t CATALOG_VERSION = 1;
-constexpr char CATALOG_KEY[] = "catalog";
-constexpr uint32_t DEFAULT_REPLICAS = 3;
-constexpr size_t MAX_NAME_LENGTH = 48;
+constexpr uint32_t kCatalogVersion = 1;
+constexpr char kCatalogKey[] = "catalog";
+constexpr uint32_t kDefaultReplicas = 3;
+constexpr size_t kMaxNameLength = 48;
 
 bool valid_name(const std::string& name) {
-    constexpr std::string_view alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    return !name.empty() && name.size() <= MAX_NAME_LENGTH && alphabet.contains(name.front()) &&
+    constexpr std::string_view kAlphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return !name.empty() && name.size() <= kMaxNameLength && kAlphabet.contains(name.front()) &&
            std::ranges::all_of(name, [=](char c) {
-               return alphabet.contains(c) || c == '_' || c == '-';
+               return kAlphabet.contains(c) || c == '_' || c == '-';
            });
 }
 
 Status boundaries(const CreatePoolRequest& request, std::vector<std::string>* keys) {
-    if (request.split_keys_size() >= static_cast<int>(FileID::MAX_PARTITION)) {
+    if (request.split_keys_size() >= static_cast<int>(FileID::kMaxPartition)) {
         return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Partition IDs exhausted");
     }
     // Empty endpoints denote unbounded ranges. Interior keys are exclusive upper bounds.
     keys->emplace_back();
     if (request.split_keys().empty()) {
-        constexpr std::string_view alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
-        constexpr size_t initial_partitions = 12;
-        for (size_t i = 1; i < initial_partitions; ++i) {
-            keys->push_back(std::string("/") + alphabet[alphabet.size() * i / initial_partitions]);
+        constexpr std::string_view kAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+        constexpr size_t kInitialPartitions = 12;
+        for (size_t i = 1; i < kInitialPartitions; ++i) {
+            keys->push_back(std::string("/") + kAlphabet[kAlphabet.size() * i / kInitialPartitions]);
         }
     } else {
         for (const auto& key : request.split_keys()) {
@@ -200,14 +200,14 @@ Status Topology::open(const std::string& directory, uint32_t cluster_id, bool cr
         return common::convert_to_pain_status(status);
     }
     std::string bytes;
-    status = _db->Get({}, CATALOG_KEY, &bytes);
+    status = _db->Get({}, kCatalogKey, &bytes);
     Catalog state;
     if (status.IsNotFound()) {
         if (!empty) {
             return Status(PAIN_ERR_IO_ERROR, "Missing Yama catalog record");
         }
         state.set_cluster_id(cluster_id);
-        state.set_version(CATALOG_VERSION);
+        state.set_version(kCatalogVersion);
         return commit(std::move(state));
     }
     if (!status.ok()) {
@@ -216,7 +216,7 @@ Status Topology::open(const std::string& directory, uint32_t cluster_id, bool cr
     if (!state.ParseFromString(bytes)) {
         return Status(PAIN_ERR_IO_ERROR, "Corrupt Yama catalog");
     }
-    if (state.version() != CATALOG_VERSION) {
+    if (state.version() != kCatalogVersion) {
         return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported Yama catalog version");
     }
     if (state.cluster_id() != cluster_id) {
@@ -234,7 +234,7 @@ Status Topology::commit(Catalog next) {
     // and plans in the same synced write, before publishing either to heartbeats.
     rocksdb::WriteOptions options;
     options.sync = true;
-    auto status = _db->Put(options, CATALOG_KEY, next.SerializeAsString());
+    auto status = _db->Put(options, kCatalogKey, next.SerializeAsString());
     if (!status.ok()) {
         return common::convert_to_pain_status(status);
     }
@@ -508,7 +508,7 @@ Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
     if (!valid_name(request.name())) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid pool name");
     }
-    const uint32_t replicas = request.has_replica_count() ? request.replica_count() : DEFAULT_REPLICAS;
+    const uint32_t replicas = request.has_replica_count() ? request.replica_count() : kDefaultReplicas;
     if (replicas == 0) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Replica count must be positive");
     }

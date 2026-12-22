@@ -15,7 +15,7 @@ public:
                  const std::string& address,
                  const std::vector<std::string>& peers) :
         _address(address),
-        _partitions(address, data_path, ELECTION_TIMEOUT_MS) {
+        _partitions(address, data_path, kElectionTimeoutMs) {
         _partition.set_cluster_id(1);
         _partition.set_pool_id(1);
         _partition.set_id(1);
@@ -60,7 +60,7 @@ public:
     }
 
 private:
-    static constexpr int ELECTION_TIMEOUT_MS = 1000;
+    static constexpr int kElectionTimeoutMs = 1000;
 
     std::string _address;
     PartitionManager _partitions;

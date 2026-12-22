@@ -15,15 +15,15 @@ namespace pain {
 namespace {
 
 TEST(RpcErrors, ClassifiesTheEntireReservedRange) {
-    constexpr int first = 20000;
-    constexpr int last = 29999;
+    constexpr int kFirst = 20000;
+    constexpr int kLast = 29999;
     EXPECT_FALSE(common::is_pain_error(-1));
     EXPECT_FALSE(common::is_pain_error(PAIN_ERR_OK));
     EXPECT_FALSE(common::is_pain_error(brpc::ERPCTIMEDOUT));
-    EXPECT_FALSE(common::is_pain_error(first - 1));
-    EXPECT_TRUE(common::is_pain_error(first));
-    EXPECT_TRUE(common::is_pain_error(last));
-    EXPECT_FALSE(common::is_pain_error(last + 1));
+    EXPECT_FALSE(common::is_pain_error(kFirst - 1));
+    EXPECT_TRUE(common::is_pain_error(kFirst));
+    EXPECT_TRUE(common::is_pain_error(kLast));
+    EXPECT_FALSE(common::is_pain_error(kLast + 1));
 }
 
 TEST(RpcErrors, WaitingForPlacementAndCallingYamaHaveDifferentTimeouts) {
@@ -83,8 +83,8 @@ TEST(RpcErrors, PreservesUnknownCodesAndNeverReplaysAmbiguousWrites) {
             brpc::ClosureGuard guard(done);
             ++calls;
             if (request->path() == "/unknown") {
-                constexpr int unknown_code = 29999;
-                static_cast<brpc::Controller*>(controller)->SetFailed(unknown_code, "100%% complete");
+                constexpr int kUnknownCode = 29999;
+                static_cast<brpc::Controller*>(controller)->SetFailed(kUnknownCode, "100%% complete");
                 return;
             }
             // Hold the response until the client's own deadline has passed.
@@ -94,34 +94,34 @@ TEST(RpcErrors, PreservesUnknownCodesAndNeverReplaysAmbiguousWrites) {
     brpc::Server server;
     ASSERT_EQ(server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_TRUE(common::start_server(server, "127.0.0.1:0", -1).ok());
-    constexpr auto group = "test-ambiguous-write";
+    constexpr auto kGroup = "test-ambiguous-write";
     SCOPE_EXIT {
         service.finish.signal();
-        braft::rtb::remove_group(group);
+        braft::rtb::remove_group(kGroup);
         server.Stop(0);
         server.Join();
     };
     const auto address = server.listen_address();
-    ASSERT_EQ(braft::rtb::update_configuration(group, butil::endpoint2str(address).c_str()), 0);
-    ASSERT_EQ(braft::rtb::update_leader(group, braft::PeerId(address)), 0);
+    ASSERT_EQ(braft::rtb::update_configuration(kGroup, butil::endpoint2str(address).c_str()), 0);
+    ASSERT_EQ(braft::rtb::update_leader(kGroup, braft::PeerId(address)), 0);
     proto::asura::OpenFileRequest request;
     request.set_flags(proto::asura::OPEN_CREATE);
     proto::asura::OpenFileResponse response;
-    const auto open = [&](const char* path, int timeout_ms = asura::DEFAULT_TIMEOUT_MS) {
+    const auto open = [&](const char* path, int timeout_ms = asura::kDefaultTimeoutMs) {
         request.set_path(path);
-        return asura::call_rpc(group, &proto::asura::AsuraService::OpenFile, &request, &response, timeout_ms);
+        return asura::call_rpc(kGroup, &proto::asura::AsuraService::OpenFile, &request, &response, timeout_ms);
     };
     auto status = open("/unknown");
     EXPECT_EQ(status.error_code(), 29999);
     EXPECT_THAT(status.error_str(), testing::HasSubstr("100% complete"));
     EXPECT_EQ(service.calls, 1);
     braft::PeerId cached;
-    ASSERT_EQ(braft::rtb::select_leader(group, &cached), 0);
+    ASSERT_EQ(braft::rtb::select_leader(kGroup, &cached), 0);
     EXPECT_EQ(cached, braft::PeerId(address));
-    constexpr int timeout_ms = 500;
-    EXPECT_EQ(open("/timeout", timeout_ms).error_code(), brpc::ERPCTIMEDOUT);
+    constexpr int kTimeoutMs = 500;
+    EXPECT_EQ(open("/timeout", kTimeoutMs).error_code(), brpc::ERPCTIMEDOUT);
     EXPECT_EQ(service.calls, 2);
-    EXPECT_NE(braft::rtb::select_leader(group, &cached), 0);
+    EXPECT_NE(braft::rtb::select_leader(kGroup, &cached), 0);
 }
 
 } // namespace

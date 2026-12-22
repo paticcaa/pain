@@ -31,9 +31,10 @@
 
 #define __PLOG(LEVEL, seq)                                                                                             \
     do {                                                                                                               \
-        [[maybe_unused]] constexpr const char* fmt =                                                                   \
+        [[maybe_unused]] constexpr const char* kPlogFormat =                                                           \
             BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_KEY_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq));                    \
-        SPDLOG_##LEVEL(fmt, BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_VALUE_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq))); \
+        SPDLOG_##LEVEL(kPlogFormat,                                                                                    \
+                       BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_VALUE_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq)));      \
     } while (0)
 
 #define __TRACE_PLOG(LEVEL, seq) __PLOG(LEVEL, ("trace_id", pain::get_current_trace_id())seq)

@@ -34,10 +34,10 @@ class TraceLogHandler final : public otel_log::LogHandler {
                 int line,
                 const char* msg,
                 const opentelemetry::sdk::common::AttributeMap&) noexcept override {
-        static constexpr spdlog::level::level_enum levels[] = {
+        static constexpr spdlog::level::level_enum kLevels[] = {
             spdlog::level::debug, spdlog::level::err, spdlog::level::warn, spdlog::level::debug, spdlog::level::trace};
         spdlog::default_logger_raw()->log(
-            spdlog::source_loc{file, line, ""}, levels[static_cast<int>(level)], "{}", msg);
+            spdlog::source_loc{file, line, ""}, kLevels[static_cast<int>(level)], "{}", msg);
     }
 };
 

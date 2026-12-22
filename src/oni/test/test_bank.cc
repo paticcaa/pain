@@ -223,17 +223,17 @@ TEST_F(TestBank, LoadEmptyStore) {
 
 TEST_F(TestBank, ConcurrentOperations) {
     ChunkOptions options{1};
-    const int num_threads = 10;
-    const int chunks_per_thread = 5;
+    constexpr int kNumThreads = 10;
+    constexpr int kChunksPerThread = 5;
     std::vector<std::thread> threads;
     std::atomic<int> success_count{0};
 
     // 创建多个线程同时操作bank
-    for (int i = 0; i < num_threads; ++i) {
+    for (int i = 0; i < kNumThreads; ++i) {
         threads.emplace_back([this, &options, &success_count, i]() {
-            for (int j = 0; j < chunks_per_thread; ++j) {
+            for (int j = 0; j < kChunksPerThread; ++j) {
                 ChunkPtr chunk;
-                auto status = _bank->create_chunk(options, test_chunk_id(i * chunks_per_thread + j), &chunk);
+                auto status = _bank->create_chunk(options, test_chunk_id(i * kChunksPerThread + j), &chunk);
                 if (status.ok()) {
                     success_count++;
 
@@ -253,7 +253,7 @@ TEST_F(TestBank, ConcurrentOperations) {
         thread.join();
     }
 
-    ASSERT_EQ(success_count.load(), num_threads * chunks_per_thread) << "All chunk creations should succeed";
+    ASSERT_EQ(success_count.load(), kNumThreads * kChunksPerThread) << "All chunk creations should succeed";
 }
 
 TEST_F(TestBank, ChunkStateTransitions) {
@@ -308,7 +308,7 @@ TEST_F(TestBank, RejectUnknownWireFormatsBeforeCreatingOrRemovingAReplica) {
     const auto id = test_chunk_id();
     auto* encoded = request.mutable_chunk_id();
     common::to_proto(id, encoded);
-    encoded->set_version(OBJECT_ID_VERSION + 1);
+    encoded->set_version(kObjectIdVersion + 1);
     EXPECT_EQ(create(), PAIN_ERR_UNIMPLEMENTED);
     common::to_proto(id, encoded);
     encoded->mutable_value()->at(8) = 1;
@@ -329,7 +329,7 @@ TEST_F(TestBank, RejectUnknownWireFormatsBeforeCreatingOrRemovingAReplica) {
     proto::oni::RemoveChunkRequest remove;
     proto::oni::RemoveChunkResponse response;
     *remove.mutable_chunk_id() = *encoded;
-    remove.mutable_chunk_id()->set_version(OBJECT_ID_VERSION + 1);
+    remove.mutable_chunk_id()->set_version(kObjectIdVersion + 1);
     service.RemoveChunk(&controller, &remove, &response, nullptr);
     EXPECT_EQ(controller.ErrorCode(), PAIN_ERR_UNIMPLEMENTED);
     EXPECT_TRUE(_bank->get_chunk(id, &replica).ok());

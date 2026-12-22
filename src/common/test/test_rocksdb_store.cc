@@ -533,12 +533,12 @@ TEST_F(TestRocksdbStore, stress_test) {
     auto status = RocksdbStore::open(data_path().c_str(), &store);
     ASSERT_TRUE(status.ok()) << status.error_str();
 
-    const int num_keys = 1000;
-    const int num_fields_per_key = 10;
+    constexpr int kNumKeys = 1000;
+    constexpr int kNumFieldsPerKey = 10;
 
     // 创建大量数据
-    for (int i = 0; i < num_keys; ++i) {
-        for (int j = 0; j < num_fields_per_key; ++j) {
+    for (int i = 0; i < kNumKeys; ++i) {
+        for (int j = 0; j < kNumFieldsPerKey; ++j) {
             std::string key = fmt::format("stress_key_{}", i);
             std::string field = fmt::format("field_{}", j);
             std::string value = fmt::format("value_{}_{}", i, j);
@@ -549,12 +549,12 @@ TEST_F(TestRocksdbStore, stress_test) {
     }
 
     // 验证所有数据
-    for (int i = 0; i < num_keys; ++i) {
+    for (int i = 0; i < kNumKeys; ++i) {
         std::string key = fmt::format("stress_key_{}", i);
         size_t len = 0;
         status = store->hlen(key, &len);
         ASSERT_TRUE(status.ok()) << status.error_str();
-        ASSERT_EQ(len, num_fields_per_key);
+        ASSERT_EQ(len, kNumFieldsPerKey);
 
         // 随机验证几个字段
         for (int j = 0; j < 3; ++j) {
@@ -761,12 +761,12 @@ TEST_F(TestRocksdbStore, performance_benchmark) {
     auto status = RocksdbStore::open(data_path().c_str(), &store);
     ASSERT_TRUE(status.ok()) << status.error_str();
 
-    const int num_operations = 10000;
+    constexpr int kNumOperations = 10000;
 
     // 性能测试：批量写入
     auto start_time = std::chrono::high_resolution_clock::now();
 
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         std::string key = fmt::format("perf_key_{}", i / 100);
         std::string field = fmt::format("field_{}", i % 100);
         std::string value = fmt::format("value_{}", i);
@@ -781,7 +781,7 @@ TEST_F(TestRocksdbStore, performance_benchmark) {
     // 性能测试：批量读取
     start_time = std::chrono::high_resolution_clock::now();
 
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         std::string key = fmt::format("perf_key_{}", i / 100);
         std::string field = fmt::format("field_{}", i % 100);
         std::string expected_value = fmt::format("value_{}", i);
@@ -797,10 +797,10 @@ TEST_F(TestRocksdbStore, performance_benchmark) {
 
     // 输出性能指标
     fmt::println("Performance benchmark results:");
-    fmt::println("  Write {} operations: {} ms", num_operations, write_duration);
-    fmt::println("  Read {} operations: {} ms", num_operations, read_duration);
-    fmt::println("  Write throughput: {:.2f} ops/ms", static_cast<double>(num_operations) / write_duration);
-    fmt::println("  Read throughput: {:.2f} ops/ms", static_cast<double>(num_operations) / read_duration);
+    fmt::println("  Write {} operations: {} ms", kNumOperations, write_duration);
+    fmt::println("  Read {} operations: {} ms", kNumOperations, read_duration);
+    fmt::println("  Write throughput: {:.2f} ops/ms", static_cast<double>(kNumOperations) / write_duration);
+    fmt::println("  Read throughput: {:.2f} ops/ms", static_cast<double>(kNumOperations) / read_duration);
 
     store->close();
 }
@@ -1071,8 +1071,8 @@ TEST_F(TestRocksdbStore, begin_txn_large_data) {
     ASSERT_TRUE(txn != nullptr);
 
     // 在事务中设置大量数据
-    const int num_fields = 100;
-    for (int i = 0; i < num_fields; ++i) {
+    constexpr int kNumFields = 100;
+    for (int i = 0; i < kNumFields; ++i) {
         std::string field = fmt::format("field_{}", i);
         std::string value = fmt::format("value_{}", i);
         status = txn->hset("large_txn_test", field, value);
@@ -1080,7 +1080,7 @@ TEST_F(TestRocksdbStore, begin_txn_large_data) {
     }
 
     // 验证数据在事务中可见
-    for (int i = 0; i < num_fields; ++i) {
+    for (int i = 0; i < kNumFields; ++i) {
         std::string field = fmt::format("field_{}", i);
         std::string expected_value = fmt::format("value_{}", i);
         std::string actual_value;
@@ -1100,7 +1100,7 @@ TEST_F(TestRocksdbStore, begin_txn_large_data) {
     ASSERT_TRUE(status.ok()) << status.error_str();
 
     // 验证数据在主存储中可见
-    for (int i = 0; i < num_fields; ++i) {
+    for (int i = 0; i < kNumFields; ++i) {
         std::string field = fmt::format("field_{}", i);
         std::string expected_value = fmt::format("value_{}", i);
         std::string actual_value;
@@ -1160,7 +1160,7 @@ TEST_F(TestRocksdbStore, begin_txn_performance) {
     auto status = RocksdbStore::open(data_path().c_str(), &store);
     ASSERT_TRUE(status.ok()) << status.error_str();
 
-    const int num_operations = 1000;
+    constexpr int kNumOperations = 1000;
 
     // 性能测试：事务批量写入
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -1168,7 +1168,7 @@ TEST_F(TestRocksdbStore, begin_txn_performance) {
     auto txn = store->begin_txn();
     ASSERT_TRUE(txn != nullptr);
 
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         std::string key = fmt::format("perf_txn_key_{}", i / 100);
         std::string field = fmt::format("field_{}", i % 100);
         std::string value = fmt::format("value_{}", i);
@@ -1184,7 +1184,7 @@ TEST_F(TestRocksdbStore, begin_txn_performance) {
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count();
 
     // 验证数据
-    for (int i = 0; i < num_operations; ++i) {
+    for (int i = 0; i < kNumOperations; ++i) {
         std::string key = fmt::format("perf_txn_key_{}", i / 100);
         std::string field = fmt::format("field_{}", i % 100);
         std::string expected_value = fmt::format("value_{}", i);
@@ -1197,8 +1197,8 @@ TEST_F(TestRocksdbStore, begin_txn_performance) {
 
     // 输出性能指标
     fmt::println("Transaction performance benchmark:");
-    fmt::println("  {} operations in transaction: {} ms", num_operations, duration);
-    fmt::println("  Transaction throughput: {:.2f} ops/ms", static_cast<double>(num_operations) / duration);
+    fmt::println("  {} operations in transaction: {} ms", kNumOperations, duration);
+    fmt::println("  Transaction throughput: {:.2f} ops/ms", static_cast<double>(kNumOperations) / duration);
 
     txn.reset();
     store->close();

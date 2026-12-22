@@ -49,7 +49,7 @@ common::ApplyResult Asura::execute(Namespace ns, const store::RemoveFileRequest&
 
 Status Asura::load() {
     std::string value;
-    auto status = _store->hget(META_KEY, APPLIED_INDEX_KEY, &value);
+    auto status = _store->hget(kMetaKey, kAppliedIndexKey, &value);
     Namespace ns(*_store, _partition);
     uint64_t last = 0;
     auto sequence = ns.last_sequence(&last);
