@@ -807,14 +807,16 @@ class LocalClusters(InstalledManager):
         directory.mkdir()
         if role == "oni":
             command = ("add-oni", endpoint, "--cluster", cluster["name"], "--host", "host01",
-                       "--rack", "rack01", "--zone", "a", "--region", "east")
+                       "--rack", "rack01", "--region", "east", "--zone", "a")
             self.call(*command, "--disks", "2,65536", error="invalid_argument")
             registration = self.call(*command, "--disks", "2,0,2")
             self.assertEqual(registration, self.call(*command))
             self.assertEqual(registration, self.call(*command, "--disks", "0,2"))
-            self.assertEqual(registration["node"]["disks"], [{"index": 0}, {"index": 2}])
+            self.assertEqual(registration["node"]["host"], "host01")
+            self.assertEqual(registration["node"]["rack"], "rack01")
             self.assertEqual(registration["node"]["region"], "east")
             self.assertEqual(registration["node"]["zone"], "a")
+            self.assertEqual(registration["node"]["disks"], [{"index": 0}, {"index": 2}])
             self.assertIsNone(registration["local_disks"])
         else:
             registration = self.sad("yama", "register-node", "--host", cluster["endpoint"],
@@ -934,8 +936,10 @@ class LocalClusters(InstalledManager):
         args = ("yama", "register-node", "--host", dev["endpoint"], "--endpoint", endpoint)
         for _ in range(2):
             registered = self.sad(*args, "--role", "asura")
-            self.assertEqual(registered["node"], {"role": "asura", "endpoint": endpoint, "id": 2,
-                                                   "host": "", "rack": "", "zone": "", "region": "", "disks": []})
+            self.assertEqual(registered["node"], {"role": "asura", "id": 2, "endpoint": endpoint,
+                                                   "host": "", "rack": "", "region": "", "zone": "", "disks": []})
+        self.sad(*args, "--role", "asura", "--id", "0", success=False)
+        self.sad(*args, "--role", "asura", "--id", "1", success=False)
         self.sad(*args, "--role", "oni", success=False)
         self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
@@ -994,7 +998,9 @@ class LocalClusters(InstalledManager):
         self.assertEqual(member["node"]["disks"], expected)
         self.assertEqual(member["reported_disks"], expected)
 
-        self.sad("yama", "add-disk", "--host", dev["endpoint"], *ids, "--index", "7,9")
+        registered = self.sad("yama", "add-disk", "--host", dev["endpoint"], *ids, "--index", "7,9")
+        self.assertEqual(registered["node"]["role"], "oni")
+        self.assertEqual(registered["node"]["disks"], local["disks"])
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             member = self.call("cluster", "show", "dev")["instances"][-1]["membership"]

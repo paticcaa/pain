@@ -9,7 +9,7 @@
 **Yama 在 `add-oni` 时分配 `OniID`，管理员可以同时指定初始盘号，之后通过 `add-disk` 单独或批量添加。** 下例的 `oni_id` 取自 `add-oni` 返回的节点编号，参见[部署指南](../docs/cn/deployment.md#注册-oni-和批量加盘)。
 
 ```bash
-pctl add-oni 10.0.0.1:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2
+pctl add-oni 10.0.0.1:8101 --cluster dev --host host01 --rack rack01 --region east --zone a --disks 0,2
 pctl add-disk --cluster dev --oni "$oni_id" --index 0,2,5
 ```
 

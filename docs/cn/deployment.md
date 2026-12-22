@@ -328,7 +328,7 @@ test                     running        6/6          127.0.0.1:8202
 `add-oni` 在 Yama 注册外部 Oni，可用 `--disks` 同时登记初始盘号。省略时只注册节点。将返回的 `data.node.id` 赋给 `oni_id`，启动外部 Oni 后再执行 `add-disk`。受管 Oni 可从 `cluster show` 查编号，直接使用第二条命令。`pctl add-disk` 的 `--oni` 接受数字编号，实例名 `oni-1` 用于进程管理。
 
 ```bash
-pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --rack rack01 --region east --zone a --disks 0,2,5
 ```
 
 ```bash
@@ -345,7 +345,7 @@ pctl cluster show dev
 Oni 1   127.0.0.1:8101   registered=[0,2,5]   reported=[0,2,5]
 ```
 
-`--host` 标识主机。`--region`（地域）、`--zone`（可用区）和 `--rack`（机架）均可省略，未填表示未知。同一集群内，相同主机名的 Oni 须使用一致的位置标签。可用 `pctl --json cluster show dev` 查看各 Oni 的 `node` 字段。当前只登记位置，暂不参与放置。
+`--host` 标识主机。`--rack`（机架）、`--region`（地域）和 `--zone`（可用区）均可省略，未填表示未知。同一集群内，相同主机名的 Oni 须使用一致的位置标签。可用 `pctl --json cluster show dev` 查看各 Oni 的 `node` 字段。当前只登记位置，暂不参与放置。
 
 盘号在同一 Oni 内唯一，范围 0 到 65535。重复盘号会去重，缺失或越界使整批失败。pctl 先向 Yama 登记盘号，再把盘号发给在线的 Oni。返回的 `node.disks` 是 Yama 的登记，`local_disks` 是 Oni 的本地列表，未调用时为 `null`。两端都可用相同盘号重试。
 
@@ -410,7 +410,7 @@ pctl 将 Yama 地址写入管理端集群目录的 `yama.servers` 供本机实�
 
 手动向 Yama 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 Asura 和受管 Asura 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
-`sad yama register-node` 首次注册只需角色和监听地址。`--role` 接受 `asura` 和 `oni`，与 `sad` 和 `pctl --json` 返回的 `node.role` 一致。Asura 和 Oni 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号，用 `--machine`、`--region`、`--zone` 和 `--rack` 保留原有的主机及位置标签。仍有 Raft 副本分配的 Asura 不能直接换址。Asura 和 Oni 通过服务发现找到 Yama 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
+`sad yama register-node` 首次注册只需角色和监听地址。`--role` 接受 `asura` 和 `oni`，与 `sad` 和 `pctl --json` 返回的 `node.role` 一致。Asura 和 Oni 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号，用 `--machine`、`--rack`、`--region` 和 `--zone` 保留原有的主机及位置标签。仍有 Raft 副本分配的 Asura 不能直接换址。Asura 和 Oni 通过服务发现找到 Yama 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
 Asura 和 Oni 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 Yama 发送心跳。Yama 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 Yama 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。Yama 重启后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
 

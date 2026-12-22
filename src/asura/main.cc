@@ -20,7 +20,7 @@ int main(int argc, char* argv[]) {
     pain::asura::PartitionManager partitions(
         FLAGS_pain_asura_listen_address, FLAGS_pain_asura_data_path, FLAGS_pain_asura_raft_election_timeout_ms);
     pain::common::Heartbeat heartbeat;
-    auto status = heartbeat.configure(pain::proto::yama::ASURA, FLAGS_pain_asura_listen_address, &partitions);
+    auto status = heartbeat.configure(pain::proto::yama::ROLE_ASURA, FLAGS_pain_asura_listen_address, &partitions);
     if (!status.ok()) {
         LOG(ERROR) << status;
         return 1;

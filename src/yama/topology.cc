@@ -103,18 +103,18 @@ Status plan_pool(const std::string& name,
 }
 
 bool same_location(const Node& a, const Node& b) {
-    return a.host() == b.host() && a.rack() == b.rack() && a.zone() == b.zone() && a.region() == b.region();
+    return a.host() == b.host() && a.rack() == b.rack() && a.region() == b.region() && a.zone() == b.zone();
 }
 
 bool valid_node(const Node& node) {
-    if (node.role() == ASURA && (!node.host().empty() || !node.disks().empty())) {
+    if (node.role() == ROLE_ASURA && (!node.host().empty() || !node.disks().empty())) {
         return false;
     }
-    if (node.host().empty() && (!node.rack().empty() || !node.zone().empty() || !node.region().empty())) {
+    if (node.host().empty() && (!node.rack().empty() || !node.region().empty() || !node.zone().empty())) {
         return false;
     }
     butil::EndPoint endpoint;
-    return (node.role() == ASURA || node.role() == ONI) &&
+    return (node.role() == ROLE_ASURA || node.role() == ROLE_ONI) &&
            butil::str2endpoint(node.endpoint().c_str(), &endpoint) == 0 && endpoint.port > 0 &&
            endpoint.ip != butil::IP_ANY && node.endpoint() == butil::endpoint2str(endpoint).c_str();
 }
@@ -124,13 +124,13 @@ bool valid_catalog(const Catalog& catalog) {
     std::set<std::pair<Role, uint32_t>> ids;
     std::set<std::string> servers;
     for (const auto& node : catalog.nodes()) {
-        auto last = node.role() == ASURA ? catalog.last_asura_id() : catalog.last_oni_id();
+        auto last = node.role() == ROLE_ASURA ? catalog.last_asura_id() : catalog.last_oni_id();
         if (!valid_node(node) || !std::ranges::all_of(node.disks(), common::valid_disk) || node.id() == 0 ||
             node.id() > last || !endpoints.insert(node.endpoint()).second ||
             !ids.emplace(node.role(), node.id()).second) {
             return false;
         }
-        if (node.role() == ASURA) {
+        if (node.role() == ROLE_ASURA) {
             servers.insert(node.endpoint());
         }
     }
@@ -308,7 +308,7 @@ Status Topology::register_node(const Node& node, Node* result) {
         member = &*it;
         member->set_endpoint(node.endpoint());
     } else {
-        auto last = node.role() == ASURA ? next.last_asura_id() : next.last_oni_id();
+        auto last = node.role() == ROLE_ASURA ? next.last_asura_id() : next.last_oni_id();
         if (last == UINT32_MAX) {
             return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Member IDs exhausted");
         }
@@ -316,7 +316,7 @@ Status Topology::register_node(const Node& node, Node* result) {
         *member = node;
         member->clear_disks();
         member->set_id(last + 1);
-        if (node.role() == ASURA) {
+        if (node.role() == ROLE_ASURA) {
             next.set_last_asura_id(member->id());
         } else {
             next.set_last_oni_id(member->id());
@@ -351,7 +351,7 @@ Status Topology::add_disk(const AddDiskRequest& request, Node* result) {
 Status Topology::add_disks_locked(uint32_t oni_id, const common::DiskList& disks, Node* result) {
     Catalog next = _catalog;
     auto oni = std::ranges::find_if(*next.mutable_nodes(), [&](const Node& node) {
-        return node.role() == ONI && node.id() == oni_id;
+        return node.role() == ROLE_ONI && node.id() == oni_id;
     });
     if (oni == next.nodes().end()) {
         return Status(PAIN_ERR_NOT_FOUND, "Unknown Oni ID %u", oni_id);
@@ -402,7 +402,7 @@ Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* r
             }
         }
     }
-    if (!request.disks().empty() && node.role() != ONI) {
+    if (!request.disks().empty() && node.role() != ROLE_ONI) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Only Oni can report disks");
     }
     // Oni reports its local inventory independently. An unknown disk
@@ -441,8 +441,8 @@ Status Topology::initialize() {
         if (!member.online(now)) {
             return Status(PAIN_ERR_UNAVAILABLE, "Waiting for heartbeat from %s", endpoint.c_str());
         }
-        has_asura |= member.node.role() == ASURA;
-        has_oni |= member.node.role() == ONI;
+        has_asura |= member.node.role() == ROLE_ASURA;
+        has_oni |= member.node.role() == ROLE_ONI;
     }
     if (!has_asura || !has_oni) {
         return Status(PAIN_ERR_UNAVAILABLE, "Initialization requires both Asura and Oni instances");
@@ -492,11 +492,11 @@ void Topology::describe(GetClusterResponse* response) {
         if (member.online(now)) {
             const auto& replicas = member.last.replicas;
             result->set_online(true);
-            *result->mutable_reported_disks() = member.last.disks;
             result->set_replica_count(replicas.size());
             result->set_leader_count(std::ranges::count_if(replicas, [](const auto& r) {
                 return r.second;
             }));
+            *result->mutable_reported_disks() = member.last.disks;
         }
     }
     for (const auto& [name, pool] : _pools) {
@@ -535,7 +535,7 @@ Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
 
     std::vector<Candidate> candidates;
     for (const auto& [endpoint, member] : _members) {
-        if (member.node.role() == ASURA && member.online(now)) {
+        if (member.node.role() == ROLE_ASURA && member.online(now)) {
             candidates.push_back({endpoint, member.assignments.size()});
         }
     }
