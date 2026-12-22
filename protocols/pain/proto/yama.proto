@@ -17,9 +17,9 @@ service YamaService {
 }
 
 enum Role {
-    UNKNOWN = 0;
-    ASURA = 1;
-    ONI = 2;
+    ROLE_UNKNOWN = 0;
+    ROLE_ASURA = 1;
+    ROLE_ONI = 2;
 }
 
 message Node {
@@ -29,9 +29,9 @@ message Node {
     // Oni location labels. An empty label means unknown.
     string host = 4;
     string rack = 5;
-    repeated Disk disks = 6;  // Registered Oni disks.
-    string region = 7;        // Geographic region.
-    string zone = 8;          // Availability zone within the region.
+    string region = 6;        // Geographic region.
+    string zone = 7;          // Availability zone within the region.
+    repeated Disk disks = 8;  // Registered Oni disks.
 }
 
 message RegisterNodeRequest {
@@ -85,8 +85,8 @@ message Pool {
     uint32 id = 2;
     string name = 3;
     uint32 replica_count = 4;
-    repeated Partition partitions = 5;
-    bool ready = 6;
+    bool ready = 5;
+    repeated Partition partitions = 6;
 }
 
 message InitializeClusterRequest {}
@@ -109,11 +109,11 @@ message Catalog {
     uint32 cluster_id = 1;
     uint32 version = 2;
     bool initialized = 3;
-    repeated Node nodes = 4;
-    repeated Pool pools = 5;
-    uint32 last_asura_id = 6;
-    uint32 last_oni_id = 7;
-    uint32 last_pool_id = 8;
+    uint32 last_asura_id = 4;
+    uint32 last_oni_id = 5;
+    uint32 last_pool_id = 6;
+    repeated Node nodes = 7;
+    repeated Pool pools = 8;
 }
 
 message CreatePoolRequest {

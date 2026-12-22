@@ -39,7 +39,7 @@ pctl --json cluster show dev
 | 复制配置，使用新端口和空目录 | `pctl --json cluster copy dev test` |
 | 首次部署或修复原因后重试 | `pctl --json cluster deploy dev` |
 | 在线增加 Asura 和 Oni，指定扩容后的总数 | `pctl --json cluster scale dev --asuras 4 --onis 2` |
-| 登记外部 Oni，可省略初始盘号 | `pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5` |
+| 登记外部 Oni，可省略初始盘号 | `pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --rack rack01 --region east --zone a --disks 0,2,5` |
 | 按 Oni 编号批量加盘 | `pctl --json add-disk --cluster dev --oni 1 --index 0,2,5` |
 | 创建 Pool | `pctl --json pool create streams --cluster dev` |
 | 检查 Pool 和分片路由 | `pctl --json pool list --cluster dev`、`pctl --json pool show streams --cluster dev` |

@@ -126,7 +126,7 @@ Use `pctl --json cluster show dev` to check the new heartbeats and confirm the c
 Register an external Oni instance with optional initial disk numbers. Set `oni_id` to the returned `data.node.id` and start Oni before running `add-disk`. For an existing Oni instance, look up its ID with `cluster show` and skip the first command.
 
 ```bash
-pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --rack rack01 --region east --zone a --disks 0,2,5
 ```
 
 ```bash
@@ -143,7 +143,7 @@ pctl cluster show dev
 Oni 1   127.0.0.1:8101   registered=[0,2,5]   reported=[0,2,5]
 ```
 
-`--host` identifies a machine within the cluster. `--region`, `--zone` (availability zone) and `--rack` are optional. Omitted labels are unknown. All Oni processes on the same host must agree on its location. Inspect the `node` fields for each Oni instance in `pctl --json cluster show dev`. Placement does not use these labels yet.
+`--host` identifies a machine within the cluster. `--rack`, `--region` and `--zone` (availability zone) are optional. Omitted labels are unknown. All Oni processes on the same host must agree on its location. Inspect the `node` fields for each Oni instance in `pctl --json cluster show dev`. Placement does not use these labels yet.
 
 Pass the numeric ID from `node.id` to `pctl add-disk --oni` and to `sad` commands that take `--oni-id`. The instance name `oni-1` is used for process management. Check `chunk_options.oni_id` in the output of `sad oni query-chunk` to confirm which Oni owns a replica.
 

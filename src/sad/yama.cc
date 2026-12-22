@@ -1,5 +1,6 @@
 #include <butil/strings/string_util.h>
 #include <pain/base/tracer.h>
+#include <string_view>
 #include <argparse/argparse.hpp>
 #include "sad/common.h"
 #include "sad/disk.h"
@@ -51,16 +52,17 @@ using namespace proto::yama;
 
 // Match the lowercase --role values in both single-node and cluster output.
 void format_roles(Json& out) {
-    auto lowercase = [](Json& member) {
+    auto format_role = [](Json& member) {
         auto& role = member.at("node").at("role").get_ref<std::string&>();
+        role.erase(0, std::string_view("ROLE_").size());
         StringToLowerASCII(&role);
     };
     if (out.contains("node")) {
-        lowercase(out);
+        format_role(out);
     }
     if (auto nodes = out.find("nodes"); nodes != out.end()) {
         for (auto& member : *nodes) {
-            lowercase(member);
+            format_role(member);
         }
     }
 }
@@ -101,34 +103,35 @@ COMMAND(add_disk) {
 REGISTER_YAMA_CMD(register_node, [](argparse::ArgumentParser& parser) {
     parser.add_description("Register an Asura or Oni instance before starting it");
     parser.add_argument("--role").required().choices("asura", "oni");
+    parser.add_argument("--id").scan<'u', uint32_t>().help("Rebind an existing offline node of this role");
     parser.add_argument("--endpoint").required();
     parser.add_argument("--machine").default_value(std::string()).help("Host of this Oni instance");
     parser.add_argument("--rack").default_value(std::string());
-    parser.add_argument("--zone").default_value(std::string()).help("Availability zone");
     parser.add_argument("--region").default_value(std::string()).help("Geographic region");
+    parser.add_argument("--zone").default_value(std::string()).help("Availability zone");
     parser.add_argument("--disks").help("Initial Oni disk numbers, e.g. 0,2,5");
-    parser.add_argument("--id").scan<'u', uint32_t>().help("Rebind an existing offline node of this role");
 });
 COMMAND(register_node) {
     RegisterNodeRequest request;
-    request.mutable_node()->set_role(args.get<std::string>("--role") == "asura" ? ASURA : ONI);
-    request.mutable_node()->set_endpoint(args.get<std::string>("--endpoint"));
-    request.mutable_node()->set_host(args.get<std::string>("--machine"));
-    request.mutable_node()->set_rack(args.get<std::string>("--rack"));
-    request.mutable_node()->set_zone(args.get<std::string>("--zone"));
-    request.mutable_node()->set_region(args.get<std::string>("--region"));
-    if (args.is_used("--disks")) {
-        auto status = parse_disks(args.get<std::string>("--disks"), request.mutable_node()->mutable_disks());
-        if (!status.ok()) {
-            return status;
-        }
-    }
+    auto* node = request.mutable_node();
+    node->set_role(args.get<std::string>("--role") == "asura" ? ROLE_ASURA : ROLE_ONI);
     if (args.is_used("--id")) {
         const auto id = args.get<uint32_t>("--id");
         if (id == 0) {
             return Status(PAIN_ERR_INVALID_ARGUMENT, "Node ID must be positive");
         }
-        request.mutable_node()->set_id(id);
+        node->set_id(id);
+    }
+    node->set_endpoint(args.get<std::string>("--endpoint"));
+    node->set_host(args.get<std::string>("--machine"));
+    node->set_rack(args.get<std::string>("--rack"));
+    node->set_region(args.get<std::string>("--region"));
+    node->set_zone(args.get<std::string>("--zone"));
+    if (args.is_used("--disks")) {
+        auto status = parse_disks(args.get<std::string>("--disks"), node->mutable_disks());
+        if (!status.ok()) {
+            return status;
+        }
     }
     return execute_rpc(args, &YamaService::RegisterNode, request);
 }

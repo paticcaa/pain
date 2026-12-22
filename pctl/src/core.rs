@@ -188,19 +188,19 @@ pub struct OniLocation {
     host: String,
     #[arg(long)]
     rack: Option<String>,
-    /// Availability zone.
-    #[arg(long)]
-    zone: Option<String>,
     /// Geographic region.
     #[arg(long)]
     region: Option<String>,
+    /// Availability zone.
+    #[arg(long)]
+    zone: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Node {
+    pub role: Role,
     pub id: u32,
     pub endpoint: SocketAddrV4,
-    pub role: Role,
     #[serde(flatten)]
     pub location: OniLocation,
     pub disks: Vec<Disk>,
@@ -235,8 +235,8 @@ pub struct Pool {
     pub id: u32,
     pub name: String,
     pub replica_count: u32,
-    pub partitions: Vec<Partition>,
     pub ready: bool,
+    pub partitions: Vec<Partition>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,8 +328,8 @@ pub fn add_oni(
     ];
     for (flag, value) in [
         ("--rack", location.rack.as_deref()),
-        ("--zone", location.zone.as_deref()),
         ("--region", location.region.as_deref()),
+        ("--zone", location.zone.as_deref()),
         ("--disks", disks),
     ] {
         if let Some(value) = value {

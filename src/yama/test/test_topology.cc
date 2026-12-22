@@ -66,12 +66,12 @@ protected:
 
     void bootstrap(int count, int first_asura_port = kFirstAsuraPort) {
         for (int i = 0; i < count; ++i) {
-            auto asura = node(ASURA, first_asura_port + i);
+            auto asura = node(ROLE_ASURA, first_asura_port + i);
             ASSERT_TRUE(_topology.register_node(asura, &asura).ok());
             ASSERT_TRUE(beat(asura).ok());
             _asuras.push_back(asura);
         }
-        _oni = node(ONI, kOniPort);
+        _oni = node(ROLE_ONI, kOniPort);
         ASSERT_TRUE(_topology.register_node(_oni, &_oni).ok());
         ASSERT_TRUE(beat(_oni).ok());
         ASSERT_TRUE(_topology.initialize().ok());
@@ -89,10 +89,10 @@ protected:
 };
 
 TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
-    auto oni = node(ONI, kOniPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     EXPECT_EQ(beat(oni).error_code(), PAIN_ERR_PERMISSION_DENIED);
     EXPECT_TRUE(describe().nodes().empty());
-    EXPECT_EQ(_topology.register_node(node(UNKNOWN, kOniPort)).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(_topology.register_node(node(ROLE_UNKNOWN, kOniPort)).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     for (const auto* endpoint : {"", "0.0.0.0:8101", "127.0.0.1:0", "not-an-address"}) {
         auto invalid = oni;
         invalid.set_endpoint(endpoint);
@@ -101,9 +101,9 @@ TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
     ASSERT_EQ(describe().nodes_size(), 1);
-    EXPECT_EQ(_topology.register_node(node(ASURA, kOniPort)).error_code(), PAIN_ERR_ALREADY_EXISTS);
-    EXPECT_EQ(beat(node(ASURA, kOniPort)).error_code(), PAIN_ERR_PERMISSION_DENIED);
-    EXPECT_EQ(beat(node(ONI, kOniPort + 1)).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(_topology.register_node(node(ROLE_ASURA, kOniPort)).error_code(), PAIN_ERR_ALREADY_EXISTS);
+    EXPECT_EQ(beat(node(ROLE_ASURA, kOniPort)).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(beat(node(ROLE_ONI, kOniPort + 1)).error_code(), PAIN_ERR_PERMISSION_DENIED);
     EXPECT_EQ(beat(oni, {{1, true}}).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_FALSE(describe().nodes(0).online());
     ASSERT_TRUE(beat(oni).ok());
@@ -115,13 +115,13 @@ TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
 }
 
 TEST_F(TopologyTest, ServersOnOneHostShareItsLocation) {
-    auto oni = node(ONI, kOniPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     oni.set_region("east");
     oni.set_zone("a");
     EXPECT_EQ(_topology.register_node(oni).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     oni.set_host("host01");
     ASSERT_TRUE(_topology.register_node(oni).ok());
-    oni.set_endpoint(node(ONI, kOniPort + 1).endpoint());
+    oni.set_endpoint(node(ROLE_ONI, kOniPort + 1).endpoint());
     oni.set_zone("b");
     EXPECT_EQ(_topology.register_node(oni).error_code(), PAIN_ERR_ALREADY_EXISTS);
     oni.set_zone("a");
@@ -132,7 +132,7 @@ TEST_F(TopologyTest, ServersOnOneHostShareItsLocation) {
 }
 
 TEST_F(TopologyTest, DiskBatchesAreAtomicAndScopedToOneOni) {
-    auto oni = node(ONI, kOniPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     oni.add_disks()->set_index(0);
     oni.add_disks()->set_index(UINT16_MAX + 1);
     EXPECT_EQ(_topology.register_node(oni).error_code(), PAIN_ERR_INVALID_ARGUMENT);
@@ -162,7 +162,7 @@ TEST_F(TopologyTest, DiskBatchesAreAtomicAndScopedToOneOni) {
 }
 
 TEST_F(TopologyTest, HeartbeatsCannotRegisterDisks) {
-    auto oni = node(ONI, kOniPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     oni.add_disks()->set_index(0);
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
     HeartbeatRequest request;
@@ -195,11 +195,11 @@ TEST_F(TopologyTest, InitializeOnlyAfterAllMembersAreOnline) {
     Pool result;
     EXPECT_EQ(_topology.create_pool(request, &result).error_code(), PAIN_ERR_UNAVAILABLE);
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
-    auto asura = node(ASURA, kFirstAsuraPort);
+    auto asura = node(ROLE_ASURA, kFirstAsuraPort);
     ASSERT_TRUE(_topology.register_node(asura, &asura).ok());
     ASSERT_TRUE(beat(asura).ok());
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
-    auto oni = node(ONI, kOniPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
     EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
     ASSERT_TRUE(beat(oni).ok());
@@ -364,8 +364,8 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     butil::ScopedTempDir directory;
     ASSERT_TRUE(directory.CreateUniqueTempDir());
     const auto& path = directory.path().value();
-    auto asura = node(ASURA, kFirstAsuraPort);
-    auto oni = node(ONI, kOniPort);
+    auto asura = node(ROLE_ASURA, kFirstAsuraPort);
+    auto oni = node(ROLE_ONI, kOniPort);
     HeartbeatRequest beat;
     beat.set_cluster_id(kClusterId);
     CreatePoolRequest create;
@@ -376,10 +376,10 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
         Topology before(5s);
         ASSERT_TRUE(before.open(path, kClusterId, true).ok());
         ASSERT_TRUE(before.register_node(asura, &asura).ok());
+        oni.set_host("host01");
+        oni.set_rack("rack01");
         oni.set_region("east");
         oni.set_zone("a");
-        oni.set_rack("rack01");
-        oni.set_host("host01");
         oni.add_disks()->set_index(0);
         ASSERT_TRUE(before.register_node(oni, &oni).ok());
         EXPECT_EQ(asura.id(), 1);
@@ -430,7 +430,7 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     ASSERT_TRUE(after.create_pool(create, &second).ok());
     EXPECT_EQ(second.id(), pool.id() + 1);
     Node next;
-    ASSERT_TRUE(after.register_node(node(ONI, kOniPort + 1), &next).ok());
+    ASSERT_TRUE(after.register_node(node(ROLE_ONI, kOniPort + 1), &next).ok());
     EXPECT_EQ(next.id(), 2);
 }
 
@@ -460,7 +460,7 @@ TEST_F(TopologyTest, ARestartCannotInitializeAMissingOrCorruptCatalog) {
     replace(state.SerializeAsString());
     EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_UNIMPLEMENTED);
     state.set_version(1);
-    *state.add_nodes() = node(ONI, kOniPort);
+    *state.add_nodes() = node(ROLE_ONI, kOniPort);
     state.mutable_nodes(0)->set_id(1);
     replace(state.SerializeAsString()); // last_oni_id is behind this member
     EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_IO_ERROR);
@@ -487,12 +487,12 @@ TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
     topology.describe(&cluster);
     Node asura;
     Node oni;
-    ASSERT_TRUE(topology.register_node(node(ASURA, kFirstAsuraPort), &asura).ok());
+    ASSERT_TRUE(topology.register_node(node(ROLE_ASURA, kFirstAsuraPort), &asura).ok());
     EXPECT_EQ(asura.id(), UINT32_MAX);
-    EXPECT_EQ(topology.register_node(node(ASURA, kFirstAsuraPort + 1)).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
-    ASSERT_TRUE(topology.register_node(node(ASURA, kFirstAsuraPort), &asura).ok());
+    EXPECT_EQ(topology.register_node(node(ROLE_ASURA, kFirstAsuraPort + 1)).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
+    ASSERT_TRUE(topology.register_node(node(ROLE_ASURA, kFirstAsuraPort), &asura).ok());
     EXPECT_EQ(asura.id(), UINT32_MAX);
-    ASSERT_TRUE(topology.register_node(node(ONI, kOniPort), &oni).ok());
+    ASSERT_TRUE(topology.register_node(node(ROLE_ONI, kOniPort), &oni).ok());
     for (const auto& member : {asura, oni}) {
         HeartbeatRequest request;
         *request.mutable_node() = member;
@@ -523,7 +523,7 @@ TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
 TEST_F(TopologyTest, RebindAnOfflineNodeWithoutReassigningItsNumber) {
     bootstrap(1);
     auto changed = _oni;
-    changed.set_endpoint(node(ONI, kOniPort + 1).endpoint());
+    changed.set_endpoint(node(ROLE_ONI, kOniPort + 1).endpoint());
     EXPECT_EQ(_topology.register_node(changed).error_code(), PAIN_ERR_FAILED_PRECONDITION);
     _now += 5s;
     ASSERT_TRUE(_topology.register_node(changed).ok());
@@ -555,7 +555,7 @@ TEST_F(TopologyTest, HeartbeatRejoinsANewSessionWithoutRestartingTheSameGroups) 
     common::Heartbeat heartbeat;
     ASSERT_EQ(heartbeat._channel.Init(server.listen_address(), nullptr), 0);
     heartbeat._replicas = &host;
-    heartbeat._node = node(ASURA, kFirstAsuraPort);
+    heartbeat._node = node(ROLE_ASURA, kFirstAsuraPort);
     heartbeat._cluster_id = kClusterId;
     heartbeat._session_id = _session;
     EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_PERMISSION_DENIED);
@@ -650,7 +650,7 @@ TEST_F(TopologyTest, NewMembersReceiveOnlyTheirAssignmentsAcrossPools) {
     Pool first;
     ASSERT_TRUE(_topology.create_pool(request, &first).ok());
 
-    auto added = node(ASURA, kFirstAsuraPort + static_cast<int>(_asuras.size()));
+    auto added = node(ROLE_ASURA, kFirstAsuraPort + static_cast<int>(_asuras.size()));
     ASSERT_TRUE(_topology.register_node(added, &added).ok());
     HeartbeatResponse pending;
     ASSERT_TRUE(beat(added, {}, &pending).ok());

@@ -17,7 +17,7 @@ int main(int argc, char* argv[]) {
     pain::common::ServerRuntime runtime("oni", FLAGS_pain_oni_log_level);
 
     pain::common::Heartbeat heartbeat;
-    auto status = heartbeat.configure(pain::proto::yama::ONI, FLAGS_pain_oni_listen_address);
+    auto status = heartbeat.configure(pain::proto::yama::ROLE_ONI, FLAGS_pain_oni_listen_address);
     if (!status.ok()) {
         LOG(ERROR) << status;
         return -1;
