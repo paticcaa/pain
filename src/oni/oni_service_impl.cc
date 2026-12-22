@@ -24,7 +24,7 @@ void with_chunk(Bank& bank, brpc::Controller* controller, const proto::ChunkID& 
     ChunkID id;
     auto status = common::from_proto(encoded, &id);
     if (status.ok()) {
-        Tracer::GetCurrentSpan()->SetAttribute("chunk", id.str());
+        Tracer::GetCurrentSpan()->SetAttribute("chunk", id.to_string());
         ChunkPtr chunk;
         status = bank.get_chunk(id, &chunk);
         if (status.ok()) {
@@ -50,7 +50,7 @@ ONI_SERVICE_METHOD(CreateChunk) {
     ChunkID id;
     auto status = common::from_proto(request->chunk_id(), &id);
     if (status.ok()) {
-        span->SetAttribute("chunk", id.str());
+        span->SetAttribute("chunk", id.to_string());
         const auto& options = request->chunk_options();
         if (!options.GetReflection()->GetUnknownFields(options).empty()) {
             status = Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported chunk creation options");
@@ -123,7 +123,7 @@ ONI_SERVICE_METHOD(RemoveChunk) {
     ChunkID id;
     auto status = common::from_proto(request->chunk_id(), &id);
     if (status.ok()) {
-        span->SetAttribute("chunk", id.str());
+        span->SetAttribute("chunk", id.to_string());
         status = _bank.remove_chunk(id);
     }
     common::set_rpc_status(cntl, status);

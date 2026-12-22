@@ -311,7 +311,7 @@ TEST_F(TestAsura, ChecksStorageOptionsBeforeCreatingAFile) {
     EXPECT_EQ(id.local_seq(), 1);
     options->set_mode(pain::proto::asura::OPEN_MODE_APPEND);
     ASSERT_TRUE(call().ok());
-    EXPECT_EQ(response.file_info().file_id().value(), id.bytes());
+    EXPECT_EQ(response.file_info().file_id().value(), id.as_bytes());
 }
 
 TEST_F(TestAsura, RejectUnassignedPartition) {

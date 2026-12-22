@@ -21,13 +21,13 @@ TEST(ChunkID, ProposalEncodingAndRepeatedPlacementGroup) {
             EXPECT_EQ(id.replica_index(), replica);
             EXPECT_TRUE(ids.insert(id).second);
             ChunkID copy;
-            ASSERT_TRUE(ChunkID::from_str(id.str(), &copy).ok());
+            ASSERT_TRUE(ChunkID::from_str(id.to_string(), &copy).ok());
             EXPECT_EQ(copy, id);
         }
     }
     ChunkID example;
     ASSERT_TRUE(ChunkID::make(file, 2, 7, 1, &example).ok());
-    EXPECT_EQ(example.str(), "0000000100000002000003000000002a0000000200000701");
+    EXPECT_EQ(example.to_string(), "0000000100000002000003000000002a0000000200000701");
 }
 
 TEST(ChunkID, LimitsDoNotTruncateOrCarry) {
@@ -35,7 +35,7 @@ TEST(ChunkID, LimitsDoNotTruncateOrCarry) {
     ASSERT_TRUE(FileID::make(UINT32_MAX, UINT32_MAX, UINT16_MAX, FileID::kMaxLocalSeq, &file).ok());
     ChunkID id;
     ASSERT_TRUE(ChunkID::make(file, UINT32_MAX, ChunkID::kMaxPg, 255, &id).ok());
-    EXPECT_EQ(id.str(), file.str() + "ffffffffffffffff");
+    EXPECT_EQ(id.to_string(), file.to_string() + "ffffffffffffffff");
     EXPECT_EQ(id.pg_id(), ChunkID::kMaxPg);
     EXPECT_EQ(id.replica_index(), 255);
     EXPECT_EQ(id.chunk_index(), UINT32_MAX);
@@ -47,7 +47,7 @@ TEST(ChunkID, LimitsDoNotTruncateOrCarry) {
 
 TEST(ChunkID, FromStrOrDieUsesTheSameValidation) {
     constexpr std::string_view kText = "0000000100000002000003000000002a0000000200000701";
-    EXPECT_EQ(ChunkID::from_str_or_die(kText).str(), kText);
+    EXPECT_EQ(ChunkID::from_str_or_die(kText).to_string(), kText);
     EXPECT_DEATH(ChunkID::from_str_or_die("0000000100000002000003000000002a0000000200000001"), "Invalid PG in ChunkID");
 }
 
@@ -55,7 +55,7 @@ TEST(ChunkID, RejectsMalformedOrUnsupportedInput) {
     FileID file;
     ASSERT_TRUE(FileID::make(1, 2, 3, 4, &file).ok());
     ChunkID id;
-    std::string bytes(file.bytes());
+    std::string bytes(file.as_bytes());
     bytes[8] = 1;
     EXPECT_EQ(ChunkID::parse(bytes, &id).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     bytes.append(8, 0);

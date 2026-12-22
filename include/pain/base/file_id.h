@@ -63,12 +63,12 @@ public:
     uint64_t local_seq() const;
 
     /// @return A non-owning view of the 16 encoded bytes. Keep the ID alive and unchanged while using the view.
-    std::string_view bytes() const {
+    std::string_view as_bytes() const {
         return {_data.data(), _data.size()};
     }
 
     /// @return The ID as 32 lowercase hexadecimal digits.
-    std::string str() const;
+    std::string to_string() const;
 
     /// @param other ID to compare with this one.
     /// @return True if all encoded bytes match.
@@ -77,7 +77,7 @@ public:
     /// @param other ID to compare with this one.
     /// @return The lexicographic ordering of the encoded bytes.
     auto operator<=>(const FileID& other) const {
-        return bytes() <=> other.bytes();
+        return as_bytes() <=> other.as_bytes();
     }
 
 private:

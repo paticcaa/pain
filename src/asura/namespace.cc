@@ -96,7 +96,7 @@ common::ApplyResult Namespace::create(std::string_view path, proto::FileInfo* in
         status = _store.hset(kPathIndex, path, entry.SerializeAsString());
     }
     if (status.ok()) {
-        status = _store.hset(kFileInfo, id.bytes(), info->SerializeAsString());
+        status = _store.hset(kFileInfo, id.as_bytes(), info->SerializeAsString());
     }
     return common::ApplyResult::storage(status);
 }

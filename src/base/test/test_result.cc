@@ -2,12 +2,12 @@
 #include <pain/base/result.h>
 #include <system_error>
 
-// NOLINTBEGIN
+// NOLINTBEGIN(readability-magic-numbers)
 namespace {
 using namespace pain;
 
 TEST(TestResultNormal, ok) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
     ASSERT_EQ(r.is_ok(), true);
     ASSERT_EQ(r.is_err(), false);
     EXPECT_EQ(r.value(), 42);
@@ -15,7 +15,7 @@ TEST(TestResultNormal, ok) {
 }
 
 TEST(TestResultNormal, ok_expect) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
     ASSERT_EQ(r.is_ok(), true);
     ASSERT_EQ(r.is_err(), false);
     EXPECT_EQ(r.value(), 42);
@@ -23,14 +23,14 @@ TEST(TestResultNormal, ok_expect) {
 }
 
 TEST(TestResultNormal, ok_const) {
-    const auto r = Ok<int, std::error_code>(42);
+    const auto r = ok<int, std::error_code>(42);
     ASSERT_EQ(r.is_ok(), true);
     ASSERT_EQ(r.is_err(), false);
     EXPECT_EQ(r.value(), 42);
 }
 
 TEST(TestResultNormal, ok_with_same_type) {
-    auto r = Ok<int, int>(42);
+    auto r = ok<int, int>(42);
     ASSERT_EQ(r.is_ok(), true);
     ASSERT_EQ(r.is_err(), false);
     EXPECT_EQ(r.value(), 42);
@@ -39,7 +39,7 @@ TEST(TestResultNormal, ok_with_same_type) {
 
 TEST(TestResultNormal, err) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
     ASSERT_EQ(r.is_ok(), false);
     ASSERT_EQ(r.is_err(), true);
     EXPECT_EQ(r.err(), expect);
@@ -48,14 +48,14 @@ TEST(TestResultNormal, err) {
 
 TEST(TestResultNormal, err_const) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    const auto r = Err<int, std::error_code>(expect);
+    const auto r = err<int, std::error_code>(expect);
     ASSERT_EQ(r.is_ok(), false);
     ASSERT_EQ(r.is_err(), true);
     EXPECT_EQ(r.err(), expect);
 }
 
 TEST(TestResultNormal, map_ok) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
     auto r2 = std::move(r).map<std::string>([](int v) {
         return std::to_string(v);
     });
@@ -66,7 +66,7 @@ TEST(TestResultNormal, map_ok) {
 
 TEST(TestResultNormal, map_err) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
     auto r2 = std::move(r).map<std::string>([](int v) {
         return std::to_string(v);
     });
@@ -77,7 +77,7 @@ TEST(TestResultNormal, map_err) {
 }
 
 TEST(TestResultNormal, map_or_ok) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
     auto r2 = std::move(r).map_or<std::string>("This is a default value", [](int v) {
         return std::to_string(v);
     });
@@ -88,7 +88,7 @@ TEST(TestResultNormal, map_or_ok) {
 
 TEST(TestResultNormal, map_or_err) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
     auto r2 = std::move(r).map_or<std::string>("This is a default value", [](int v) {
         return std::to_string(v);
     });
@@ -99,9 +99,9 @@ TEST(TestResultNormal, map_or_err) {
 
 Result<int, std::error_code> divide(int a, int b) {
     if (b == 0) {
-        return Err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+        return err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     }
-    return Ok<int, std::error_code>(a / b);
+    return ok<int, std::error_code>(a / b);
 }
 
 TEST(TestResultNormal, divide_ok) {
@@ -127,7 +127,7 @@ TEST(TestResultNormal, divide_err) {
 // 测试在错误状态下调用 value() 会导致 abort
 TEST(TestResultDeath, ValueOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -140,7 +140,7 @@ TEST(TestResultDeath, ValueOnError) {
 // 测试在错误状态下调用 const value() 会导致 abort
 TEST(TestResultDeath, ConstValueOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    const auto r = Err<int, std::error_code>(expect);
+    const auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -152,7 +152,7 @@ TEST(TestResultDeath, ConstValueOnError) {
 
 // 测试在成功状态下调用 err() 会导致 abort
 TEST(TestResultDeath, ErrOnSuccess) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     EXPECT_DEATH(
         {
@@ -164,7 +164,7 @@ TEST(TestResultDeath, ErrOnSuccess) {
 
 // 测试在成功状态下调用 const err() 会导致 abort
 TEST(TestResultDeath, ConstErrOnSuccess) {
-    const auto r = Ok<int, std::error_code>(42);
+    const auto r = ok<int, std::error_code>(42);
 
     EXPECT_DEATH(
         {
@@ -177,7 +177,7 @@ TEST(TestResultDeath, ConstErrOnSuccess) {
 // 测试在错误状态下调用 unwrap() 会导致 abort
 TEST(TestResultDeath, UnwrapOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -189,7 +189,7 @@ TEST(TestResultDeath, UnwrapOnError) {
 
 // 测试在成功状态下调用 unwrap_err() 会导致 abort
 TEST(TestResultDeath, UnwrapErrOnSuccess) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     EXPECT_DEATH(
         {
@@ -202,7 +202,7 @@ TEST(TestResultDeath, UnwrapErrOnSuccess) {
 // 测试在错误状态下调用 expect() 会导致 abort
 TEST(TestResultDeath, ExpectOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -215,7 +215,7 @@ TEST(TestResultDeath, ExpectOnError) {
 // 测试在错误状态下调用 value() 会显示堆栈跟踪
 TEST(TestResultDeath, ValueOnErrorShowsStacktrace) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -227,7 +227,7 @@ TEST(TestResultDeath, ValueOnErrorShowsStacktrace) {
 
 // 测试在错误状态下调用 err() 会显示堆栈跟踪
 TEST(TestResultDeath, ErrOnSuccessShowsStacktrace) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     EXPECT_DEATH(
         {
@@ -240,7 +240,7 @@ TEST(TestResultDeath, ErrOnSuccessShowsStacktrace) {
 // 测试在错误状态下调用 unwrap() 会显示堆栈跟踪
 TEST(TestResultDeath, UnwrapOnErrorShowsStacktrace) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -252,7 +252,7 @@ TEST(TestResultDeath, UnwrapOnErrorShowsStacktrace) {
 
 // 测试在成功状态下调用 unwrap_err() 会显示堆栈跟踪
 TEST(TestResultDeath, UnwrapErrOnSuccessShowsStacktrace) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     EXPECT_DEATH(
         {
@@ -265,7 +265,7 @@ TEST(TestResultDeath, UnwrapErrOnSuccessShowsStacktrace) {
 // 测试在错误状态下调用 expect() 会显示堆栈跟踪
 TEST(TestResultDeath, ExpectOnErrorShowsStacktrace) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     EXPECT_DEATH(
         {
@@ -278,7 +278,7 @@ TEST(TestResultDeath, ExpectOnErrorShowsStacktrace) {
 // 测试 value_or 在错误状态下返回默认值（不会 abort）
 TEST(TestResultNormal, ValueOrOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     int default_value = 100;
     int result = r.value_or(default_value);
@@ -288,7 +288,7 @@ TEST(TestResultNormal, ValueOrOnError) {
 // 测试 unwrap_or 在错误状态下返回默认值（不会 abort）
 TEST(TestResultNormal, UnwrapOrOnError) {
     auto expect = std::make_error_code(std::errc::invalid_argument);
-    auto r = Err<int, std::error_code>(expect);
+    auto r = err<int, std::error_code>(expect);
 
     int default_value = 200;
     int result = std::move(r).unwrap_or(default_value);
@@ -297,7 +297,7 @@ TEST(TestResultNormal, UnwrapOrOnError) {
 
 // 测试 value_or 在成功状态下返回值（不会 abort）
 TEST(TestResultNormal, ValueOrOnSuccess) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     int default_value = 100;
     int result = r.value_or(default_value);
@@ -306,7 +306,7 @@ TEST(TestResultNormal, ValueOrOnSuccess) {
 
 // 测试 unwrap_or 在成功状态下返回值（不会 abort）
 TEST(TestResultNormal, UnwrapOrOnSuccess) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     int default_value = 100;
     int result = std::move(r).unwrap_or(default_value);
@@ -315,7 +315,7 @@ TEST(TestResultNormal, UnwrapOrOnSuccess) {
 
 // 测试移动后的 Result 对象状态
 TEST(TestResultNormal, MovedResultState) {
-    auto r1 = Ok<int, std::error_code>(42);
+    auto r1 = ok<int, std::error_code>(42);
     EXPECT_TRUE(r1.is_ok());
     EXPECT_FALSE(r1.is_err());
 
@@ -331,8 +331,8 @@ TEST(TestResultNormal, MovedResultState) {
 
 // 测试移动赋值
 TEST(TestResultNormal, MoveAssignment) {
-    auto r1 = Ok<int, std::error_code>(42);
-    auto r2 = Err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r1 = ok<int, std::error_code>(42);
+    auto r2 = err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
 
     r2 = std::move(r1);
     EXPECT_TRUE(r2.is_ok());
@@ -343,7 +343,7 @@ TEST(TestResultNormal, MoveAssignment) {
 // 测试不同类型的错误码
 TEST(TestResultNormal, DifferentErrorTypes) {
     // 使用不同的错误类型
-    auto r = Err<int, std::string>("Custom error message");
+    auto r = err<int, std::string>("Custom error message");
     EXPECT_FALSE(r.is_ok());
     EXPECT_TRUE(r.is_err());
     EXPECT_EQ(r.err(), "Custom error message");
@@ -359,7 +359,7 @@ TEST(TestResultNormal, DifferentErrorTypes) {
 
 // 测试字符串类型的 Result
 TEST(TestResultNormal, StringResult) {
-    auto r = Ok<std::string, int>("Success message");
+    auto r = ok<std::string, int>("Success message");
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), "Success message");
@@ -375,7 +375,7 @@ TEST(TestResultNormal, StringResult) {
 
 // 测试空字符串的 Result
 TEST(TestResultNormal, EmptyStringResult) {
-    auto r = Ok<std::string, int>("");
+    auto r = ok<std::string, int>("");
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), "");
@@ -383,7 +383,7 @@ TEST(TestResultNormal, EmptyStringResult) {
 
 // 测试零值的 Result
 TEST(TestResultNormal, ZeroValueResult) {
-    auto r = Ok<int, std::error_code>(0);
+    auto r = ok<int, std::error_code>(0);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), 0);
@@ -391,7 +391,7 @@ TEST(TestResultNormal, ZeroValueResult) {
 
 // 测试负值的 Result
 TEST(TestResultNormal, NegativeValueResult) {
-    auto r = Ok<int, std::error_code>(-42);
+    auto r = ok<int, std::error_code>(-42);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), -42);
@@ -399,7 +399,7 @@ TEST(TestResultNormal, NegativeValueResult) {
 
 // 测试大值的 Result
 TEST(TestResultNormal, LargeValueResult) {
-    auto r = Ok<int64_t, std::error_code>(INT64_MAX);
+    auto r = ok<int64_t, std::error_code>(INT64_MAX);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), INT64_MAX);
@@ -407,8 +407,8 @@ TEST(TestResultNormal, LargeValueResult) {
 
 // 测试嵌套的 Result 类型
 TEST(TestResultNormal, NestedResult) {
-    auto inner = Ok<int, std::error_code>(42);
-    auto outer = Ok<Result<int, std::error_code>, std::string>(std::move(inner));
+    auto inner = ok<int, std::error_code>(42);
+    auto outer = ok<Result<int, std::error_code>, std::string>(std::move(inner));
     EXPECT_TRUE(outer.is_ok());
     EXPECT_FALSE(outer.is_err());
 
@@ -420,7 +420,7 @@ TEST(TestResultNormal, NestedResult) {
 
 // 测试嵌套的 Result 错误类型
 TEST(TestResultNormal, NestedResultError) {
-    auto outer = Err<Result<int, std::error_code>, std::string>("Outer error");
+    auto outer = err<Result<int, std::error_code>, std::string>("Outer error");
     EXPECT_FALSE(outer.is_ok());
     EXPECT_TRUE(outer.is_err());
     EXPECT_EQ(outer.err(), "Outer error");
@@ -431,12 +431,12 @@ TEST(TestResultNormal, NestedResultError) {
 
 // 测试相同类型的 Result（T == E）
 TEST(TestResultNormal, SameTypeResult) {
-    auto r = Ok<int, int>(42);
+    auto r = ok<int, int>(42);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), 42);
 
-    auto r2 = Err<int, int>(100);
+    auto r2 = err<int, int>(100);
     EXPECT_FALSE(r2.is_ok());
     EXPECT_TRUE(r2.is_err());
     EXPECT_EQ(r2.err(), 100);
@@ -460,12 +460,12 @@ TEST(TestResultNormal, SameTypeResult) {
 
 // 测试浮点数的 Result
 TEST(TestResultNormal, FloatResult) {
-    auto r = Ok<double, std::error_code>(3.14159);
+    auto r = ok<double, std::error_code>(3.14159);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_DOUBLE_EQ(r.value(), 3.14159);
 
-    auto r2 = Err<double, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r2 = err<double, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     EXPECT_FALSE(r2.is_ok());
     EXPECT_TRUE(r2.is_err());
 
@@ -480,12 +480,12 @@ TEST(TestResultNormal, FloatResult) {
 
 // 测试布尔值的 Result
 TEST(TestResultNormal, BoolResult) {
-    auto r = Ok<bool, std::error_code>(true);
+    auto r = ok<bool, std::error_code>(true);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(r.value(), true);
 
-    auto r2 = Ok<bool, std::error_code>(false);
+    auto r2 = ok<bool, std::error_code>(false);
     EXPECT_TRUE(r2.is_ok());
     EXPECT_FALSE(r2.is_err());
     EXPECT_EQ(r2.value(), false);
@@ -494,14 +494,14 @@ TEST(TestResultNormal, BoolResult) {
 // 测试动态分配的指针类型 Result
 TEST(TestResultNormal, DynamicPointerResult) {
     int* ptr = new int(42);
-    auto r = Ok<int*, std::error_code>(ptr);
+    auto r = ok<int*, std::error_code>(ptr);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(*r.value(), 42);
 
     delete ptr;
 
-    auto r2 = Err<int*, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r2 = err<int*, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     EXPECT_FALSE(r2.is_ok());
     EXPECT_TRUE(r2.is_err());
 
@@ -518,12 +518,12 @@ TEST(TestResultNormal, DynamicPointerResult) {
 // 这里我们测试指针类型作为替代
 TEST(TestResultNormal, PointerResult) {
     int value = 42;
-    auto r = Ok<int*, std::error_code>(&value);
+    auto r = ok<int*, std::error_code>(&value);
     EXPECT_TRUE(r.is_ok());
     EXPECT_FALSE(r.is_err());
     EXPECT_EQ(*r.value(), 42);
 
-    auto r2 = Err<int*, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r2 = err<int*, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     EXPECT_FALSE(r2.is_ok());
     EXPECT_TRUE(r2.is_err());
 
@@ -538,7 +538,7 @@ TEST(TestResultNormal, PointerResult) {
 
 // 测试移动语义的正确性
 TEST(TestResultNormal, MoveSemantics) {
-    auto r1 = Ok<std::string, std::error_code>("Hello World");
+    auto r1 = ok<std::string, std::error_code>("Hello World");
     EXPECT_TRUE(r1.is_ok());
     EXPECT_EQ(r1.value(), "Hello World");
 
@@ -548,7 +548,7 @@ TEST(TestResultNormal, MoveSemantics) {
     EXPECT_EQ(r2.value(), "Hello World");
 
     // 移动赋值
-    auto r3 = Err<std::string, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r3 = err<std::string, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     r3 = std::move(r2);
     EXPECT_TRUE(r3.is_ok());
     EXPECT_EQ(r3.value(), "Hello World");
@@ -556,7 +556,7 @@ TEST(TestResultNormal, MoveSemantics) {
 
 // 测试 map 函数的正确性
 TEST(TestResultNormal, MapFunction) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     // 映射到字符串
     auto r2 = std::move(r).map<std::string>([](int v) {
@@ -566,7 +566,7 @@ TEST(TestResultNormal, MapFunction) {
     EXPECT_EQ(r2.value(), "Value: 42");
 
     // 映射到浮点数
-    auto r3 = Ok<int, std::error_code>(100);
+    auto r3 = ok<int, std::error_code>(100);
     auto r4 = std::move(r3).map<double>([](int v) {
         return v * 1.5;
     });
@@ -576,7 +576,7 @@ TEST(TestResultNormal, MapFunction) {
 
 // 测试 map_or 函数的正确性
 TEST(TestResultNormal, MapOrFunction) {
-    auto r = Ok<int, std::error_code>(42);
+    auto r = ok<int, std::error_code>(42);
 
     // 成功情况下的映射
     auto r2 = std::move(r).map_or<std::string>("Default", [](int v) {
@@ -586,7 +586,7 @@ TEST(TestResultNormal, MapOrFunction) {
     EXPECT_EQ(r2.value(), "Value: 42");
 
     // 错误情况下的默认值
-    auto r3 = Err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
+    auto r3 = err<int, std::error_code>(std::make_error_code(std::errc::invalid_argument));
     auto r4 = std::move(r3).map_or<std::string>("Default", [](int v) {
         return "Value: " + std::to_string(v);
     });
@@ -595,4 +595,4 @@ TEST(TestResultNormal, MapOrFunction) {
 }
 
 } // namespace
-// NOLINTEND
+// NOLINTEND(readability-magic-numbers)

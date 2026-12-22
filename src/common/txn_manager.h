@@ -12,11 +12,11 @@ public:
         return s_instance;
     }
 
-    bool in_txn() const {
+    bool is_in_txn() const {
         return g_txn_store != nullptr;
     }
 
-    TxnStore* get_txn_store() const {
+    TxnStore* txn_store() const {
         return g_txn_store;
     }
 
@@ -55,7 +55,7 @@ public:
     }
 
     void operator+(std::function<Status(TxnStore*)> cb) {
-        auto txn_store = TxnManager::instance().get_txn_store();
+        auto txn_store = TxnManager::instance().txn_store();
         _status = cb(txn_store);
     }
 

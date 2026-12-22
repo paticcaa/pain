@@ -21,7 +21,7 @@ Status ChunkID::make(const FileID& file, uint64_t index, uint32_t pg, uint32_t r
         return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Chunk index exhausted");
     }
     auto* data = result->_data.data();
-    std::ranges::copy(file.bytes(), data);
+    std::ranges::copy(file.as_bytes(), data);
     butil::WriteBigEndian(data + kIndexOffset, static_cast<uint32_t>(index));
     butil::WriteBigEndian(data + kPgOffset, (pg << kPgShift) | replica);
     return Status::OK();
@@ -49,16 +49,16 @@ FileID ChunkID::file_id() const {
     return file;
 }
 uint32_t ChunkID::chunk_index() const {
-    return id_codec::read<uint32_t>(bytes(), kIndexOffset);
+    return id_codec::read<uint32_t>(as_bytes(), kIndexOffset);
 }
 uint32_t ChunkID::pg_id() const {
-    return id_codec::read<uint32_t>(bytes(), kPgOffset) >> kPgShift;
+    return id_codec::read<uint32_t>(as_bytes(), kPgOffset) >> kPgShift;
 }
 uint8_t ChunkID::replica_index() const {
     return static_cast<uint8_t>(_data.back());
 }
-std::string ChunkID::str() const {
-    return id_codec::hex_encode(bytes());
+std::string ChunkID::to_string() const {
+    return id_codec::hex_encode(as_bytes());
 }
 Status ChunkID::from_str(std::string_view text, ChunkID* result) {
     return id_codec::hex_decode(text, result);

@@ -20,7 +20,7 @@ std::string header(const ChunkOptions& options, const ChunkID& id) {
     std::string bytes(kPrefixSize, '\0');
     butil::WriteBigEndian(bytes.data(), kObjectIdVersion);
     butil::WriteBigEndian(bytes.data() + sizeof(uint32_t), options.oni_id);
-    bytes.append(id.bytes());
+    bytes.append(id.as_bytes());
     return bytes;
 }
 } // namespace
@@ -38,7 +38,7 @@ Status chunk_io_status(const Status& status, const ChunkID& id) {
     }
     return Status(code,
                   std::format("Chunk '{}': {} (errno={}, {})",
-                              id.str(),
+                              id.to_string(),
                               status.error_str(),
                               error,
                               std::generic_category().message(error)));
@@ -164,7 +164,7 @@ Status Chunk::read(uint64_t offset, uint64_t size, IOBuf* buf) const {
                       std::format("read out of range, offset:{}, size:{}, current size:{}", offset, size, _size));
     }
     FileHandlePtr fh;
-    auto status = _store->open(_chunk_id.str().c_str(), O_RDONLY, &fh).get();
+    auto status = _store->open(_chunk_id.to_string().c_str(), O_RDONLY, &fh).get();
     if (!status.ok()) {
         return chunk_io_status(status, _chunk_id);
     }
@@ -186,7 +186,7 @@ Status Chunk::create(const ChunkOptions& options, StorePtr store, const ChunkID&
     c->_chunk_id = chunk_id;
     c->_options = options;
     c->_store = store;
-    auto status = store->open(c->_chunk_id.str().c_str(), O_CREAT | O_RDWR | O_EXCL, &c->_fh).get();
+    auto status = store->open(c->_chunk_id.to_string().c_str(), O_CREAT | O_RDWR | O_EXCL, &c->_fh).get();
 
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
@@ -195,7 +195,7 @@ Status Chunk::create(const ChunkOptions& options, StorePtr store, const ChunkID&
     record.append(header(options, chunk_id));
     status = c->_fh->append(0, record).get();
     if (!status.ok()) {
-        store->remove(chunk_id.str().c_str()).get();
+        store->remove(chunk_id.to_string().c_str()).get();
         return chunk_io_status(status, chunk_id);
     }
     c->_state = ChunkState::kOpen;
@@ -207,7 +207,7 @@ Status Chunk::recover(const ChunkOptions& options, StorePtr store, const ChunkID
     // Reads open their own handle. Release this one when verification finishes
     // so startup does not need an open descriptor for every recovered replica.
     FileHandlePtr fh;
-    auto status = store->open(chunk_id.str().c_str(), O_RDONLY, &fh).get();
+    auto status = store->open(chunk_id.to_string().c_str(), O_RDONLY, &fh).get();
     if (!status.ok()) {
         return chunk_io_status(status, chunk_id);
     }

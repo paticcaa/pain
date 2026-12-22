@@ -72,7 +72,7 @@ TEST_F(TestBank, StorageFailuresPreserveChunkAndReportCause) {
     auto status = chunk->append(buf, 0);
     EXPECT_EQ(status.error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
     EXPECT_THAT(status.error_str(), testing::HasSubstr(fmt::format("errno={}", ENOSPC)));
-    EXPECT_THAT(status.error_str(), testing::HasSubstr(chunk->chunk_id().str()));
+    EXPECT_THAT(status.error_str(), testing::HasSubstr(chunk->chunk_id().to_string()));
     EXPECT_EQ(chunk->size(), 0);
 
     status = bank.remove_chunk(chunk->chunk_id());
@@ -100,8 +100,8 @@ TEST_F(TestBank, CreateMultipleChunks) {
     std::set<std::string> chunk_ids;
     std::vector<std::string> chunk_ids_str;
     for (const auto& chunk : chunks) {
-        chunk_ids.insert(chunk->chunk_id().str());
-        chunk_ids_str.push_back(chunk->chunk_id().str());
+        chunk_ids.insert(chunk->chunk_id().to_string());
+        chunk_ids_str.push_back(chunk->chunk_id().to_string());
     }
     ASSERT_EQ(chunk_ids.size(), 5) << "All chunks should have unique IDs:" << fmt::format("{}", chunk_ids_str);
 }
@@ -117,7 +117,7 @@ TEST_F(TestBank, GetChunkSuccess) {
     status = _bank->get_chunk(created_chunk->chunk_id(), &retrieved_chunk);
     ASSERT_TRUE(status.ok()) << "Failed to get chunk: " << status.error_str();
     ASSERT_TRUE(retrieved_chunk != nullptr);
-    ASSERT_EQ(retrieved_chunk->chunk_id().str(), created_chunk->chunk_id().str());
+    ASSERT_EQ(retrieved_chunk->chunk_id().to_string(), created_chunk->chunk_id().to_string());
     ASSERT_EQ(retrieved_chunk->state(), created_chunk->state());
 }
 
@@ -128,7 +128,7 @@ TEST_F(TestBank, GetChunkNotFound) {
     auto status = _bank->get_chunk(non_existent_chunk_id, &chunk);
     ASSERT_FALSE(status.ok());
     ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
-    EXPECT_NE(status.error_str().find(non_existent_chunk_id.str()), std::string::npos);
+    EXPECT_NE(status.error_str().find(non_existent_chunk_id.to_string()), std::string::npos);
 }
 
 TEST_F(TestBank, RemoveChunkSuccess) {
@@ -155,7 +155,7 @@ TEST_F(TestBank, RemoveChunkNotFound) {
     auto status = _bank->remove_chunk(non_existent_chunk_id);
     ASSERT_FALSE(status.ok());
     ASSERT_EQ(status.error_code(), PAIN_ERR_NOT_FOUND);
-    EXPECT_NE(status.error_str().find(non_existent_chunk_id.str()), std::string::npos);
+    EXPECT_NE(status.error_str().find(non_existent_chunk_id.to_string()), std::string::npos);
 }
 
 TEST_F(TestBank, ListChunkEmpty) {
@@ -213,7 +213,8 @@ TEST_F(TestBank, ListChunkWithStartID) {
     });
 
     ASSERT_EQ(listed_chunk_ids.size(), 4) << "Should list 4 chunks starting from second ID";
-    ASSERT_EQ(listed_chunk_ids[0].str(), created_chunk_ids[1].str()) << "First listed ID should match start ID";
+    ASSERT_EQ(listed_chunk_ids[0].to_string(), created_chunk_ids[1].to_string())
+        << "First listed ID should match start ID";
 }
 
 TEST_F(TestBank, LoadEmptyStore) {
@@ -241,7 +242,7 @@ TEST_F(TestBank, ConcurrentOperations) {
                     ChunkPtr retrieved_chunk;
                     status = _bank->get_chunk(chunk->chunk_id(), &retrieved_chunk);
                     if (status.ok()) {
-                        ASSERT_EQ(retrieved_chunk->chunk_id().str(), chunk->chunk_id().str());
+                        ASSERT_EQ(retrieved_chunk->chunk_id().to_string(), chunk->chunk_id().to_string());
                     }
                 }
             }
@@ -375,9 +376,9 @@ TEST_F(TestBank, RecoversRawIdAndPayloadFromBothStores) {
             EXPECT_EQ(chunk->size(), 7);
         }
         if (local) {
-            std::ifstream in(directory.path().Append(id.str()).value(), std::ios::binary);
+            std::ifstream in(directory.path().Append(id.to_string()).value(), std::ios::binary);
             const std::string record(std::istreambuf_iterator<char>{in}, {});
-            EXPECT_EQ(record, std::string("\0\0\0\1\0\0\0\4", 8) + std::string(id.bytes()) + "payload");
+            EXPECT_EQ(record, std::string("\0\0\0\1\0\0\0\4", 8) + std::string(id.as_bytes()) + "payload");
         }
         auto store = local ? Store::create(uri.c_str()) : _store;
         Bank wrong_oni(store, 1, 5);
@@ -405,12 +406,12 @@ TEST_F(TestBank, RecoveryRejectsDamagedOrMisnamedRecords) {
     ASSERT_TRUE(directory.CreateUniqueTempDir());
     auto uri = "local://" + directory.path().value();
     Bank bank(Store::create(uri.c_str()), 1, 1);
-    const auto path = directory.path().Append(test_chunk_id().str()).value();
+    const auto path = directory.path().Append(test_chunk_id().to_string()).value();
     std::ofstream(path) << "short";
     EXPECT_EQ(bank.load().error_code(), PAIN_ERR_IO_ERROR);
     std::ofstream(path) << std::string(32, 'x');
     EXPECT_EQ(bank.load().error_code(), PAIN_ERR_UNIMPLEMENTED);
-    std::ofstream(path) << std::string("\0\0\0\1\0\0\0\1", 8) << test_chunk_id(1).bytes();
+    std::ofstream(path) << std::string("\0\0\0\1\0\0\0\1", 8) << test_chunk_id(1).as_bytes();
     EXPECT_EQ(bank.load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
     ChunkPtr chunk;
     EXPECT_EQ(bank.get_chunk(test_chunk_id(), &chunk).error_code(), PAIN_ERR_NOT_FOUND);
@@ -429,7 +430,7 @@ TEST_F(TestBank, StoreIntegration) {
     ChunkPtr retrieved_chunk;
     status = _bank->get_chunk(chunk->chunk_id(), &retrieved_chunk);
     ASSERT_TRUE(status.ok());
-    ASSERT_EQ(retrieved_chunk->chunk_id().str(), chunk->chunk_id().str());
+    ASSERT_EQ(retrieved_chunk->chunk_id().to_string(), chunk->chunk_id().to_string());
 
     // 删除chunk
     status = _bank->remove_chunk(chunk->chunk_id());

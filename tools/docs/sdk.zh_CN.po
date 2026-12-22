@@ -276,11 +276,11 @@ msgstr "创建文件时的分片号。路由请使用当前分片表。"
 msgid "The 40-bit sequence assigned by the creation partition."
 msgstr "创建分片分配的 40 位序号。"
 
-#. FileID::bytes
+#. FileID::as_bytes
 msgid "A non-owning view of the 16 encoded bytes. Keep the ID alive and unchanged while using the view."
 msgstr "指向 16 字节编码数据的非持有视图。使用期间请保持 ID 对象存活且内容不变。"
 
-#. FileID::str
+#. FileID::to_string
 msgid "The ID as 32 lowercase hexadecimal digits."
 msgstr "由 32 位小写十六进制数字组成的 ID 字符串。"
 
@@ -356,11 +356,11 @@ msgstr "24 位放置组号。"
 msgid "The replica or shard position in the group. A disk number is assigned separately."
 msgstr "副本或纠删码分片在组内的位置。磁盘号单独分配。"
 
-#. ChunkID::bytes
+#. ChunkID::as_bytes
 msgid "A non-owning view of the 24 encoded bytes. Keep the ID alive and unchanged while using the view."
 msgstr "指向 24 字节编码数据的非持有视图。使用期间请保持 ID 对象存活且内容不变。"
 
-#. ChunkID::str
+#. ChunkID::to_string
 msgid "The ID as 48 lowercase hexadecimal digits."
 msgstr "由 48 位小写十六进制数字组成的 ID 字符串。"
 

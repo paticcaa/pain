@@ -48,7 +48,7 @@ int main(int argc, char* argv[]) {
     }
     std::unique_ptr<pain::FileStream> file_guard(file);
     std::cout << "opened " << FLAGS_pain_demo_pool << " " << FLAGS_pain_demo_path
-              << " file_id=" << file->file_id().str() << std::endl;
+              << " file_id=" << file->file_id().to_string() << std::endl;
     //! [open-stream]
     return 0;
 }

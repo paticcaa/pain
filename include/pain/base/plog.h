@@ -9,80 +9,74 @@
 #include <pain/base/scope_exit.h>
 #include <pain/base/tracer.h>
 
-// NOLINTBEGIN
-// __PLOG_PREPROCESS_PAIRS
-// __PLOG_PREPROCESS_PAIRS((a, 1)(b, 2)(c, 3)) -> ((a, 1))((b, 2))((c, 3))
-#define __PLOG_ADD_PAREN_1(x, y) ((x, y)) __PLOG_ADD_PAREN_2
-#define __PLOG_ADD_PAREN_2(x, y) ((x, y)) __PLOG_ADD_PAREN_1
-#define __PLOG_ADD_PAREN_1_END
-#define __PLOG_ADD_PAREN_2_END
-#define __PLOG_PREPROCESS_PAIRS(pairs) BOOST_PP_CAT(__PLOG_ADD_PAREN_1 pairs, _END)
+// PAIN_PLOG_PREPROCESS_PAIRS((a, 1)(b, 2)(c, 3)) -> ((a, 1))((b, 2))((c, 3))
+#define PAIN_PLOG_ADD_PAREN_1(x, y) ((x, y)) PAIN_PLOG_ADD_PAREN_2
+#define PAIN_PLOG_ADD_PAREN_2(x, y) ((x, y)) PAIN_PLOG_ADD_PAREN_1
+#define PAIN_PLOG_ADD_PAREN_1_END
+#define PAIN_PLOG_ADD_PAREN_2_END
+#define PAIN_PLOG_PREPROCESS_PAIRS(pairs) BOOST_PP_CAT(PAIN_PLOG_ADD_PAREN_1 pairs, _END)
 
-#define __PLOG_PROCESS_KEY_ELEMENT(r, unused, idx, elem)                                                               \
+#define PAIN_PLOG_PROCESS_KEY_ELEMENT(r, unused, idx, elem)                                                            \
     BOOST_PP_EXPR_IF(idx, " ")                                                                                         \
     BOOST_PP_TUPLE_ELEM(2, 0, elem)                                                                                    \
     ":{}"
-#define __PLOG_PROCESS_VALUE_ELEMENT(r, unused, idx, elem)                                                             \
+#define PAIN_PLOG_PROCESS_VALUE_ELEMENT(r, unused, idx, elem)                                                          \
     BOOST_PP_COMMA_IF(idx)                                                                                             \
     BOOST_PP_TUPLE_ELEM(2, 1, elem)
 
 #define GET_FIRST_VA_ARG(arg1, ...) arg1
 #define FIRST_VA_ARG(...) GET_FIRST_VA_ARG(__VA_ARGS__)
 
-#define __PLOG(LEVEL, seq)                                                                                             \
+#define PAIN_PLOG(LEVEL, seq)                                                                                          \
     do {                                                                                                               \
         [[maybe_unused]] constexpr const char* kPlogFormat =                                                           \
-            BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_KEY_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq));                    \
-        SPDLOG_##LEVEL(kPlogFormat,                                                                                    \
-                       BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_VALUE_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq)));      \
+            BOOST_PP_SEQ_FOR_EACH_I(PAIN_PLOG_PROCESS_KEY_ELEMENT, % %, PAIN_PLOG_PREPROCESS_PAIRS(seq));              \
+        SPDLOG_##LEVEL(                                                                                                \
+            kPlogFormat,                                                                                               \
+            BOOST_PP_SEQ_FOR_EACH_I(PAIN_PLOG_PROCESS_VALUE_ELEMENT, % %, PAIN_PLOG_PREPROCESS_PAIRS(seq)));           \
     } while (0)
 
-#define __TRACE_PLOG(LEVEL, seq) __PLOG(LEVEL, ("trace_id", pain::get_current_trace_id())seq)
+#define PAIN_TRACE_PLOG(LEVEL, seq) PAIN_PLOG(LEVEL, ("trace_id", pain::get_current_trace_id())seq)
 
 #define PLOG_TRACE(seq)                                                                                                \
     if (spdlog::should_log(spdlog::level::trace)) {                                                                    \
-        __TRACE_PLOG(TRACE, seq);                                                                                      \
+        PAIN_TRACE_PLOG(TRACE, seq);                                                                                   \
     }
 #define PLOG_DEBUG(seq)                                                                                                \
     if (spdlog::should_log(spdlog::level::debug)) {                                                                    \
-        __TRACE_PLOG(DEBUG, seq);                                                                                      \
+        PAIN_TRACE_PLOG(DEBUG, seq);                                                                                   \
     }
 #define PLOG_INFO(seq)                                                                                                 \
     if (spdlog::should_log(spdlog::level::info)) {                                                                     \
-        __TRACE_PLOG(INFO, seq);                                                                                       \
+        PAIN_TRACE_PLOG(INFO, seq);                                                                                    \
     }
 #define PLOG_WARN(seq)                                                                                                 \
     if (spdlog::should_log(spdlog::level::warn)) {                                                                     \
-        __TRACE_PLOG(WARN, seq);                                                                                       \
+        PAIN_TRACE_PLOG(WARN, seq);                                                                                    \
     }
 #define PLOG_ERROR(seq)                                                                                                \
     if (spdlog::should_log(spdlog::level::err)) {                                                                      \
-        __TRACE_PLOG(ERROR, seq);                                                                                      \
+        PAIN_TRACE_PLOG(ERROR, seq);                                                                                   \
     }
 #define PLOG_CRITICAL(seq)                                                                                             \
     if (spdlog::should_log(spdlog::level::critical)) {                                                                 \
-        __TRACE_PLOG(CRITICAL, seq);                                                                                   \
+        PAIN_TRACE_PLOG(CRITICAL, seq);                                                                                \
     }
 
-// clang-format off
-#define PFMT(seq) \
-    BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_KEY_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq)), BOOST_PP_SEQ_FOR_EACH_I(__PLOG_PROCESS_VALUE_ELEMENT, % %, __PLOG_PREPROCESS_PAIRS(seq))
-
-// snake style
-#define pfmt(seq) PFMT(seq)
-// clang-format on
-// NOLINTEND
+#define PFMT(seq)                                                                                                      \
+    BOOST_PP_SEQ_FOR_EACH_I(PAIN_PLOG_PROCESS_KEY_ELEMENT, % %, PAIN_PLOG_PREPROCESS_PAIRS(seq)),                      \
+        BOOST_PP_SEQ_FOR_EACH_I(PAIN_PLOG_PROCESS_VALUE_ELEMENT, % %, PAIN_PLOG_PREPROCESS_PAIRS(seq))
 
 namespace pain {
-// log_level: trace, debug, info, warn, err, critical
-using log_level = spdlog::level::level_enum; // NOLINT(readability-identifier-naming)
+// LogLevel: trace, debug, info, warn, err, critical
+using LogLevel = spdlog::level::level_enum;
 
 struct LoggerOptions {
     std::string file_name;
     std::string name;
     std::size_t file_size = 100 << 20; // NOLINT(readability-magic-numbers)
     std::chrono::seconds flush_period{2};
-    log_level level_log = log_level::warn;
+    LogLevel level_log = LogLevel::warn;
 
     // maximum number of log files
     size_t rotate = 10; // NOLINT(readability-magic-numbers)
@@ -107,7 +101,7 @@ inline static auto make_logger(const LoggerOptions& logger_options) {
     spdlog::set_default_logger(logger);
     logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%t] [%n] [%^%l%$] %s:%# %v");
     logger->set_level(logger_options.level_log);
-    logger->flush_on(log_level::err);
+    logger->flush_on(LogLevel::err);
     spdlog::flush_every(logger_options.flush_period);
 
     auto flush_log = make_scope_exit([logger, log_tp]() mutable {

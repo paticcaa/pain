@@ -13,7 +13,7 @@
 #include "sad/disk.h"
 #include "sad/macro.h"
 
-#define REGISTER_ONI_CMD(cmd, ...) REGISTER(cmd, oni_parser(), DEFER(__VA_ARGS__))
+#define REGISTER_ONI_CMD(cmd, ...) REGISTER(cmd, oni_parser(), __VA_ARGS__)
 
 namespace pain::sad {
 argparse::ArgumentParser& program();
@@ -30,8 +30,7 @@ EXECUTE(oni_parser()
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8101")));
 
-// NOLINTNEXTLINE(readability-identifier-naming)
-static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> subcommands = {};
+static std::map<std::string, std::function<Status(argparse::ArgumentParser&)>> g_subcommands = {};
 
 void add(const std::string& name, std::function<Status(argparse::ArgumentParser& parser)> func) {
     std::string normalized_name;
@@ -41,11 +40,11 @@ void add(const std::string& name, std::function<Status(argparse::ArgumentParser&
         }
         normalized_name += c;
     }
-    subcommands[normalized_name] = func;
+    g_subcommands[normalized_name] = func;
 }
 
 Status execute(argparse::ArgumentParser& parser) {
-    for (const auto& [name, func] : subcommands) {
+    for (const auto& [name, func] : g_subcommands) {
         if (parser.is_subcommand_used(name)) {
             SPAN(span, name);
             return func(parser.at<argparse::ArgumentParser>(name));
@@ -115,7 +114,7 @@ Status call(argparse::ArgumentParser& args, Method<Request, Response> method, Re
             if (!status.ok()) {
                 return status;
             }
-            ids.push_back(id.str());
+            ids.push_back(id.to_string());
         }
         print(cntl, &response, [&](Json& out) {
             out["chunk_ids"] = std::move(ids);
