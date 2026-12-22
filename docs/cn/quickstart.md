@@ -5,11 +5,19 @@ description: 在本机启动集群，创建第一条 Stream。
 
 # 快速开始
 
-在一台 Linux 主机上用 pctl 部署名为 `dev` 的测试集群，创建 `streams` 池，然后用 C++ SDK 创建并重新打开一条 Stream。
+在本机用 pctl 部署测试集群，再用 C++ SDK 创建并重新打开一条 Stream。
+
+<div class="flow" markdown="1">
+
+1. [**部署集群** `dev`](#部署集群)
+2. [**创建 Pool** `streams`](#创建-pool)
+3. [**打开 Stream** `/db/t042/wal`](#创建并重新打开-stream)
+
+</div>
 
 ## 准备环境
 
-使用支持 AVX2 的 x86-64 主机。按 [README](../../README.md#system-requirements) 安装构建依赖，进入仓库根目录。首次构建需要联网获取工具链和依赖。以下命令在同一个终端执行。
+在支持 AVX2 的 Linux x86-64 主机上安装[构建依赖](../../README.md#system-requirements)，进入仓库根目录。请在同一终端执行命令，首次构建需要联网。
 
 ```bash
 ./z.py install
@@ -22,7 +30,7 @@ pctl version
 
 ## 部署集群
 
-下面的命令把集群限制在本机回环地址。选择未使用的集群名。如果已有名为 `dev` 的集群，请换一个名字并同步替换后续命令中的 `dev`。
+以下集群只监听本机回环地址。如果 `dev` 已被占用，请在所有命令中换用新名称。
 
 ```bash
 pctl cluster create dev --machine 127.0.0.1

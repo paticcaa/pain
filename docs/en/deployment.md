@@ -5,7 +5,9 @@ description: Manage clusters with Rinne or pctl.
 
 # Deploy and manage Pain
 
-Use pctl on Linux to manage one or more clusters. Rinne is the web console embedded in pctl. For a local deployment from the CLI, follow the [quickstart](quickstart.md).
+Use Rinne, the web console built into pctl, to manage Linux clusters. The diagram shows the default single-host setup. For a local CLI deployment, follow the [quickstart](quickstart.md).
+
+![One Yama, three Asura instances and one Oni on a single host. Asura and Oni send heartbeats to Yama.](../images/cluster-topology.svg)
 
 ## Start Rinne
 
@@ -21,7 +23,7 @@ pctl web start --listen 127.0.0.1:8080
 Open the printed URL. The loopback address keeps Rinne on this host. Set the service IP separately in the machine list. The management API has no login and can deploy executables, control processes and read logs. Only expose it to a trusted network.
 
 1. Choose **Create cluster**. Enter a new name, mark the manager as local and choose the installed core or import a deployment package.
-2. Select a template and review machines, ports and flags under **Yama**, **Asura** and **Oni**. On one host the default is one Yama, three Asura instances and one Oni.
+2. Select a template and review machines, ports and flags under **Yama**, **Asura** and **Oni**.
 3. Save the configuration and choose **Deploy and start**. The manager registers Asura and Oni with Yama, starts them and waits for heartbeats before initialization.
 4. When the cluster is running, choose **Create pool**. Wait for all partitions to become ready. Give clients the **Endpoint** and pool name.
 

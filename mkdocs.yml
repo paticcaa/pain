@@ -22,6 +22,7 @@ watch:
   - pctl/web/assets
 markdown_extensions:
   - attr_list
+  - md_in_html
   - sane_lists
   - toc:
       slugify: !!python/name:markdown.extensions.toc.slugify_unicode

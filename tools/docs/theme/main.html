@@ -7,6 +7,13 @@
 {% set sections = nav.items[1 if en else 0].children[1:] %}
 {% set alternate = ('./' if en else 'en/') if home else ('cn/' if en else 'en/') ~ page.url[3:] %}
 {% macro tr(cn, english) %}{{ english if en else cn }}{% endmacro %}
+{% macro language(locale) %}
+  {% if locale == tr('zh-CN', 'en') %}
+  <span lang="{{ locale }}" aria-current="true">{{ caller() }}</span>
+  {% else %}
+  <a class="language" lang="{{ locale }}" hreflang="{{ locale }}" href="{{ alternate | url }}" aria-label="{{ tr('English', '简体中文') }}">{{ caller() }}</a>
+  {% endif %}
+{% endmacro %}
 {% macro icon(name) -%}
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ 3.8 if name == 'more' else 1.8 }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icons[name] }}"/></svg>
 {%- endmacro %}
@@ -52,9 +59,10 @@
       <button type="button" id="search-button" aria-haspopup="dialog" aria-label="{{ tr('搜索文档','Search documentation') }}" aria-keyshortcuts="/">
         {{ icon('search') }}<span class="wide">{{ tr('搜索文档','Search docs') }}</span><kbd class="wide">/</kbd>
       </button>
-      <a class="language" href="{{ alternate | url }}" lang="{{ tr('en','zh-CN') }}" aria-label="{{ tr('English','简体中文') }}">
-        <span class="wide">{{ icon('globe') }}{{ tr('English','简体中文') }}</span><span class="compact">{{ tr('EN','中文') }}</span>
-      </a>
+      <div class="languages" role="group" aria-label="{{ tr('文档语言','Documentation language') }}">
+        {% call language('zh-CN') %}中文{% endcall %}
+        {% call language('en') %}<span class="wide">English</span><span class="compact">EN</span>{% endcall %}
+      </div>
       <a class="wide github" href="{{ config.repo_url }}">GitHub {{ icon('external') }}</a>
       <details class="menu compact">
         <summary aria-label="{{ tr('文档导航','Browse docs') }}">{{ icon('more') }}</summary>
