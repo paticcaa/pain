@@ -23,7 +23,7 @@ using ChunkPtr = boost::intrusive_ptr<Chunk>;
 Status chunk_io_status(const Status& status, const ChunkID& id);
 
 struct ChunkOptions {
-    uint32_t cs_id = 0;
+    uint32_t oni_id = 0;
     bool operator==(const ChunkOptions&) const = default;
 };
 

@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include "common/cluster/range.h"
+#include "common/disk.h"
 
 namespace rocksdb {
 class DB;
@@ -23,6 +24,7 @@ public:
 
     Status open(const std::string& directory, uint32_t cluster_id, bool create_if_missing = false);
     Status register_node(const proto::yama::Node& node, proto::yama::Node* result = nullptr);
+    Status add_disk(const proto::yama::AddDiskRequest& request, proto::yama::Node* result);
     Status heartbeat(const proto::yama::HeartbeatRequest& request, proto::yama::HeartbeatResponse* response);
     Status initialize();
     void describe(proto::yama::GetClusterResponse* response);
@@ -34,6 +36,7 @@ private:
         Clock::time_point expiration = Clock::time_point::min();
         int64_t last_heartbeat_ms = 0;
         std::map<common::PartitionKey, bool> replicas;
+        common::DiskList disks;
     };
     struct Member {
         bool online(Clock::time_point now) const {
@@ -45,6 +48,7 @@ private:
         Observation last;
     };
 
+    Status add_disks_locked(uint32_t oni_id, const common::DiskList& disks, proto::yama::Node* result);
     Status commit(proto::yama::Catalog next);
     void install(proto::yama::Catalog next);
     void describe_pool(const proto::yama::Pool& plan, Clock::time_point now, proto::yama::Pool* result) const;

@@ -7,6 +7,7 @@ option cc_generic_services = true;
 
 service YamaService {
     rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+    rpc AddDisk(AddDiskRequest) returns (AddDiskResponse);
     rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
     rpc InitializeCluster(InitializeClusterRequest)
         returns (InitializeClusterResponse);
@@ -17,14 +18,20 @@ service YamaService {
 
 enum Role {
     UNKNOWN = 0;
-    MS = 1;
-    CS = 2;
+    ASURA = 1;
+    ONI = 2;
 }
 
 message Node {
     Role role = 1;
-    uint32 id = 2;  // MSID or CSID within the role
+    uint32 id = 2;  // Instance ID within the role
     string endpoint = 3;
+    // Oni location labels. An empty label means unknown.
+    string host = 4;
+    string rack = 5;
+    repeated Disk disks = 6;  // Registered Oni disks.
+    string region = 7;        // Geographic region.
+    string zone = 8;          // Availability zone within the region.
 }
 
 message RegisterNodeRequest {
@@ -32,6 +39,16 @@ message RegisterNodeRequest {
 }
 
 message RegisterNodeResponse {
+    Node node = 1;
+}
+
+message AddDiskRequest {
+    uint32 cluster_id = 1;
+    uint32 oni_id = 2;
+    repeated Disk disks = 3;
+}
+
+message AddDiskResponse {
     Node node = 1;
 }
 
@@ -46,6 +63,7 @@ message HeartbeatRequest {
     string session_id = 2;
     Node node = 3;
     repeated ReplicaReport replicas = 4;
+    repeated Disk disks = 5;  // Local Oni inventory.
 }
 
 message HeartbeatResponse {
@@ -59,6 +77,7 @@ message NodeStatus {
     int64 last_heartbeat_ms = 3;
     uint32 replica_count = 4;
     uint32 leader_count = 5;
+    repeated Disk reported_disks = 6;  // Registered and recently reported.
 }
 
 message Pool {
@@ -92,8 +111,8 @@ message Catalog {
     bool initialized = 3;
     repeated Node nodes = 4;
     repeated Pool pools = 5;
-    uint32 last_ms_id = 6;
-    uint32 last_cs_id = 7;
+    uint32 last_asura_id = 6;
+    uint32 last_oni_id = 7;
     uint32 last_pool_id = 8;
 }
 

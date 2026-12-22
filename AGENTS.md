@@ -6,7 +6,9 @@
 - 默认不做向后兼容。接口、配置或存储格式变更时，直接更新调用方、测试和文档，删除无用的旧代码。
 - 追求简洁、优雅的实现。先提炼通用规则，让常规情况和边界情况尽可能共用同一套逻辑。
 - 禁止为特殊输入或单个测试用例添加补丁式分支。遇到特例时，先查明根因，再从数据模型、接口或通用逻辑上解决。
-- 项目定义的 gflags 统一使用 `pain_<模块名>_<参数名>` 格式，例如 `pain_yama_heartbeat_timeout_ms`、`pain_asura_listen_address` 和 `pain_common_cluster_rs_address`。第三方依赖的参数保留原名。修改名称时同步更新启动参数、测试、脚本和文档。
+- 服务名统一使用 Yama、Asura 和 Oni。命令和 JSON 角色值使用小写，protobuf 枚举值使用大写。
+- `pctl` 和 `sad` 的命令名、子命令名和长选项使用小写 kebab-case，缩写视为一个单词，例如 `add-oni`、`add-disk` 和 `--cluster-id`。命令分组用空格分隔，例如 `pctl cluster create`、`sad yama register-node`。
+- 项目定义的 gflags 统一使用 `pain_<模块名>_<参数名>` 格式，例如 `pain_yama_heartbeat_timeout_ms`、`pain_asura_listen_address` 和 `pain_common_cluster_yama_address`。第三方依赖的参数保留原名。修改名称时同步更新启动参数、测试、脚本和文档。
 
 ## 项目技能
 

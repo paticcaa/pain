@@ -27,9 +27,9 @@ pctl web start --open
 `pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
 
 1. 点击 **创建集群**。在 **机器列表** 输入集群名，添加本机或远程机器。选择默认安装包、已导入的包，或点击 **导入部署包**。校验通过后自动选中，失败时保留原选择和输入。
-2. 点击 **下一步**。在 **角色配置** 里选择部署模板，依次切换 Yama（RS）、Asura（MS）、Oni（CS）标签。每次只显示当前角色的机器、端口和参数。RS 选一台机器，MS、CS 可按机器指定数量。端口留空时自动分配。单机默认 1 RS、3 MS、1 CS。点击 **保存配置** 生成草稿，仍可编辑、复制或删除。
+2. 点击 **下一步**。在 **角色配置** 里选择部署模板，依次切换 Yama、Asura、Oni 标签。每次只显示当前角色的机器、端口和参数。Yama 选一台机器，Asura、Oni 可按机器指定数量。端口留空时自动分配。单机默认 1 Yama、3 Asura、1 Oni。点击 **保存配置** 生成草稿，仍可编辑、复制或删除。
 3. 确认地址和端口后，点击 **部署并启动**。pctl 启动 Yama，注册所有 Asura 和 Oni，再启动这些实例，等心跳到齐后完成初始化。刷新或关闭浏览器不会取消已提交的操作。
-4. 当状态显示 **运行中**，核对进程数和各 MS、CS 的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
+4. 当状态显示 **运行中**，核对进程数以及各个 Asura 和 Oni 实例的心跳。空集群已经可管理，此时没有 Pool 和分片。点击实例名或 **日志** 可查看启动参数、工作目录、服务日志和标准输出。
 5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对各范围的副本和 Leader。把集群的 **接入地址** 和 Pool 名称交给 SDK。
 
 **访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。管理端可以获取和部署可执行程序、读取日志、启停进程、删除集群。工作节点的接口也能在本机安装程序和控制进程。请仅在受信网络开放端口。
@@ -38,7 +38,7 @@ pctl web start --open
 
 **数据保留**　Yama 将集群号、成员编号、初始化状态、Pool 分片方案和编号分配进度保存在实例的 `data/` 目录。重启后等待新心跳与选主，再按原路径访问文件。已部署集群缺少目录时会拒绝启动，请恢复原目录及配套的 Asura 数据。单机目录损坏仍会影响服务，Yama 当前没有多副本容灾。
 
-Oni 默认使用 `memory://`，停止或重启会丢失内存数据。选择 `local://data` 时，Oni 重启会校验副本所属的集群、CS 编号和完整 ChunkID，按已封存状态恢复副本。删除集群会清除配置、可执行文件、日志和数据。
+Oni 默认使用 `memory://`，停止或重启会丢失内存数据。选择 `local://data` 时，Oni 重启会校验副本所属的集群、Oni 编号和完整 ChunkID，按已封存状态恢复副本。删除集群会清除配置、可执行文件、日志和数据。
 
 ## 部署包、机器和模板
 
@@ -54,7 +54,7 @@ scripts/package_core.sh
 (cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 6`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 7`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
 
 | 导入来源 | 读取方式 |
 | --- | --- |
@@ -84,7 +84,7 @@ pctl --json package list
 - 如果目标端口拒绝连接，管理机通过 OpenSSH 检查远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/`。首次安装时复制并启动当前 pctl。已停止的同构建 Agent 会直接启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
 - 需要自动安装或升级时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装或升级程序。
 
-下例将 RS、两个 MS 和一个 CS 放在管理端，另一个 MS 和一个 CS 放在远程机器。`--machine` 可重复，单独的机器地址表示本机，`机器地址:端口` 表示远程 pctl。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
+下例将 Yama、两个 Asura 和一个 Oni 放在管理端，另一个 Asura 和一个 Oni 放在远程机器。`--machine` 可重复，单独的机器地址表示本机，`机器地址:端口` 表示远程 pctl。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
 
 ```bash
 pctl cluster create east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
@@ -116,9 +116,9 @@ pctl --json cluster show east
 
 ### 复用部署模板
 
-**均衡部署** 把 RS 放在第一台，在实例上限内为每台分配 MS 和 CS，并尽量满足三副本的 MS 数量。**单机体验** 在第一台分配 1 RS、1 MS、1 CS，建池时请选单副本。
+**均衡部署** 把 Yama 放在第一台，在实例上限内为每台分配 Asura 和 Oni，并尽量满足三副本的 Asura 数量。**单机体验** 在第一台分配 1 Yama、1 Asura、1 Oni，建池时请选单副本。
 
-在 **角色参数** 中按名称或 gflag 搜索。参数旁显示默认值或模板值。修改只覆盖当前集群的这个角色，点击 **恢复默认** 可撤销该项覆盖。一个角色的全部实例共用这组参数，扩容时新增实例也会使用它。MS、CS 的心跳间隔必须小于 RS 的心跳超时。监听地址、服务发现地址和 HTTP 追踪开关由 pctl 根据部署配置生成。
+在 **角色参数** 中按名称或 gflag 搜索。参数旁显示默认值或模板值。修改只覆盖当前集群的这个角色，点击 **恢复默认** 可撤销该项覆盖。一个角色的全部实例共用这组参数，扩容时新增实例也会使用它。Asura、Oni 的心跳间隔必须小于 Yama 的心跳超时。监听地址、服务发现地址和 HTTP 追踪开关由 pctl 根据部署配置生成。
 
 **另存为模板** 会记录各角色的参数值和每台机器的实例数。套用模板按机器顺序分配实例，重新分配端口。模板不绑定 IP 或部署包，机器不足时不可选。切换模板会替换当前表单中的角色配置。集群保存模板参数的快照，删除原模板不影响已有配置。自定义模板由同一管理目录下的控制台共享。
 
@@ -152,9 +152,9 @@ pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=warn --pers
 
 ## 在线扩容
 
-集群初始化完成、RS 正常运行后，在 **进程管理** 点击 **扩容**。第一步保留已有机器，按需追加新机器。第二步选择新增 MS、CS 的机器、各机新增数量和端口，核对扩容后总数，点击 **添加并启动**。
+集群初始化完成、Yama 正常运行后，在 **进程管理** 点击 **扩容**。第一步保留已有机器，按需追加新机器。第二步选择新增 Asura、Oni 的机器、各机新增数量和端口，核对扩容后总数，点击 **添加并启动**。
 
-命令行使用**扩容后的总数**。下例给上面的 east 集群追加第三台机器并各增加一个 MS、CS。新增机器时按原顺序传入完整机器列表。只用原有机器时可省略 `--machine`。
+命令行使用**扩容后的总数**。下例给上面的 east 集群追加第三台机器并各增加一个 Asura、Oni。新增机器时按原顺序传入完整机器列表。只用原有机器时可省略 `--machine`。
 
 ```bash
 pctl cluster scale east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
@@ -163,7 +163,7 @@ pctl cluster scale east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
 pctl --json cluster show east
 ```
 
-pctl 检查端口和远程机器，保存新增配置，向 RS 注册新成员，仅启动新增进程并等待心跳。已有实例保持原地址和运行状态，已有 Pool 的分片不会自动迁移。新建 Pool 时可使用新增 MS。若保存后启动失败，先检查 `cluster show` 的步骤和错误，修复后用 `cluster start` 补齐部署，无需重复扩容。该命令会启动配置中的所有已停实例。
+pctl 检查端口和远程机器，保存新增配置，向 Yama 注册新成员，仅启动新增进程并等待心跳。已有实例保持原地址和运行状态，已有 Pool 的分片不会自动迁移。新建 Pool 时可使用新增 Asura。若保存后启动失败，先检查 `cluster show` 的步骤和错误，修复后用 `cluster start` 补齐部署，无需重复扩容。该命令会启动配置中的所有已停实例。
 
 ## 从命令行操作
 
@@ -190,7 +190,7 @@ pctl instance restart asura-2 --cluster dev
 | 高级配置 | `--machine` 指定本机地址或远程机器及其 pctl 端口，可重复使用。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
 | 端口 | 自动分配从 Yama 8201、Asura 8001、Oni 8101 开始。可重复传入 `--port asura-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
 | 复制 | `pctl cluster copy dev test` 生成待部署配置，保留机器、角色分配、模板参数、角色覆盖值、部署包选择和追踪选项，重新分配端口。新集群不会继承源集群的实例覆盖值、数据、日志或核心副本。 |
-| 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 MS 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 重启后需要重新建池。程序不会自动重启异常退出的进程。 |
+| 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 Asura 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 从原目录恢复成员、盘号和 Pool，重新收集心跳。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
 例如，部署第二个集群之前可修改它的规格。
@@ -201,9 +201,25 @@ pctl cluster edit test --asuras 3 --onis 2 --port asura-1=8501
 pctl cluster deploy test
 ```
 
+### 注册 Oni 和批量加盘
+
+`add-oni` 在 Yama 注册外部 Oni，可用 `--disks` 同时登记初始盘号。省略时只注册节点。将返回的 `data.node.id` 赋给 `oni_id`，启动外部 Oni 后再执行 `add-disk`。受管 Oni 可从 `cluster show` 查编号，直接使用第二条命令。`pctl add-disk` 的 `--oni` 接受数字编号，实例名 `oni-1` 用于进程管理。
+
+```bash
+pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+pctl --json add-disk --cluster dev --oni "$oni_id" --index 0,2,5
+pctl cluster show dev
+```
+
+`--host` 标识主机。`--region`（地域）、`--zone`（可用区）和 `--rack`（机架）均可省略，未填表示未知。同一集群内，相同主机名的 Oni 须使用一致的位置标签。可用 `pctl --json cluster show dev` 查看各 Oni 的 `node` 字段。当前只登记位置，暂不参与放置。
+
+盘号在同一 Oni 内唯一，范围 0 到 65535。重复盘号会去重，缺失或越界使整批失败。pctl 先向 Yama 登记盘号，再把盘号发给在线的 Oni。返回的 `node.disks` 是 Yama 的登记，`local_disks` 是 Oni 的本地列表，未调用时为 `null`。两端都可用相同盘号重试。
+
+`cluster show` 的 `registered` 和 `reported` 分别表示已登记和最近心跳中确认的盘号。Oni 当前用内存模拟盘位，重启后重新执行 `add-disk`。此操作不打开或格式化设备，不改变 Chunk 读写。
+
 ### 创建 Pool 与恢复副本
 
-每个 Pool 拥有独立的路径空间。名称遵循集群名的字符和长度规则。默认创建 12 个按路径字典序排列的分片，每个分片是一个独立的 Raft 组，每组有 3 个不同的 MS 副本。没有足够的在线 MS 时建池会失败。单 MS 测试环境可以显式选择单副本，该配置无法容忍节点故障。
+每个 Pool 拥有独立的路径空间。名称遵循集群名的字符和长度规则。默认创建 12 个按路径字典序排列的分片，每个分片是一个独立的 Raft 组，每组的 3 个副本分布在不同的 Asura 实例上。没有足够的在线 Asura 时建池会失败。单 Asura 测试环境可以显式选择单副本，该配置无法容忍节点故障。
 
 ```bash
 # 使用 3 个连续范围，边界分别是 /db/t100/ 和 /db/t200/
@@ -218,7 +234,7 @@ Yama 先持久化放置方案，按心跳下发缺失的分片。每组都收到
 
 ### 停止与删除
 
-停止 Asura 前，pctl 逐个检查该 MS 承载的分片。如果任一分片无法保持多数派，或无法查询 RS，CLI 会要求确认实例名。停止或重启活动的 Yama 或 Oni 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
+停止 Asura 前，pctl 逐个检查该 Asura 承载的分片。如果任一分片无法保持多数派，或无法查询 Yama，CLI 会要求确认实例名。停止或重启活动的 Yama 或 Oni 也需要确认实例名。Web 在提交前显示同一条风险提示。即使页面已刷新，CLI 执行时仍会重新检查。
 
 停止整个集群会按逆序停止进程并保留目录。永久删除要求所有受管进程都已退出，并再次输入集群名。**删除会清除该集群在管理端和所有远程机器上的配置、数据和日志。** 已导入的部署包和保存的模板可供其他集群继续使用。
 
@@ -232,7 +248,7 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-使用匹配的 pctl 和核心包（管理 API 6）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
+使用匹配的 pctl 和核心包（管理 API 7）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
 
 `sad` 的 JSON 用 `header.status` 返回错误编号，用 `header.message` 提供诊断信息。pctl 根据编号判断错误类别。转发核心调用失败时，`pctl --json` 在 `error.status` 中保留原始编号，`error.code` 表示管理端错误类别。重试条件见 [SDK 概览](sdk/index.md)。
 
@@ -242,66 +258,74 @@ pctl cluster delete test --confirm test
 
 ### 服务发现和成员注册
 
-Pain 定义的 gflags 统一使用 `pain_<模块名>_<参数名>`。手动启动脚本也需更新，旧参数名不再接受。例如 Asura 使用 `--pain_asura_listen_address`、`--pain_asura_log_level` 和 `--pain_asura_idle_timeout_s`。MS 和 CS 共用的心跳参数以 `--pain_common_cluster_` 开头。第三方库参数保留原名。`pctl --json cluster show dev` 的 `data.instances[].args` 显示下次启动参数，包括实例重启覆盖值。查询实时值用 `instance flags`。
+Pain 定义的 gflags 统一使用 `pain_<模块名>_<参数名>`。手动启动脚本也需更新，旧参数名不再接受。例如 Asura 使用 `--pain_asura_listen_address`、`--pain_asura_log_level` 和 `--pain_asura_idle_timeout_s`。Asura 和 Oni 共用的心跳参数以 `--pain_common_cluster_` 开头。第三方库参数保留原名。`pctl --json cluster show dev` 的 `data.instances[].args` 显示下次启动参数，包括实例重启覆盖值。查询实时值用 `instance flags`。
 
-Yama 是 RS，Asura 是 MS，Oni 是 CS。pctl 将 Yama 地址写入管理端集群目录的 `yama.servers` 供本机实例使用。远程实例通过 `--pain_common_cluster_rs_address` 直接使用 RS 的 IP 和端口。MS、CS 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 RS 地址发布为独立服务，向 MS 和 CS 传入 `--pain_common_cluster_rs_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+pctl 将 Yama 地址写入管理端集群目录的 `yama.servers` 供本机实例使用。远程实例通过 `--pain_common_cluster_yama_address` 直接使用 Yama 的 IP 和端口。Asura、Oni 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 Yama 地址发布为独立服务，向 Asura 和 Oni 传入 `--pain_common_cluster_yama_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
-手动向 RS 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 MS 和受管 MS 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
+手动向 Yama 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 Asura 和受管 Asura 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
-首次注册只需角色和监听地址。MS 和 CS 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号。仍有 Raft 副本分配的 MS 不能直接换址。MS 和 CS 通过服务发现找到 RS 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
+`sad yama register-node` 首次注册只需角色和监听地址。`--role` 接受 `asura` 和 `oni`，与 `sad` 和 `pctl --json` 返回的 `node.role` 一致。Asura 和 Oni 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号，用 `--machine`、`--region`、`--zone` 和 `--rack` 保留原有的主机及位置标签。仍有 Raft 副本分配的 Asura 不能直接换址。Asura 和 Oni 通过服务发现找到 Yama 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
-MS 和 CS 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 RS 发送心跳。RS 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 RS 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。RS 重启后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
+Asura 和 Oni 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 Yama 发送心跳。Yama 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 Yama 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。Yama 重启后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
 
 ### 手动管理独立实例
 
 使用 pctl 时，部署命令会完成注册和初始化。手动部署时，将 `output/bin` 的绝对路径加入两个终端的 `PATH`，在同一个空目录中操作。每个进程使用独立的子目录。
 
-先在第一个终端启动 RS，保持进程运行。这里给独立测试集群分配编号 1。首次部署在空目录使用 `--pain_yama_create_if_missing`。重启时移除此参数，保留原 `--pain_yama_cluster_id` 和原工作目录。可用 `--pain_yama_data_path` 指定目录，默认是 `data`。
+先在第一个终端启动 Yama，保持进程运行。这里给独立测试集群分配编号 1。首次部署在空目录使用 `--pain_yama_create_if_missing`。重启时移除此参数，保留原 `--pain_yama_cluster_id` 和原工作目录。可用 `--pain_yama_data_path` 指定目录，默认是 `data`。
 
 ```bash
-mkdir -p rs
-(cd rs && exec yama --pain_yama_cluster_id=1 --pain_yama_create_if_missing \
+mkdir -p yama
+(cd yama && exec yama --pain_yama_cluster_id=1 --pain_yama_create_if_missing \
     --pain_yama_listen_address=127.0.0.1:8201 --pain_base_tracer_otlp_http_exporter_enable=false)
 ```
 
-等 RS 开始监听后，在第二个终端注册一个 MS 和一个 CS，再启动这两个节点。
+等 Yama 开始监听后，在第二个终端注册一个 Asura 和一个 Oni，再启动这两个节点。
 
 ```bash
-rs=127.0.0.1:8201
-rootserver() {
-    sad --log-level error --no-trace-export yama "$@" --host "$rs"
+yama_address=127.0.0.1:8201
+sad_yama() {
+    sad --log-level error --no-trace-export yama "$@" --host "$yama_address"
 }
-mkdir -p ms cs
-rootserver register-node --role ms --endpoint 127.0.0.1:8001
-rootserver register-node --role cs --endpoint 127.0.0.1:8101
+mkdir -p asura oni
+sad_yama register-node --role asura --endpoint 127.0.0.1:8001
+sad_yama register-node --role oni --endpoint 127.0.0.1:8101
 
-(cd ms && exec asura --pain_common_cluster_rs_address="$rs" --pain_asura_listen_address=127.0.0.1:8001 --pain_base_tracer_otlp_http_exporter_enable=false) &
-(cd cs && exec oni --pain_common_cluster_rs_address="$rs" --pain_oni_listen_address=127.0.0.1:8101 --pain_base_tracer_otlp_http_exporter_enable=false) &
-rootserver get-cluster
+(cd asura && exec asura --pain_common_cluster_yama_address="$yama_address" --pain_asura_listen_address=127.0.0.1:8001 --pain_base_tracer_otlp_http_exporter_enable=false) &
+(cd oni && exec oni --pain_common_cluster_yama_address="$yama_address" --pain_oni_listen_address=127.0.0.1:8101 --pain_base_tracer_otlp_http_exporter_enable=false) &
+sad_yama get-cluster
 ```
 
 检查 `get-cluster` 的 `nodes`，等两个成员的 `online` 均为 `true` 后，在同一终端初始化集群并创建单副本测试池。
 
 ```bash
-rootserver initialize-cluster
-rootserver create-pool --name streams --replicas 1
-rootserver get-pool --name streams
+sad_yama initialize-cluster
+sad_yama create-pool --name streams --replicas 1
+sad_yama get-pool --name streams
 ```
 
-`sad yama create-pool` 返回当前 RS 中的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error asura leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
+`sad yama create-pool` 返回当前 Yama 中的放置方案。等待 `get-pool` 显示 `ready` 后再访问。低层诊断命令 `sad --log-level error asura leader --group GROUP --peers IP:PORT,IP:PORT,IP:PORT` 可以直接查询指定组。日常文件访问只需 Pool 名称和路径。
+
+两端可以独立加盘。下例先让 Oni 记录盘号，再向 Yama 登记。Oni 无需核对 Yama 授权。心跳上报未登记盘号时，Yama 返回 `PAIN_ERR_NOT_FOUND`，同批已登记的盘仍正常更新。补登记后等下一次心跳即可。
+
+```bash
+disks=(--cluster-id 1 --oni-id 1 --index 2,5)
+sad oni add-disk --host 127.0.0.1:8101 "${disks[@]}"
+sad yama add-disk --host 127.0.0.1:8201 "${disks[@]}"
+```
 
 ### 核对文件与副本编号
 
-从 `get-pool` 结果获取集群号、Pool 号、目标路径所在的分片号及其 Leader 地址。`sad asura open` 在 `file_info.file_id` 中返回 32 位十六进制字符串。以下命令用于独立测试，传入的 ChunkID 必须是 48 位十六进制字符串，CS 编号来自 `get-cluster` 中目标成员的 `node.id`。
+从 `get-pool` 结果获取集群号、Pool 号、目标路径所在的分片号及其 Leader 地址。`sad asura open` 在 `file_info.file_id` 中返回 32 位十六进制字符串。以下命令用于独立测试，传入的 ChunkID 必须是 48 位十六进制字符串，Oni 编号来自 `get-cluster` 中目标成员的 `node.id`。
 
 ```bash
-sad asura open --host "$ms_leader" --cluster-id "$cluster_id" --pool-id "$pool_id" \
+sad asura open --host "$asura_leader" --cluster-id "$cluster_id" --pool-id "$pool_id" \
     --partition-id "$partition_id" --path /db/t042/wal
-sad oni create-chunk --host "$cs_address" --cs-id "$cs_id" --chunk-id "$chunk_id"
-sad oni query-chunk --host "$cs_address" --chunk-id "$chunk_id"
+sad oni create-chunk --host "$oni_address" --oni-id "$oni_id" --chunk-id "$chunk_id"
+sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 ```
 
-重复创建相同副本会保留已写内容。`CreateChunk` 不返回新编号。当前可用这些命令诊断单个副本，SDK 的端到端分配、PG 放置与盘位授权仍在设计中。
+`sad oni query-chunk` 返回的 `chunk_options.oni_id` 应与创建时传入的 `--oni-id` 一致。重复创建相同副本会保留已写内容。`CreateChunk` 不返回新编号。当前可用这些命令诊断单个副本，SDK 的端到端分配、PG 放置与盘位授权仍在设计中。
 
 ## 版本与目录
 
@@ -313,7 +337,7 @@ sad oni query-chunk --host "$cs_address" --chunk-id "$chunk_id"
 
 `./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 6` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 7` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 管理 API 6 和配置格式 3 引入了持久化编号。旧版 UUID 元数据、Raft 组和 Chunk 文件与新版不兼容，暂不提供就地迁移。保留旧数据和配套程序，用独立的 `PCTL_HOME` 创建测试集群。
 
@@ -332,7 +356,7 @@ $PCTL_HOME/
     cluster.toml         版本化拓扑、模板参数 template_flags 和角色覆盖值 flags
     deployment.json      最近一次操作、步骤时间和错误
     events.json          最近事件和上次观察到的状态
-    yama.servers         本集群的 RS 发现地址
+    yama.servers         本集群的 Yama 发现地址
     bin/                 固定的核心发行版
     yama-1/              PID 记录和日志
     asura-1/             data/<group>/ 下的分片日志、快照与元数据
@@ -352,7 +376,7 @@ $PCTL_HOME/
 {"api_version":1,"ok":true,"data":{"clusters":[],"unavailable":[]}}
 ```
 
-`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。RS 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
+`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。Yama 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
 
 `GET /api/v1/clusters/dev/instances/asura-1/flags` 返回 `pid` 和 `flags`。每项包含参数名、可选值、当前值 `value`、下次启动值 `startup`、角色值 `role_value` 和在线修改能力 `reloadable`。向同一路径 POST 时，提交 `name`、`value`、布尔值 `persist`、读取时的 `pid` 和原值 `expected`。进程或原值变化时返回 HTTP 409，请重新读取后核对。
 
@@ -379,7 +403,7 @@ pctl cluster deploy traced
 
 ## 排查与验证
 
-部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 pctl 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 MS、CS。缩容或移动已有实例需要另建集群。
+部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 pctl 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 Asura、Oni。缩容或移动已有实例需要另建集群。
 
 远程状态为 `unknown` 时先检查该机 pctl 是否运行、接口是否可达。再检查 `pid.json`、工作目录和进程身份。`pctl` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
 

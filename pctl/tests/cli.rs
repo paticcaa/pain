@@ -544,7 +544,7 @@ fn invalid_flags_never_replace_a_draft_or_create_a_template() {
         r#"{"asura":{"pain_oni_log_level":"info"}}"#,
         r#"{"asura":{"pain_asura_listen_address":"127.0.0.1:9999"}}"#,
         r#"{"asura":{"pain_asura_data_path":"/tmp/shared"}}"#,
-        r#"{"oni":{"pain_common_cluster_rs_address":"127.0.0.1:8201"}}"#,
+        r#"{"oni":{"pain_common_cluster_yama_address":"127.0.0.1:8201"}}"#,
         r#"{"oni":{"pain_oni_store":"local://../outside"}}"#,
         r#"{"yama":{"flagfile":"/tmp/flags"}}"#,
         r#"{"yama":{"pain_yama_log_level":"verbose"}}"#,

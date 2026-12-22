@@ -129,7 +129,7 @@ export function systemInfo(info) {
 
 export function createPool(cluster, submit) {
   const members = cluster.instances.map(row => row.membership).concat(cluster.external_members || []);
-  const available = members.filter(m => m?.online && m.node.role === 'MS').length;
+  const available = members.filter(m => m?.online && m.node.role === 'asura').length;
   const form = open(t.createPool + ' · ' + cluster.name, `
     ${nameField(t.poolName,t.poolExample)}
     <label class="caption">${t.replicas}<input name="replicas" type="number" required min="1" max="${available}" value="3"></label>

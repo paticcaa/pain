@@ -261,8 +261,8 @@ msgid "Maximum number of replica or shard positions in a placement group."
 msgstr "每个放置组可容纳的副本或纠删码分片数量上限。"
 
 #. ChunkID::make
-msgid "Encode the identity of one replica using a placement chosen by the metadata server."
-msgstr "根据元数据服务选定的放置方案，为单个副本编码 ID。"
+msgid "Encode the identity of one replica using a placement chosen by Asura."
+msgstr "根据 Asura 选定的放置方案，为单个副本编码 ID。"
 
 #. ChunkID::make
 msgid "Valid identity of the owning file."

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 6;
+const MANAGEMENT_API: u32 = 7;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -97,7 +97,7 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
         } else {
             format!("file://{}", entry.dir.join(DISCOVERY).display())
         };
-        args.push(format!("--pain_common_cluster_rs_address={address}"));
+        args.push(format!("--pain_common_cluster_yama_address={address}"));
     }
     let mut values = flags::resolve(
         instance.role,
@@ -127,15 +127,21 @@ fn sad_error(operation: &str, header: &Value) -> Error {
 }
 
 fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
+    sad(entry, "yama", entry.config.yama(), args)
+}
+
+fn sad(entry: &Entry, service: &str, endpoint: SocketAddrV4, args: &[&str]) -> Result<Value> {
+    check_release(&entry.bin())?;
+    let operation = format!("{service} {}", args[0]);
     let mut cmd = Command::new(entry.bin().join("sad"));
     cmd.args(["--log-level", "error"]);
     if !entry.config.tracing {
         cmd.arg("--no-trace-export");
     }
     let mut child = cmd
-        .arg("yama")
+        .arg(service)
         .args(args)
-        .args(["--host", &entry.config.yama().to_string()])
+        .args(["--host", &endpoint.to_string()])
         .current_dir(&entry.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -152,7 +158,7 @@ fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::Failed(format!("sad {} timed out", args[0])));
+            return Err(Error::Failed(format!("sad {operation} timed out")));
         }
         std::thread::sleep(Duration::from_millis(25));
     };
@@ -161,21 +167,43 @@ fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
         .map_err(|_| Error::Failed("Could not read sad output".into()))?
         .map_err(|_| {
             Error::Failed(format!(
-                "sad {} returned invalid JSON ({status}). Check sad.log",
-                args[0]
+                "sad {operation} returned invalid JSON ({status}). Check sad.log"
             ))
         })?;
     if !status.success() || data["header"]["status"].as_i64() != Some(0) {
-        return Err(sad_error(args[0], &data["header"]));
+        return Err(sad_error(&operation, &data["header"]));
     }
     Ok(data)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Disk {
+    pub index: u16,
+}
+
+#[derive(clap::Args, Debug, Serialize, Deserialize)]
+pub struct OniLocation {
+    /// Host identifier shared by all Oni processes on this machine.
+    #[arg(long)]
+    host: String,
+    #[arg(long)]
+    rack: Option<String>,
+    /// Availability zone.
+    #[arg(long)]
+    zone: Option<String>,
+    /// Geographic region.
+    #[arg(long)]
+    region: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Node {
     pub id: u32,
     pub endpoint: SocketAddrV4,
-    pub role: String,
+    pub role: Role,
+    #[serde(flatten)]
+    pub location: OniLocation,
+    pub disks: Vec<Disk>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -185,6 +213,7 @@ pub struct Membership {
     pub last_heartbeat_ms: u64,
     pub replica_count: u32,
     pub leader_count: u32,
+    pub reported_disks: Vec<Disk>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -220,11 +249,10 @@ pub struct Topology {
 
 impl Topology {
     pub fn member(&self, entry: &Entry, instance: &Instance) -> Option<&Membership> {
-        let role = member_role(instance.role)?;
         let endpoint = entry.config.endpoint(instance);
         self.nodes
             .iter()
-            .find(|m| m.node.endpoint == endpoint && m.node.role.eq_ignore_ascii_case(role))
+            .find(|m| m.node.endpoint == endpoint && m.node.role == instance.role)
     }
 
     pub fn online(&self, entry: &Entry, instance: &Instance) -> bool {
@@ -247,21 +275,10 @@ impl Topology {
     }
 }
 
-fn member_role(role: Role) -> Option<&'static str> {
-    match role {
-        Role::Yama => None,
-        Role::Asura => Some("ms"),
-        Role::Oni => Some("cs"),
-    }
-}
-
 pub fn topology(entry: &Entry) -> Result<Topology> {
-    check_release(&entry.bin())?;
     let topology: Topology = serde_json::from_value(yama(entry, &["get-cluster"])?)?;
     if topology.cluster_id != entry.config.cluster_id {
-        return Err(Error::Conflict(
-            "RootServer belongs to another cluster".into(),
-        ));
+        return Err(Error::Conflict("Yama belongs to another cluster".into()));
     }
     Ok(topology)
 }
@@ -275,20 +292,95 @@ pub fn publish(entry: &Entry) -> Result<()> {
 }
 
 pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
-    let Some(role) = member_role(instance.role) else {
-        return Err(Error::Invalid("Only MS and CS can be registered".into()));
-    };
+    if instance.role == Role::Yama {
+        return Err(Error::Invalid(
+            "Only Asura and Oni can be registered".into(),
+        ));
+    }
     yama(
         entry,
         &[
             "register-node",
             "--role",
-            role,
+            instance.role.binary(),
             "--endpoint",
             &entry.config.endpoint(instance).to_string(),
         ],
     )?;
     Ok(())
+}
+
+pub fn add_oni(
+    entry: &Entry,
+    endpoint: SocketAddrV4,
+    location: &OniLocation,
+    disks: Option<&str>,
+) -> Result<Value> {
+    let address = endpoint.to_string();
+    let mut args = vec![
+        "register-node",
+        "--role",
+        "oni",
+        "--endpoint",
+        &address,
+        "--machine",
+        &location.host,
+    ];
+    for (flag, value) in [
+        ("--rack", location.rack.as_deref()),
+        ("--zone", location.zone.as_deref()),
+        ("--region", location.region.as_deref()),
+        ("--disks", disks),
+    ] {
+        if let Some(value) = value {
+            args.extend([flag, value]);
+        }
+    }
+    let registration = yama(entry, &args)?;
+    attach_online(entry, registration, disks)
+}
+
+pub fn add_disk(entry: &Entry, oni: u32, indexes: &str) -> Result<Value> {
+    let registration = disk_rpc(entry, "yama", entry.config.yama(), oni, indexes)?;
+    attach_online(entry, registration, Some(indexes))
+}
+
+fn disk_rpc(
+    entry: &Entry,
+    service: &str,
+    endpoint: SocketAddrV4,
+    oni: u32,
+    indexes: &str,
+) -> Result<Value> {
+    sad(
+        entry,
+        service,
+        endpoint,
+        &[
+            "add-disk",
+            "--cluster-id",
+            &entry.config.cluster_id.to_string(),
+            "--oni-id",
+            &oni.to_string(),
+            "--index",
+            indexes,
+        ],
+    )
+}
+
+// Yama has committed the batch. Offline servers can be retried with the same numbers.
+fn attach_online(entry: &Entry, mut registration: Value, disks: Option<&str>) -> Result<Value> {
+    let node: Node = serde_json::from_value(registration["node"].take())?;
+    let mut local = Value::Null;
+    if let Some(indexes) = disks
+        && topology(entry)?
+            .nodes
+            .iter()
+            .any(|m| m.online && m.node.role == Role::Oni && m.node.id == node.id)
+    {
+        local = disk_rpc(entry, "oni", node.endpoint, node.id, indexes)?["disks"].take();
+    }
+    Ok(serde_json::json!({"node":node, "local_disks":local}))
 }
 
 pub fn initialize(entry: &Entry) -> Result<()> {
@@ -321,7 +413,6 @@ pub fn wait_for(entry: &Entry, description: &str, ready: impl Fn(&Topology) -> b
 }
 
 pub fn get_pool(entry: &Entry, name: &str) -> Result<Pool> {
-    check_release(&entry.bin())?;
     let mut response = yama(entry, &["get-pool", "--name", name])?;
     Ok(serde_json::from_value(response["pool"].take())?)
 }
@@ -332,7 +423,6 @@ pub fn create_pool(
     replicas: Option<u32>,
     split_keys: &[String],
 ) -> Result<Pool> {
-    check_release(&entry.bin())?;
     let mut args = vec!["create-pool", "--name", name];
     let count = replicas.map(|n| n.to_string());
     if let Some(ref count) = count {

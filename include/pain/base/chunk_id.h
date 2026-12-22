@@ -15,7 +15,7 @@ public:
     /// Encoded length in bytes, excluding the format version.
     static constexpr size_t SIZE = 24;
 
-    /// Encode the identity of one replica using a placement chosen by the metadata server.
+    /// Encode the identity of one replica using a placement chosen by Asura.
     /// @param file Valid identity of the owning file.
     /// @param index Zero-based logical chunk index within the file, up to `UINT32_MAX`.
     /// @param pg Placement group number from 1 through `MAX_PG`.

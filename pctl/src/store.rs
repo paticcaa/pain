@@ -465,14 +465,18 @@ fn allocate(
         }
     }
     let free = |machine: Machine, port| machine.remote().is_some() || available(machine.host, port);
-    let ms = template.map_or(3, |c| c.count(Role::Asura));
-    let cs = template.map_or(1, |c| c.count(Role::Oni));
-    let asuras = layout.asuras.unwrap_or(ms);
-    let onis = layout.onis.unwrap_or(cs);
+    let current_asuras = template.map_or(3, |c| c.count(Role::Asura));
+    let current_onis = template.map_or(1, |c| c.count(Role::Oni));
+    let asuras = layout.asuras.unwrap_or(current_asuras);
+    let onis = layout.onis.unwrap_or(current_onis);
     validate_counts(1, asuras, onis)?;
-    if change == Change::Expand && (asuras < ms || onis < cs || (asuras, onis) == (ms, cs)) {
+    if change == Change::Expand
+        && (asuras < current_asuras
+            || onis < current_onis
+            || (asuras, onis) == (current_asuras, current_onis))
+    {
         return Err(Error::Invalid(format!(
-            "Increase at least one count without reducing the other (currently {ms} MS, {cs} CS)"
+            "Increase at least one count without reducing the other (currently {current_asuras} Asura, {current_onis} Oni)"
         )));
     }
     let mut instances = Vec::new();

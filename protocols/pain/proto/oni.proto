@@ -5,8 +5,18 @@ import "pain/proto/common.proto";
 
 option cc_generic_services = true;
 
+message AddDiskRequest {
+    uint32 cluster_id = 1;
+    uint32 oni_id = 2;
+    repeated Disk disks = 3;
+}
+
+message AddDiskResponse {
+    repeated Disk disks = 1;
+}
+
 message ChunkOptions {
-    uint32 cs_id = 1;
+    uint32 oni_id = 1;
 }
 
 message CreateChunkRequest {
@@ -74,6 +84,7 @@ message QueryChunkResponse {
 };
 
 service OniService {
+    rpc AddDisk(AddDiskRequest) returns (AddDiskResponse);
     rpc CreateChunk(CreateChunkRequest) returns (CreateChunkResponse);
     rpc AppendChunk(AppendChunkRequest) returns (AppendChunkResponse);
     rpc QueryAndSealChunk(QueryAndSealChunkRequest)

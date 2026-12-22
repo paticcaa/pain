@@ -9,8 +9,8 @@
 #include "common/cluster/server.h"
 #include "yama/sdk/rpc_client.h"
 
-DEFINE_string(pain_common_cluster_rs_address, "", "RootServer endpoint or brpc naming URI");
-DEFINE_int32(pain_common_cluster_heartbeat_interval_ms, 1000, "Interval between RootServer heartbeats");
+DEFINE_string(pain_common_cluster_yama_address, "", "Yama endpoint or brpc naming URI");
+DEFINE_int32(pain_common_cluster_heartbeat_interval_ms, 1000, "Interval between Yama heartbeats");
 
 namespace pain::common {
 
@@ -21,8 +21,8 @@ Status Heartbeat::configure(proto::yama::Role role, const std::string& endpoint,
     _node.set_role(role);
     _node.set_endpoint(endpoint);
     _replicas = replicas;
-    auto status =
-        yama::connect(&_channel, FLAGS_pain_common_cluster_rs_address, FLAGS_pain_common_cluster_heartbeat_interval_ms);
+    auto status = yama::connect(
+        &_channel, FLAGS_pain_common_cluster_yama_address, FLAGS_pain_common_cluster_heartbeat_interval_ms);
     return status.ok() ? lookup_membership() : status;
 }
 
@@ -38,14 +38,13 @@ Status Heartbeat::lookup_membership() {
         return member.node().role() == _node.role() && member.node().endpoint() == _node.endpoint();
     });
     if (registered == cluster.nodes().end()) {
-        return Status(PAIN_ERR_PERMISSION_DENIED,
-                      "Register this role and listen address with RootServer before startup");
+        return Status(PAIN_ERR_PERMISSION_DENIED, "Register this role and listen address with Yama before startup");
     }
     if (cluster.cluster_id() == 0 || registered->node().id() == 0 || cluster.session_id().empty()) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Missing cluster identity or session");
     }
     if (_cluster_id != 0 && (_cluster_id != cluster.cluster_id() || _node.id() != registered->node().id())) {
-        return Status(PAIN_ERR_STALE, "RootServer changed cluster or member identity");
+        return Status(PAIN_ERR_STALE, "Yama changed cluster or member identity");
     }
     _cluster_id = cluster.cluster_id();
     _node.set_id(registered->node().id());
@@ -67,12 +66,22 @@ Status Heartbeat::send() {
     if (_replicas != nullptr) {
         _replicas->report(&request);
     }
+    if (_disks != nullptr) {
+        _disks->report(request.mutable_disks());
+    }
     proto::yama::HeartbeatResponse response;
     brpc::Controller controller;
     auto status = yama::call_rpc(_channel, controller, &proto::yama::YamaService::Heartbeat, request, &response);
+    if (_disks != nullptr && status.error_code() == PAIN_ERR_NOT_FOUND) {
+        // A rejected disk report does not remove the Oni instance. Keep reporting
+        // the same local inventory until the registration is complete.
+        PLOG_WARN(("desc", "Yama rejected disk report")("error", status.error_str()));
+        _joined = true;
+        return Status::OK();
+    }
     if (!status.ok()) {
         if (status.error_code() == PAIN_ERR_STALE) {
-            // A new RS session must rediscover this node before accepting its
+            // A new Yama session must rediscover this node before accepting its
             // report. The same cluster keeps the running Raft groups.
             _joined = false;
             _session_id.clear();
@@ -115,7 +124,7 @@ Status Heartbeat::run(brpc::Server& server, int idle_timeout_s) {
             if (!stop.stop_requested()) {
                 auto status = send();
                 if (!status.ok()) {
-                    PLOG_WARN(("desc", "RootServer heartbeat failed")("error", status.error_str()));
+                    PLOG_WARN(("desc", "Yama heartbeat failed")("error", status.error_str()));
                 }
             }
         }
@@ -130,11 +139,11 @@ Status Heartbeat::run(brpc::Server& server, int idle_timeout_s) {
 void Heartbeat::GenerateReport(brpc::Controller* controller, google::protobuf::Closure* done) {
     brpc::ClosureGuard guard(done);
     // The listener opens before the first RPC. A previous process's heartbeat
-    // may still be fresh at the RS, so only this process can signal its join.
+    // may still be fresh at Yama, so only this process can signal its join.
     controller->http_response().set_content_type("text/plain");
     if (!_joined) {
         controller->http_response().set_status_code(brpc::HTTP_STATUS_SERVICE_UNAVAILABLE);
-        controller->response_attachment().append("Waiting for RootServer");
+        controller->response_attachment().append("Waiting for Yama");
         return;
     }
     controller->response_attachment().append("OK");

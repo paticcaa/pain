@@ -17,6 +17,12 @@ YAMA_METHOD(RegisterNode) {
     common::set_rpc_status(cntl, _topology.register_node(request->node(), response->mutable_node()));
 }
 
+YAMA_METHOD(AddDisk) {
+    brpc::ClosureGuard guard(done);
+    YAMA_SPAN(span, controller);
+    common::set_rpc_status(cntl, _topology.add_disk(*request, response->mutable_node()));
+}
+
 YAMA_METHOD(Heartbeat) {
     brpc::ClosureGuard guard(done);
     YAMA_SPAN(span, controller);

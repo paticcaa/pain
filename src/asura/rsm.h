@@ -11,7 +11,7 @@
 namespace pain::asura {
 
 // Open and recover groups off the heartbeat thread. Only running groups
-// are reported to the RS, which retries any missing assignments.
+// are reported to Yama, which retries any missing assignments.
 class PartitionManager final : public common::ReplicaHost {
 public:
     PartitionManager(std::string address, std::string data_path, int election_timeout_ms);

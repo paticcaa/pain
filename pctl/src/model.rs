@@ -272,7 +272,7 @@ impl Cluster {
 pub fn validate_counts(yamas: usize, asuras: usize, onis: usize) -> Result<()> {
     if yamas != 1 || !(1..=31).contains(&asuras) || !(1..=64).contains(&onis) {
         return Err(Error::Invalid(
-            "Expected 1 Yama (RS), 1–31 Asura (MS) and 1–64 Oni (CS) instances".into(),
+            "Expected 1 Yama, 1–31 Asura and 1–64 Oni instances".into(),
         ));
     }
     Ok(())

@@ -36,6 +36,13 @@ void with_chunk(Bank& bank, brpc::Controller* controller, const proto::ChunkID& 
 
 } // namespace
 
+ONI_SERVICE_METHOD(AddDisk) {
+    DEFINE_SPAN(span, controller);
+    brpc::ClosureGuard done_guard(done);
+    common::set_rpc_status(
+        cntl, _disks.add(request->cluster_id(), request->oni_id(), request->disks(), response->mutable_disks()));
+}
+
 ONI_SERVICE_METHOD(CreateChunk) {
     DEFINE_SPAN(span, controller);
     brpc::ClosureGuard done_guard(done);
@@ -49,7 +56,7 @@ ONI_SERVICE_METHOD(CreateChunk) {
             status = Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported chunk creation options");
         } else {
             ChunkPtr chunk;
-            status = _bank.create_chunk({options.cs_id()}, id, &chunk);
+            status = _bank.create_chunk({options.oni_id()}, id, &chunk);
         }
     }
     common::set_rpc_status(cntl, status);
@@ -126,7 +133,7 @@ ONI_SERVICE_METHOD(QueryChunk) {
     DEFINE_SPAN(span, controller);
     brpc::ClosureGuard done_guard(done);
     with_chunk(_bank, cntl, request->chunk_id(), [&](Chunk& chunk) {
-        response->mutable_chunk_options()->set_cs_id(chunk.options().cs_id);
+        response->mutable_chunk_options()->set_oni_id(chunk.options().oni_id);
         response->set_size(chunk.size());
         response->set_sealed(chunk.state() == ChunkState::kSealed);
         return Status::OK();

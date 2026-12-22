@@ -25,7 +25,7 @@ argparse::ArgumentParser& asura_parser() {
 
 EXECUTE(program().add_subparser(asura_parser()));
 EXECUTE(asura_parser()
-            .add_description("query stream metadata on Asura (MS)")
+            .add_description("query stream metadata on Asura")
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8001")));
 

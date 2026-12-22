@@ -19,7 +19,7 @@ constexpr size_t HEADER_SIZE = PREFIX_SIZE + ChunkID::SIZE;
 std::string header(const ChunkOptions& options, const ChunkID& id) {
     std::string bytes(PREFIX_SIZE, '\0');
     butil::WriteBigEndian(bytes.data(), OBJECT_ID_VERSION);
-    butil::WriteBigEndian(bytes.data() + sizeof(uint32_t), options.cs_id);
+    butil::WriteBigEndian(bytes.data() + sizeof(uint32_t), options.oni_id);
     bytes.append(id.bytes());
     return bytes;
 }
@@ -179,8 +179,8 @@ Status Chunk::create(const ChunkOptions& options, StorePtr store, const ChunkID&
     if (store == nullptr) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "store is nullptr");
     }
-    if (chunk_id.pg_id() == 0 || options.cs_id == 0) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk and CS identities are required");
+    if (chunk_id.pg_id() == 0 || options.oni_id == 0) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk and Oni identities are required");
     }
     auto c = ChunkPtr(new Chunk());
     c->_chunk_id = chunk_id;

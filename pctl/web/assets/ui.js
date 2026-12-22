@@ -5,8 +5,7 @@ export const $ = (query, parent = document) => parent.querySelector(query);
 export const esc = value => String(value ?? '').replace(/[&<>"']/g,
   char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
 
-export const roleNames = {yama:'RS', asura:'MS', oni:'CS'};
-export const roleLabels = { yama: 'Yama (RS)', asura: 'Asura (MS)', oni: 'Oni (CS)' };
+export const roleLabels = { yama: 'Yama', asura: 'Asura', oni: 'Oni' };
 
 const paths = {
   globe: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19z',

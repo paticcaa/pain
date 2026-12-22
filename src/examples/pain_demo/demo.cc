@@ -7,7 +7,7 @@
 #include <memory>
 #include <spdlog/spdlog.h>
 
-DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "RootServer endpoint or discovery URI");
+DEFINE_string(pain_demo_filesystem, "127.0.0.1:8201", "Yama endpoint or discovery URI");
 DEFINE_string(pain_demo_pool, "default", "Existing pool name");
 DEFINE_string(pain_demo_path, "/hello.txt", "Absolute stream path");
 DEFINE_bool(pain_demo_create, true, "Create a stream or open an existing stream read-only");

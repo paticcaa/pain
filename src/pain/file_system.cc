@@ -35,7 +35,7 @@ FileSystem::~FileSystem() = default;
 
 Status FileSystem::create(const char* uri, FileSystem** fs) {
     if (uri == nullptr || fs == nullptr) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "RootServer address and output are required");
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Yama address and output are required");
     }
     auto channel = std::make_unique<brpc::Channel>();
     auto status = yama::connect(channel.get(), uri, RPC_TIMEOUT.count());

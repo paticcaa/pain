@@ -23,7 +23,7 @@ Status Bank::load() {
             return Status(PAIN_ERR_FAILED_PRECONDITION, "Unexpected chunk path '%s'", path.c_str());
         }
         ChunkPtr chunk;
-        status = Chunk::recover({_cs_id}, _store, id, &chunk);
+        status = Chunk::recover({_oni_id}, _store, id, &chunk);
         if (!status.ok()) {
             return status;
         }
@@ -34,11 +34,11 @@ Status Bank::load() {
 }
 
 Status Bank::create_chunk(ChunkOptions options, const ChunkID& id, ChunkPtr* chunk) {
-    if (chunk == nullptr || id.pg_id() == 0 || options.cs_id == 0) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk output, ChunkID and CSID are required");
+    if (chunk == nullptr || id.pg_id() == 0 || options.oni_id == 0) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Chunk output, ChunkID and Oni ID are required");
     }
-    if (id.file_id().cluster_id() != _cluster_id || options.cs_id != _cs_id) {
-        return Status(PAIN_ERR_STALE, "Create targets another cluster or CS");
+    if (id.file_id().cluster_id() != _cluster_id || options.oni_id != _oni_id) {
+        return Status(PAIN_ERR_STALE, "Create targets another cluster or Oni instance");
     }
     std::unique_lock lock(_mutex);
     if (auto it = _chunks.find(id); it != _chunks.end()) {

@@ -29,7 +29,9 @@ Use `pctl web status` to find the console and `pctl web stop` to stop it. Stoppi
 
 ## Select a package
 
-Use matching pctl and core packages (management API 6). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+Use matching pctl and core packages (management API 7). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+
+Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values match the executable names and the `--role` choices for `sad yama register-node`. Pass the Yama endpoint to Asura and Oni with `--pain_common_cluster_yama_address`.
 
 The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
 
@@ -57,6 +59,24 @@ pctl --json cluster show dev
 ```
 
 Counts are totals. Confirm the new heartbeats and check that the cluster ID is unchanged. Existing partitions stay where they are. New pools can use the added instances.
+
+## Register an Oni instance and add disks
+
+Register an external Oni instance with optional initial disk numbers. Set `oni_id` to the returned `data.node.id` and start Oni before running `add-disk`. For an existing Oni instance, look up its ID with `cluster show` and skip the first command.
+
+```bash
+pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+pctl --json add-disk --cluster dev --oni "$oni_id" --index 0,2,5
+pctl cluster show dev
+```
+
+`--host` identifies a machine within the cluster. `--region`, `--zone` (availability zone) and `--rack` are optional. Omitted labels are unknown. All Oni processes on the same host must agree on its location. Inspect the `node` fields for each Oni instance in `pctl --json cluster show dev`. Placement does not use these labels yet.
+
+Pass the numeric ID from `node.id` to `pctl add-disk --oni` and to `sad` commands that take `--oni-id`. The instance name `oni-1` is used for process management. Check `chunk_options.oni_id` in the output of `sad oni query-chunk` to confirm which Oni owns a replica.
+
+Disk numbers range from 0 to 65535 within each Oni instance. Duplicates are harmless. An invalid number rejects the batch. pctl first registers the numbers on Yama and then calls Oni if online. The response contains Yama's `node.disks` and Oni's `local_disks` (null if offline).
+
+Oni currently tracks numbers in memory. Retry `add-disk` after restarting it. No device is opened or formatted. Yama keeps the registered numbers across restarts. It returns `PAIN_ERR_NOT_FOUND` for unregistered disks while accepting known disks in the same heartbeat. Check `registered` and `reported` with `cluster show`.
 
 ## Inspect a deployment
 

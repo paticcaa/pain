@@ -141,7 +141,7 @@ example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/
 
 ## Deployment
 
-Use matching pctl and core packages (management API 6). Upgrade the servers,
+Use matching pctl and core packages (management API 7). Upgrade the servers,
 sad and SDK clients together. Older servers report errors in a response header
 that newer clients ignore, which can turn failures into apparent successes.
 See [SDK error handling](docs/en/sdk/index.md#error-handling) for retry rules.
@@ -171,9 +171,9 @@ Choose **Create cluster** and follow the two steps.
    only on the manager, for example `node01`. Mark it as local and add
    `node02` and `node03` as remote machines. The manager resolves hostnames
    and saves their IPv4 addresses.
-2. Choose a template, then open the Yama (RS), Asura (MS) and Oni (CS) tabs
+2. Choose a template, then open the Yama, Asura and Oni tabs
    in turn. Each tab shows machines, ports and searchable role settings. The
-   default on one machine is 1 RS, 3 MS and 1 CS. Changes to a setting apply to
+   default on one machine is 1 Yama, 3 Asura and 1 Oni. Changes to a setting apply to
    all instances of that role, including future additions. **Save as template**
    records counts in machine order and all role values for reuse with new
    addresses and ports.
@@ -251,7 +251,7 @@ namespace. The default is 12 independent Raft groups with three replicas each.
 The console shows each member's heartbeat, replica count and leader count.
 **View partitions** shows ranges, peers and the elected leader of each group.
 
-Choose **Scale out** on an initialized cluster to add MS or CS instances on
+Choose **Scale out** on an initialized cluster to add Asura or Oni instances on
 existing or new machines. Only the new instances start. Existing pools retain
 their placements. The equivalent CLI uses target totals, for example
 `pctl cluster scale dev --asuras 4 --onis 2`.
@@ -291,8 +291,8 @@ pctl instance restart asura-2 --cluster dev
 pctl web status
 ```
 
-Pool creation waits for all partitions to become ready. For a single-MS test
-cluster, pass `--replicas 1`. To choose initial range boundaries, repeat
+Pool creation waits for all partitions to become ready. For a test cluster with
+one Asura instance, pass `--replicas 1`. To choose initial range boundaries, repeat
 `--split-key` in increasing order. Retrying with the same name and settings
 reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 

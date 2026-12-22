@@ -1,5 +1,5 @@
 import { duration, errorMessage, languages, locale, t, when } from './i18n.js';
-import { badge, button, esc, icon, roleLabels, roleNames } from './ui.js';
+import { badge, button, esc, icon, roleLabels } from './ui.js';
 import { select } from './select.js';
 import { eventTable, progress } from './events.js';
 
@@ -146,7 +146,7 @@ function eventList(c, timeline) {
 
 function membership(member) {
   if (!member) return '';
-  const counts = member.node.role === 'MS' ? ' · ' + t.memberCounts(member.replica_count, member.leader_count) : '';
+  const counts = member.node.role === 'asura' ? ' · ' + t.memberCounts(member.replica_count, member.leader_count) : '';
   const last = member.last_heartbeat_ms ? t.lastHeartbeat(when(member.last_heartbeat_ms,'medium')) : t.noHeartbeat;
   return `<small class="heartbeat" title="${esc(last)}">${member.online ? t.online : t.offline}${esc(counts)}</small>`;
 }
@@ -156,7 +156,7 @@ function externalMembers(members) {
   return `<section class="panel">
     <div class="panel-head"><h2>${t.externalMembers} <span class="count">${members.length}</span></h2>
       <small>${t.externalHint}</small></div>
-    ${members.map(m => `<div class="pool-row"><b>${esc(m.node.role)}</b>
+    ${members.map(m => `<div class="pool-row"><b>${roleLabels[m.node.role]}</b>
       <code>${esc(m.node.endpoint)}</code>${membership(m)}</div>`).join('')}
   </section>`;
 }
@@ -192,7 +192,7 @@ function instance(c, row) {
     : button('logs',t.logs,null,'link',c.name,row.id) + menu(extra);
   return `<tr data-role="${row.role}" data-state="${row.health}" data-key="${row.id} ${row.endpoint}">
     <td><button class="instance" data-action="${draft?'args':'logs'}" data-name="${c.name}" data-id="${row.id}">
-      <span class="role-dot ${row.role}">${roleNames[row.role]}</span>${esc(row.id)}</button>
+      <span class="role-dot ${row.role}">${roleLabels[row.role]}</span>${esc(row.id)}</button>
       </td>
     <td><code>${esc(row.endpoint)}</code>${membership(row.membership)}</td>
     <td data-label="PID">${row.pid || '—'}</td><td title="${esc(row.error)}">${badge(draft?'draft':row.transition || row.health)}</td>

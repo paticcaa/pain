@@ -63,7 +63,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
         options.initial_conf.parse_from(fmt::format("{}", fmt::join(partition.peers(), ","))) != 0 ||
         !options.initial_conf.contains(braft::PeerId(address)) ||
         options.initial_conf.size() != static_cast<size_t>(partition.peers_size())) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Raft configuration for MS %s", _address.c_str());
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Raft configuration for Asura %s", _address.c_str());
     }
 
     const auto base = fmt::format("{}/{}", _data_path, group);
@@ -115,7 +115,7 @@ Status PartitionManager::lookup(common::PartitionKey key, std::string_view path,
     }
     auto it = _replicas.find(key);
     if (it == _replicas.end()) {
-        return Status(PAIN_ERR_NOT_FOUND, "Partition %s is not hosted on this MS", key.group().c_str());
+        return Status(PAIN_ERR_NOT_FOUND, "Partition %s is not hosted on this Asura instance", key.group().c_str());
     }
     const auto& replica = it->second;
     const auto& part = replica.partition;

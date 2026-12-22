@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:6}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:7}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -161,7 +161,7 @@ async function verify(page) {
     for (const width of [1024,768,320,390]) {
       await page.setViewportSize({width,height:844});
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, nav, .table-wrap, td .actions, dialog[open] .dialog-body, .log-panel, .detail-body')].filter(el =>
+        [...document.querySelectorAll('body, nav, .table-wrap, td .actions, .role-dot, .role-tabs, dialog[open] .dialog-body, .log-panel, .detail-body')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
@@ -239,7 +239,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:6}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:7}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
@@ -334,6 +334,7 @@ async function verify(page) {
     await roleTab('oni').click();
     assert.equal(await selected(roleField('oni','pain_oni_store')),'memory://');
     await modal.locator('#role-oni').getByText('Log level',{exact:false}).waitFor();
+    assert.deepEqual(await modal.locator('.role-tabs .role-dot').allTextContents(), ['Yama', 'Asura', 'Oni']);
     await shot('roles-en');
     await checkMobile();
     await shot('mobile-roles-en');
@@ -500,7 +501,7 @@ async function verify(page) {
     await status('待部署');
     assert.equal((await clusters('/dev')).active,0);
     await button('启动参数', row('asura-2')).click();
-    await modal.getByText(/--pain_common_cluster_rs_address=file:/).waitFor();
+    await modal.getByText(/--pain_common_cluster_yama_address=file:/).waitFor();
     await button('知道了', modal).click();
     await page.locator('.page-title summary').click();
     await button('编辑配置').click();
@@ -778,9 +779,9 @@ async function verify(page) {
       await modal.locator(`input[name="${role}-hosts"][value="2"]`).check();
     }
     await roleTab('asura').click();
-    assert.equal(await modal.locator('#summary').textContent(),'1 Yama (RS) · 4 Asura (MS) · 2 Oni (CS)');
-    const msPort = 18501;
-    await modal.locator('[name="asura-4"]').fill(String(msPort));
+    assert.equal(await modal.locator('#summary').textContent(),'1 Yama · 4 Asura · 2 Oni');
+    const asuraPort = 18501;
+    await modal.locator('[name="asura-4"]').fill(String(asuraPort));
     await shot('scale-roles');
     await button('添加并启动',modal).click();
     if (workers.length) {
@@ -790,7 +791,7 @@ async function verify(page) {
       await button('取消',approval).click();
       await approval.waitFor({state:'hidden'});
       assert(await modal.isVisible());
-      assert.equal(await modal.locator('[name="asura-4"]').inputValue(),String(msPort));
+      assert.equal(await modal.locator('[name="asura-4"]').inputValue(),String(asuraPort));
       assert.equal((await clusters('/dev')).instances.length,before.instances.length);
       await button('添加并启动',modal).click();
       await button('升级并扩容',approval).click();
@@ -802,7 +803,7 @@ async function verify(page) {
     const after = await clusters('/dev');
     assert.equal(after.cluster_id,before.cluster_id);
     assert.equal(after.pools[0].id,before.pools[0].id);
-    assert.equal(after.instances.find(i => i.id === 'asura-4').endpoint,third.host + ':' + msPort);
+    assert.equal(after.instances.find(i => i.id === 'asura-4').endpoint,third.host + ':' + asuraPort);
     assert(after.instances.find(i => i.id === 'asura-4').args.includes('--pain_asura_raft_snapshot_interval_s=60'));
     assert.equal(after.instances.find(i => i.id === 'oni-2').endpoint.split(':')[0],third.host);
     for (const old of before.instances) {
