@@ -18,6 +18,11 @@ message Pair {
     string value = 2;
 }
 
+// Fixed number within one Oni instance. Zero is valid, omission is not.
+message Disk {
+    optional uint32 index = 1;
+}
+
 message Location {
     string uri = 1;
 }

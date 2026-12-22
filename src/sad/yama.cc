@@ -1,6 +1,8 @@
+#include <butil/strings/string_util.h>
 #include <pain/base/tracer.h>
 #include <argparse/argparse.hpp>
 #include "sad/common.h"
+#include "sad/disk.h"
 #include "sad/macro.h"
 #include "yama/sdk/rpc_client.h"
 
@@ -14,7 +16,7 @@ namespace pain::sad::yama {
 argparse::ArgumentParser yama_parser("yama", "1.0", argparse::default_arguments::none);
 
 EXECUTE(program().add_subparser(yama_parser));
-EXECUTE(yama_parser.add_description("manage the cluster and pools on Yama (RS)")
+EXECUTE(yama_parser.add_description("manage the cluster and pools on Yama")
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8201")));
 
@@ -45,6 +47,22 @@ Status execute(argparse::ArgumentParser& parser) {
 
 using namespace proto::yama;
 
+// Match the lowercase --role values in both single-node and cluster output.
+void format_roles(Json& out) {
+    auto lowercase = [](Json& member) {
+        auto& role = member.at("node").at("role").get_ref<std::string&>();
+        StringToLowerASCII(&role);
+    };
+    if (out.contains("node")) {
+        lowercase(out);
+    }
+    if (auto nodes = out.find("nodes"); nodes != out.end()) {
+        for (auto& member : *nodes) {
+            lowercase(member);
+        }
+    }
+}
+
 template <typename Request, typename Response>
 Status
 execute_rpc(argparse::ArgumentParser& args, pain::yama::Method<Request, Response> method, const Request& request) {
@@ -59,7 +77,7 @@ execute_rpc(argparse::ArgumentParser& args, pain::yama::Method<Request, Response
     Response response;
     status = pain::yama::call_rpc(channel, controller, method, request, &response);
     if (status.ok()) {
-        print(controller, &response);
+        print(controller, &response, format_roles);
     }
     return status;
 }
@@ -71,16 +89,38 @@ COMMAND(get_cluster) {
     return execute_rpc(args, &YamaService::GetCluster, GetClusterRequest{});
 }
 
+REGISTER_YAMA_CMD(add_disk, disk_arguments);
+COMMAND(add_disk) {
+    AddDiskRequest request;
+    auto status = read_disks(args, &request);
+    return status.ok() ? execute_rpc(args, &YamaService::AddDisk, request) : status;
+}
+
 REGISTER_YAMA_CMD(register_node, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Register an MS or CS before starting it");
-    parser.add_argument("--role").required().choices("ms", "cs");
+    parser.add_description("Register an Asura or Oni instance before starting it");
+    parser.add_argument("--role").required().choices("asura", "oni");
     parser.add_argument("--endpoint").required();
+    parser.add_argument("--machine").default_value(std::string()).help("Host of this Oni instance");
+    parser.add_argument("--rack").default_value(std::string());
+    parser.add_argument("--zone").default_value(std::string()).help("Availability zone");
+    parser.add_argument("--region").default_value(std::string()).help("Geographic region");
+    parser.add_argument("--disks").help("Initial Oni disk numbers, e.g. 0,2,5");
     parser.add_argument("--id").scan<'u', uint32_t>().help("Rebind an existing offline node of this role");
 });
 COMMAND(register_node) {
     RegisterNodeRequest request;
-    request.mutable_node()->set_role(args.get<std::string>("--role") == "ms" ? MS : CS);
+    request.mutable_node()->set_role(args.get<std::string>("--role") == "asura" ? ASURA : ONI);
     request.mutable_node()->set_endpoint(args.get<std::string>("--endpoint"));
+    request.mutable_node()->set_host(args.get<std::string>("--machine"));
+    request.mutable_node()->set_rack(args.get<std::string>("--rack"));
+    request.mutable_node()->set_zone(args.get<std::string>("--zone"));
+    request.mutable_node()->set_region(args.get<std::string>("--region"));
+    if (args.is_used("--disks")) {
+        auto status = parse_disks(args.get<std::string>("--disks"), request.mutable_node()->mutable_disks());
+        if (!status.ok()) {
+            return status;
+        }
+    }
     if (args.is_used("--id")) {
         const auto id = args.get<uint32_t>("--id");
         if (id == 0) {
@@ -92,7 +132,7 @@ COMMAND(register_node) {
 }
 
 REGISTER_YAMA_CMD(initialize_cluster, [](argparse::ArgumentParser& parser) {
-    parser.add_description("Initialize a cluster after the registered MS and CS have joined");
+    parser.add_description("Initialize a cluster after the registered Asura and Oni instances have joined");
 });
 COMMAND(initialize_cluster) {
     return execute_rpc(args, &YamaService::InitializeCluster, InitializeClusterRequest{});

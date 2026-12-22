@@ -95,9 +95,9 @@ class InstalledManager(unittest.TestCase):
         self.assertTrue(result["cluster_id"])
         self.assertIsNone(result["instances"][0]["membership"])
         self.assertEqual(result["cluster_id"], result["config"]["cluster_id"])
-        rs = result["instances"][0]
-        self.assertIn(f"--pain_yama_cluster_id={result['cluster_id']}", rs["args"])
-        self.assertTrue((Path(rs["directory"]) / "data" / "CURRENT").is_file())
+        yama = result["instances"][0]
+        self.assertIn(f"--pain_yama_cluster_id={result['cluster_id']}", yama["args"])
+        self.assertTrue((Path(yama["directory"]) / "data" / "CURRENT").is_file())
         for node in result["instances"]:
             module = node["role"]
             self.assertIn(f"--pain_{module}_listen_address={node['endpoint']}", node["args"])
@@ -108,7 +108,7 @@ class InstalledManager(unittest.TestCase):
             self.assertGreater(member["node"]["id"], 0)
             self.assertGreater(member["last_heartbeat_ms"], 0)
             self.assertEqual(member["node"]["endpoint"], node["endpoint"])
-            self.assertEqual(member["node"]["role"], "MS" if node["role"] == "asura" else "CS")
+            self.assertEqual(member["node"]["role"], node["role"])
             self.assertFalse((Path(node["directory"]) / "identity.pb").exists())
         return result
 
@@ -404,7 +404,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=6, extra=None, skip=None):
+        def archive(*, api=7, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -431,7 +431,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=5), 409)
+        self.post(upload, archive(api=6), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -613,8 +613,8 @@ class LocalClusters(InstalledManager):
         self.assertEqual(json.loads(saved.read_text()), {"log_connected": "true"})
         self.call("instance", "flags", "asura-1", "--cluster", "dev", "--set", "log_connected=false", "--persist")
         self.assertEqual(json.loads(saved.read_text()), {})
-        rs = self.call("instance", "flags", "yama-1", "--cluster", "dev", "--set", "pain_yama_log_level=info")
-        self.assertEqual(flag(rs, "pain_yama_log_level")["startup"], "warn")
+        yama = self.call("instance", "flags", "yama-1", "--cluster", "dev", "--set", "pain_yama_log_level=info")
+        self.assertEqual(flag(yama, "pain_yama_log_level")["startup"], "warn")
         after = self.post("/clusters/dev/scale", {"asuras": 3})
         self.assertIn("--pain_asura_raft_snapshot_interval_s=60", after["instances"][3]["args"])
         # Only registration after the live level change should reach spdlog.
@@ -805,16 +805,28 @@ class LocalClusters(InstalledManager):
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
         directory = self.root / f"external-{endpoint}"
         directory.mkdir()
-        binary = {"ms": "asura", "cs": "oni"}[role]
-        registration = self.sad("yama", "register-node", "--host", cluster["endpoint"],
-                                "--role", role, "--endpoint", endpoint)
+        if role == "oni":
+            command = ("add-oni", endpoint, "--cluster", cluster["name"], "--host", "host01",
+                       "--rack", "rack01", "--zone", "a", "--region", "east")
+            self.call(*command, "--disks", "2,65536", error="invalid_argument")
+            registration = self.call(*command, "--disks", "2,0,2")
+            self.assertEqual(registration, self.call(*command))
+            self.assertEqual(registration, self.call(*command, "--disks", "0,2"))
+            self.assertEqual(registration["node"]["disks"], [{"index": 0}, {"index": 2}])
+            self.assertEqual(registration["node"]["region"], "east")
+            self.assertEqual(registration["node"]["zone"], "a")
+            self.assertIsNone(registration["local_disks"])
+        else:
+            registration = self.sad("yama", "register-node", "--host", cluster["endpoint"],
+                                    "--role", role, "--endpoint", endpoint)
         members = self.sad("yama", "get-cluster", "--host", cluster["endpoint"])["nodes"]
         member = next(m for m in members if m["node"]["endpoint"] == endpoint)
+        self.assertEqual(registration["node"]["role"], role)
         self.assertEqual(member["node"], registration["node"])
         self.assertFalse(member["online"])
         self.assertEqual(member["last_heartbeat_ms"], 0)
-        cmd = [self.bin / binary, f"--pain_{binary}_listen_address={endpoint}",
-               "--pain_common_cluster_rs_address=consul://pain-dev-yama",
+        cmd = [self.bin / role, f"--pain_{role}_listen_address={endpoint}",
+               "--pain_common_cluster_yama_address=consul://pain-dev-yama",
                f"--consul_agent_addr=http://127.0.0.1:{discovery.server_port}",
                "--pain_base_tracer_otlp_http_exporter_enable=false"]
         log = directory / "stdout.log"
@@ -869,14 +881,14 @@ class LocalClusters(InstalledManager):
         self.addCleanup(server.server_close)
         self.addCleanup(listener.join, 5)
         self.addCleanup(server.shutdown)
-        cs = self.add_external(dev, "cs", server)
-        peers = {dev["instances"][1]["endpoint"], self.add_external(dev, "ms", server),
-                 self.add_external(dev, "ms", server)}
+        oni = self.add_external(dev, "oni", server)
+        peers = {dev["instances"][1]["endpoint"], self.add_external(dev, "asura", server),
+                 self.add_external(dev, "asura", server)}
         pool = self.call("pool", "create", "mixed", "--cluster", "dev", "--split-key", "/m")
         self.assertTrue(pool["ready"])
         for partition in pool["partitions"]:
             self.assertEqual(set(partition["peers"]), peers)
-            self.assertNotIn(cs, partition["peers"])
+            self.assertNotIn(oni, partition["peers"])
         self.sdk(dev, "mixed", "/a/stream")
         for _ in range(20):
             current = self.call("cluster", "show", "dev")
@@ -884,7 +896,7 @@ class LocalClusters(InstalledManager):
                 break
             time.sleep(.25)
         else:
-            self.fail(f"Waiting for local and external MS replicas: {current['pools']}")
+            self.fail(f"Waiting for local and external Asura replicas: {current['pools']}")
         self.assertEqual(len(current["external_members"]), 3)
         self.assertEqual(len(current["instances"]), 3)
         self.assertEqual(sorted(m["replica_count"] for m in current["external_members"]), [0, 2, 2])
@@ -913,17 +925,18 @@ class LocalClusters(InstalledManager):
             sock.bind(("127.0.0.1", 0))
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
         cmd = [self.bin / "oni", f"--pain_oni_listen_address={endpoint}",
-               f"--pain_common_cluster_rs_address={dev['endpoint']}",
+               f"--pain_common_cluster_yama_address={dev['endpoint']}",
                "--pain_base_tracer_otlp_http_exporter_enable=false"]
-        # Neither an unknown address nor an MS registration permits this CS to join.
+        # Neither an unknown address nor an Asura registration permits this Oni instance to join.
         self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
         self.assertEqual(len(members), 2)
         args = ("yama", "register-node", "--host", dev["endpoint"], "--endpoint", endpoint)
         for _ in range(2):
-            registered = self.sad(*args, "--role", "ms")
-            self.assertEqual(registered["node"], {"role": "MS", "endpoint": endpoint, "id": 2})
-        self.sad(*args, "--role", "cs", success=False)
+            registered = self.sad(*args, "--role", "asura")
+            self.assertEqual(registered["node"], {"role": "asura", "endpoint": endpoint, "id": 2,
+                                                   "host": "", "rack": "", "zone": "", "region": "", "disks": []})
+        self.sad(*args, "--role", "oni", success=False)
         self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
         self.assertEqual(len(members), 3)
@@ -944,6 +957,51 @@ class LocalClusters(InstalledManager):
         self.assertTrue(current["online"])
         self.assertEqual(current["node"], original["node"])
         self.assertGreater(current["last_heartbeat_ms"], original["last_heartbeat_ms"])
+
+    def test_batch_disk_registration_and_reporting(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        dev = self.deploy("dev")
+        oni = dev["instances"][-1]
+        oni_id = str(oni["membership"]["node"]["id"])
+        ids = ("--cluster-id", str(dev["cluster_id"]), "--oni-id", oni_id)
+        command = ("add-disk", "--cluster", "dev", "--oni", oni_id, "--index")
+        self.call(*command, "1,,2", error="invalid_argument")
+        self.call(*command, "/dev/sda", error="invalid_argument")
+        wrong = self.sad("oni", "add-disk", "--host", oni["endpoint"], "--cluster-id", str(dev["cluster_id"]),
+                         "--oni-id", str(int(oni_id) + 1), "--index", "3", success=False)
+        self.assertEqual(wrong["header"]["status"], 20011)
+        added = self.call(*command, "5,0,5")
+        expected = [{"index": 0}, {"index": 5}]
+        self.assertEqual(added["node"]["role"], "oni")
+        self.assertEqual(added["node"]["disks"], expected)
+        self.assertEqual(added["local_disks"], expected)
+        self.assertEqual(self.call(*command, "0,5"), added)
+
+        # Direct Oni calls do not consult Yama. Only registered disks may
+        # appear in the next report, even when the same heartbeat returns an error.
+        local = self.sad("oni", "add-disk", "--host", oni["endpoint"], *ids, "--index", "7,9")
+        self.assertEqual(local["disks"], expected + [{"index": 7}, {"index": 9}])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            log = self.call("instance", "logs", "oni-1", "--cluster", "dev")["text"]
+            if f"Oni {oni_id} reported unregistered disks 7,9" in log:
+                break
+            time.sleep(.2)
+        else:
+            self.fail("Oni did not receive the unregistered disk error")
+        member = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
+        self.assertTrue(member["online"])
+        self.assertEqual(member["node"]["disks"], expected)
+        self.assertEqual(member["reported_disks"], expected)
+
+        self.sad("yama", "add-disk", "--host", dev["endpoint"], *ids, "--index", "7,9")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            member = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
+            if member["reported_disks"] == local["disks"]:
+                break
+            time.sleep(.2)
+        self.assertEqual(member["reported_disks"], local["disks"])
 
     def test_custom_topology(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1", "--onis", "2",
@@ -980,19 +1038,20 @@ class LocalClusters(InstalledManager):
         self.assertIn("file_id=" + file_id, demo.stdout)
         self.assertEqual(file_id, struct.pack(">IIQ", dev["cluster_id"], pool["id"], 2 << 40 | 1).hex())
 
-        # Exercise the low-level CS API with a known placement vector. The
+        # Exercise the low-level Oni API with a known placement vector. The
         # SDK does not yet request a placement or allocate its own ChunkIDs.
         chunk_id = file_id + struct.pack(">II", 2, 7 << 8 | 1).hex()
-        cs_id = oni["membership"]["node"]["id"]
+        oni_id = oni["membership"]["node"]["id"]
         target = ("--host", oni["endpoint"], "--chunk-id", chunk_id)
-        create = ("oni", "create-chunk", *target, "--cs-id", str(cs_id))
+        create = ("oni", "create-chunk", *target, "--oni-id", str(oni_id))
         self.assertNotIn("chunk_id", self.sad(*create))
         self.sad("oni", "append-chunk", *target, "--data", "hello")
         self.sad(*create)
-        wrong = self.sad("oni", "create-chunk", *target, "--cs-id", str(cs_id + 1), success=False)
+        wrong = self.sad("oni", "create-chunk", *target, "--oni-id", str(oni_id + 1), success=False)
         self.assertEqual(wrong["header"]["status"], 20011)
         query = self.sad("oni", "query-chunk", *target)
-        self.assertEqual((query["chunk_options"]["cs_id"], int(query["size"]), query["sealed"]), (cs_id, 5, False))
+        self.assertEqual(query["chunk_options"], {"oni_id": oni_id})
+        self.assertEqual((int(query["size"]), query["sealed"]), (5, False))
         listed = self.sad("oni", "list-chunk", "--host", oni["endpoint"], "--start", chunk_id, "--limit", "1")
         self.assertEqual(listed["chunk_ids"], [chunk_id])
         self.assertFalse(listed["has_more"])
@@ -1038,7 +1097,7 @@ class LocalClusters(InstalledManager):
         self.assertEqual(same_path["file_info"]["file_id"],
                          struct.pack(">IIQ", dev["cluster_id"], parallel["id"], 2 << 40 | 1).hex())
         self.assertEqual(len(self.call("pool", "list", "--cluster", "dev")["pools"]), 2)
-        # Restarting just the MS reopens its local Raft groups under the same RS.
+        # Restarting just Asura reopens its local Raft groups under the same Yama instance.
         restarted = self.call("instance", "restart", "asura-1", "--cluster", "dev", "--confirm", "asura-1")
         self.assertEqual(restarted["cluster_id"], dev["cluster_id"])
         self.assertEqual(self.sad(*file_args)["file_info"]["file_id"], file_id)
@@ -1049,7 +1108,7 @@ class LocalClusters(InstalledManager):
         self.assertEqual({p["id"] for p in restarted["pools"]}, {pool["id"], parallel["id"]})
         self.sdk(restarted, "parallel", "/db/t042/wal", create=False)
         script_id = next_file["file_info"]["file_id"] + struct.pack(">II", 0, 7 << 8).hex()
-        script = subprocess.run(["bash", Path("scripts/test_oni.sh").resolve(), script_id, str(cs_id)],
+        script = subprocess.run(["bash", Path("scripts/test_oni.sh").resolve(), script_id, str(oni_id)],
                                 cwd=self.root, env=dict(self.env, PCTL_CLUSTER="dev", PCTL_BIN=str(self.bin / "pctl"),
                                                         SAD=str(self.bin / "sad")),
                                 capture_output=True, text=True, timeout=30)
@@ -1090,7 +1149,7 @@ class LocalClusters(InstalledManager):
     def test_full_lifecycle(self):
         addr = self.start_console()
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 6)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 7)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
@@ -1157,7 +1216,7 @@ class LocalClusters(InstalledManager):
         self.call("web", "start", "--listen", addr)
         self.assertEqual(len(self.get("/clusters")["clusters"]), 2)
         # Stop the actual leader for the path just created. Reopen through the
-        # remaining majority after the RS has expired the stopped MS's report.
+        # remaining majority after Yama has expired the stopped Asura instance's report.
         part = next(p for p in pool["partitions"] if p["start_key"] <= "/hello.txt" and
                     (not p["end_key"] or "/hello.txt" < p["end_key"]))
         leader = next(i["id"] for i in dev["instances"] if i["endpoint"] == part["leader"])

@@ -10,6 +10,7 @@
 #include "common/object_id_util.h"
 #include "common/rpc_status.h"
 #include "sad/common.h"
+#include "sad/disk.h"
 #include "sad/macro.h"
 
 #define REGISTER_ONI_CMD(cmd, ...) REGISTER(cmd, oni_parser(), DEFER(__VA_ARGS__))
@@ -25,7 +26,7 @@ argparse::ArgumentParser& oni_parser() {
 
 EXECUTE(program().add_subparser(oni_parser()));
 EXECUTE(oni_parser()
-            .add_description("manage chunks on Oni (CS)")
+            .add_description("manage chunks and disks on Oni")
             .add_argument("--host")
             .default_value(std::string("127.0.0.1:8101")));
 
@@ -140,14 +141,21 @@ Status call(argparse::ArgumentParser& args, Method<Request, Response> method, Re
     return Status::OK();
 }
 
+REGISTER_ONI_CMD(add_disk, disk_arguments);
+COMMAND(add_disk) {
+    AddDiskRequest request;
+    auto status = read_disks(args, &request);
+    return status.ok() ? call(args, &OniService::AddDisk, std::move(request)) : status;
+}
+
 REGISTER_ONI_CMD(create_chunk, [](argparse::ArgumentParser& parser) {
     parser.add_description("create a replica with its assigned ID");
     chunk_argument(parser);
-    parser.add_argument("--cs-id").required().scan<'u', uint32_t>();
+    parser.add_argument("--oni-id").required().scan<'u', uint32_t>();
 });
 COMMAND(create_chunk) {
     CreateChunkRequest request;
-    request.mutable_chunk_options()->set_cs_id(args.get<uint32_t>("--cs-id"));
+    request.mutable_chunk_options()->set_oni_id(args.get<uint32_t>("--oni-id"));
     return call(args, &OniService::CreateChunk, std::move(request));
 }
 

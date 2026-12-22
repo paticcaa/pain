@@ -324,7 +324,7 @@ fn stop_warning(
                 return Some(Impact::UnknownQuorum { cluster, instance });
             };
             let endpoint = config.endpoint(i);
-            // RS knows about external replicas as well. Exclude the target and
+            // Yama knows about external replicas as well. Exclude the target and
             // any local failures that the heartbeat timeout has not caught yet.
             let unavailable: HashSet<_> = states
                 .iter()
@@ -472,13 +472,13 @@ impl Operation<'_> {
 
     fn start_instances(&mut self, target: Option<&Instance>) -> Result<()> {
         let entry = self.entry;
-        let rs = &entry.config.instances[0];
+        let yama = &entry.config.instances[0];
         let members = &entry.config.instances[1..];
         if let Some(i) = target.filter(|i| i.role != Role::Yama) {
             let member = std::slice::from_ref(i);
             self.start_members(member, member)?;
         } else {
-            self.transition(rs, true)?;
+            self.transition(yama, true)?;
             self.step(Step::Publish)?;
             core::publish(entry)?;
             // Registration is idempotent, including recovery after partial deployment.

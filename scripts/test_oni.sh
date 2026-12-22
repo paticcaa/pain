@@ -5,8 +5,8 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/env.sh"
 SAD=${SAD:-$SCRIPT_DIR/../build/debug+asan/bin/sad}
-chunk_id=${1:?Usage: test_oni.sh CHUNK_ID CS_ID}
-cs_id=${2:?Usage: test_oni.sh CHUNK_ID CS_ID}
+chunk_id=${1:?Usage: test_oni.sh CHUNK_ID ONI_ID}
+oni_id=${2:?Usage: test_oni.sh CHUNK_ID ONI_ID}
 
 oni_command() {
     local operation=$1
@@ -14,7 +14,7 @@ oni_command() {
     "$SAD" --no-trace-export oni "$operation" --host "$PAIN_ONI_ADDRESS" --chunk-id "$chunk_id" "$@"
 }
 
-oni_command create-chunk --cs-id "$cs_id"
+oni_command create-chunk --oni-id "$oni_id"
 pending=()
 for offset in 4 3 2 1 0; do
     oni_command append-chunk --data "$offset" --offset "$offset" &

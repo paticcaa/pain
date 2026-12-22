@@ -10,10 +10,10 @@ namespace pain::oni {
 
 class Bank {
 public:
-    Bank(StorePtr store, uint32_t cluster_id, uint32_t cs_id) :
+    Bank(StorePtr store, uint32_t cluster_id, uint32_t oni_id) :
         _store(std::move(store)),
         _cluster_id(cluster_id),
-        _cs_id(cs_id) {}
+        _oni_id(oni_id) {}
 
     Status load();
 
@@ -28,7 +28,7 @@ public:
 private:
     StorePtr _store;
     const uint32_t _cluster_id;
-    const uint32_t _cs_id;
+    const uint32_t _oni_id;
     std::map<ChunkID, ChunkPtr> _chunks;
     mutable bthread::Mutex _mutex;
 };

@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { $, button, esc, icon, request, roleLabels, roleNames } from './ui.js';
+import { $, button, esc, icon, request, roleLabels } from './ui.js';
 import { confirmAction, nameField, open } from './forms.js';
 import { select, setValue } from './select.js';
 import { packageField, setupPackages } from './packages.js';
@@ -241,7 +241,7 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
     panel.innerHTML = `<div class="tabs role-tabs" role="tablist" aria-label="${t.configureRoles}">
       ${editable.map(role => `<button type="button" class="tab" role="tab" data-role="${role}"
         id="tab-${role}" aria-controls="role-${role}" aria-label="${roleLabels[role]}">
-        <span class="role-dot ${role}">${roleNames[role]}</span>${roleLabels[role].split(' ')[0]}
+        <span class="role-dot ${role}">${roleLabels[role]}</span>
         <span class="count"></span></button>`).join('')}</div>` +
       editable.map(role => `<section data-group="${role}" id="role-${role}" role="tabpanel" aria-labelledby="tab-${role}">
         <div class="role-group">
@@ -249,12 +249,12 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
         const n = m.slots[role].length;
         const old = existing.filter(row => row.machine === i && row.role === role).length;
         const max = limits[role] - base[role];
-        const rs = role === 'yama';
+        const isYama = role === 'yama';
         return `<div class="assignment" data-index="${i}">
-          <label class="check"><input type="${rs?'radio':'checkbox'}" name="${role}-hosts"
+          <label class="check"><input type="${isYama?'radio':'checkbox'}" name="${role}-hosts"
             value="${i}" ${n ? 'checked' : ''} ${max ? '' : 'disabled'}>
             <span>${esc(m.host)}${scale ? `<small>${t.currentCount(old)}</small>` : ''}</span></label>
-          ${rs ? '' : `<label class="quantity">${scale?t.addCount:t.quantity}
+          ${isYama ? '' : `<label class="quantity">${scale?t.addCount:t.quantity}
             <input type="number" class="amount" min="1" max="${max}" value="${n || 1}"
               name="${role}-count-${i}" required ${n ? '' : 'disabled'}></label>`}
           <div class="port-fields"></div>

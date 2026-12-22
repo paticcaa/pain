@@ -10,6 +10,7 @@
 #include <fmt/ranges.h>
 #include "common/object_id_util.h"
 #include "oni/bank.h"
+#include "oni/disks.h"
 #include "oni/mem_store.h"
 #include "oni/oni_service_impl.h"
 #include "oni/test/chunk_id.h"
@@ -293,9 +294,10 @@ TEST_F(TestBank, RepeatedCreationPreservesDataAndRejectsWrongTarget) {
 }
 
 TEST_F(TestBank, RejectUnknownWireFormatsBeforeCreatingOrRemovingAReplica) {
-    OniServiceImpl service(*_bank);
+    MemoryDisks disks(1, 1);
+    OniServiceImpl service(*_bank, disks);
     proto::oni::CreateChunkRequest request;
-    request.mutable_chunk_options()->set_cs_id(1);
+    request.mutable_chunk_options()->set_oni_id(1);
     auto create = [&] {
         brpc::Controller controller;
         proto::oni::CreateChunkResponse response;
@@ -378,8 +380,8 @@ TEST_F(TestBank, RecoversRawIdAndPayloadFromBothStores) {
             EXPECT_EQ(record, std::string("\0\0\0\1\0\0\0\4", 8) + std::string(id.bytes()) + "payload");
         }
         auto store = local ? Store::create(uri.c_str()) : _store;
-        Bank wrong_cs(store, 1, 5);
-        EXPECT_EQ(wrong_cs.load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
+        Bank wrong_oni(store, 1, 5);
+        EXPECT_EQ(wrong_oni.load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
         Bank wrong_cluster(store, 2, 4);
         EXPECT_EQ(wrong_cluster.load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
         Bank recovered(store, 1, 4);

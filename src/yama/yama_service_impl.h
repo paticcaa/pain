@@ -9,6 +9,7 @@ class YamaServiceImpl : public proto::yama::YamaService {
 public:
     explicit YamaServiceImpl(Topology& topology) : _topology(topology) {}
     YAMA_RPC_ENTRY(RegisterNode);
+    YAMA_RPC_ENTRY(AddDisk);
     YAMA_RPC_ENTRY(Heartbeat);
     YAMA_RPC_ENTRY(InitializeCluster);
     YAMA_RPC_ENTRY(GetCluster);

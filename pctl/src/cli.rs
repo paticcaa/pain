@@ -53,6 +53,28 @@ enum Command {
     /// Manage named clusters. Creation only saves a draft.
     #[command(subcommand)]
     Cluster(ClusterCommand),
+    /// Register an Oni instance, optionally with initial disks.
+    AddOni {
+        endpoint: SocketAddrV4,
+        #[arg(long)]
+        cluster: String,
+        #[command(flatten)]
+        location: core::OniLocation,
+        /// Initial disk numbers, for example 0,2,5.
+        #[arg(long)]
+        disks: Option<String>,
+    },
+    /// Register disks with Yama and add them to Oni if it is online.
+    AddDisk {
+        #[arg(long)]
+        cluster: String,
+        /// Numeric Oni ID from add-oni or cluster show.
+        #[arg(long, value_name = "ID")]
+        oni: u32,
+        /// One or more disk numbers in [0, 65535], for example 0,2,5.
+        #[arg(long)]
+        index: String,
+    },
     /// Create and inspect pools in an initialized cluster.
     #[command(subcommand)]
     Pool(PoolCommand),
@@ -110,7 +132,7 @@ enum ClusterCommand {
         #[arg(long)]
         confirm: Option<String>,
     },
-    /// Increase MS and CS totals in an initialized cluster. Only new instances start.
+    /// Increase Asura and Oni counts in an initialized cluster. Only new instances start.
     Scale {
         name: String,
         #[arg(long)]
@@ -151,7 +173,7 @@ enum PoolCommand {
         name: String,
         #[arg(long)]
         cluster: String,
-        /// Number of distinct MS replicas per partition (default 3).
+        /// Number of distinct Asura replicas per partition (default 3).
         #[arg(long)]
         replicas: Option<u32>,
         /// Repeat in strictly increasing order. Omit for 12 initial partitions.
@@ -202,10 +224,10 @@ struct LayoutOptions {
     /// Repeatable assignment, e.g. --place asura-2=192.168.1.12.
     #[arg(long = "place", value_name = "INSTANCE=HOST")]
     placements: Vec<String>,
-    /// Number of Asura metadata servers (MS), from 1 to 31.
+    /// Number of Asura instances, from 1 to 31.
     #[arg(long)]
     asuras: Option<usize>,
-    /// Number of Oni chunk servers (CS), from 1 to 64.
+    /// Number of Oni instances, from 1 to 64.
     #[arg(long)]
     onis: Option<usize>,
     /// Repeatable assignment, e.g. --port asura-1=8501. Use 0 to auto-allocate.
@@ -500,6 +522,25 @@ fn execute(cli: Cli) -> Result<Value> {
             key,
             request,
         } => crate::node::run(&store, listen, &key, serde_json::from_str(&request)?),
+        Command::AddOni {
+            cluster,
+            endpoint,
+            location,
+            disks,
+        } => {
+            let (entry, _guard) = store.exclusive(&cluster)?;
+            lifecycle::require_yama(&entry)?;
+            core::add_oni(&entry, endpoint, &location, disks.as_deref())
+        }
+        Command::AddDisk {
+            cluster,
+            oni,
+            index,
+        } => {
+            let (entry, _guard) = store.exclusive(&cluster)?;
+            lifecycle::require_yama(&entry)?;
+            core::add_disk(&entry, oni, &index)
+        }
         Command::Pool(cmd) => pool(&store, cmd),
         Command::Instance(cmd) => instance(&store, cmd),
         Command::Web(cmd) => web::run(&store, cmd),
@@ -521,10 +562,7 @@ fn human(data: &Value) {
                 );
             }
         }
-        println!(
-            "{:<24} {:<14} {:<12} YAMA (RS)",
-            "CLUSTER", "STATE", "RUNNING"
-        );
+        println!("{:<24} {:<14} {:<12} YAMA", "CLUSTER", "STATE", "RUNNING");
         for row in rows {
             println!(
                 "{:<24} {:<14} {:<12} {}",
@@ -597,6 +635,29 @@ fn human(data: &Value) {
                     member["leader_count"]
                 );
             }
+        }
+        let members = rows
+            .iter()
+            .map(|r| &r["membership"])
+            .chain(data["external_members"].as_array().into_iter().flatten());
+        for member in members.filter(|m| m["node"]["role"] == "oni") {
+            let indexes = |disks: &Value| {
+                disks
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|d| d["index"].to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let node = &member["node"];
+            println!(
+                "Oni {}   {}   registered=[{}]   reported=[{}]",
+                node["id"],
+                field(node, "endpoint"),
+                indexes(&node["disks"]),
+                indexes(&member["reported_disks"])
+            );
         }
         if let Some(id) = data["cluster_id"].as_u64() {
             println!(

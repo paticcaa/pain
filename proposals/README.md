@@ -1,18 +1,18 @@
 # Pain 设计提案
 
-这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。错误码已在 C++ SDK、服务端和命令行实现。对象 ID 已实现集群与节点编号、Pool 和分片编号、FileID 分配、ChunkID 编解码与按指定编号创建副本。分配 RPC、PG 放置和盘位授权仍在设计中。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
+这四份提案以 [Pain `cef62a9`](https://github.com/paticcaa/pain/tree/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec) 为讨论基线。错误码已在 C++ SDK、服务端和命令行实现。对象 ID 已实现集群与节点编号、Pool 和分片编号、FileID 分配、ChunkID 编解码与按指定编号创建副本。已支持 Oni 注册、批量登记盘号和心跳上报。分配 RPC、PG 放置和设备接入仍在设计中。现有功能见[集群与 Pool 说明](../docs/cn/cluster-and-pools.md)。
 
 | 提案 | 评审重点 |
 | --- | --- |
 | [文件存储选项与 Chunk 放置](file-storage-and-placement.md) | 创建文件时如何选择副本或 EC、约束故障域，以及如何为相邻 Chunk 选择不同的 PG |
 | [对象 ID](object-ids.md) | 谁分配文件和副本的 ID，分片拆分、换盘和迁移时哪些字段保持不变 |
-| [CS 在线加盘与裸盘存储](cs-disks-and-raw-store.md) | RS 如何授权盘位，CS 如何接入、恢复和替换设备 |
+| [Oni 在线加盘与裸盘存储](oni-disks-and-raw-store.md) | Yama 如何登记盘号，Oni 如何上报、恢复和替换设备 |
 | [错误码](error-codes.md) | SDK 和服务端如何传递错误，以及如何区分单次 RPC 超时与业务超时 |
 
 ## 同一文件再次使用 PG 7
 
-以下是待实现的放置流程。假设三副本文件的前两个 Chunk 分别使用 PG 7 和 PG 12。第三次分配可以回到 PG 7。MS 用新的 `ChunkIndex` 区分同一文件在 PG 7 上的两个 Chunk，再用 `ReplicaIndex` 区分各自的三个副本。
+以下是待实现的放置流程。假设三副本文件的前两个 Chunk 分别使用 PG 7 和 PG 12。第三次分配可以回到 PG 7。Asura 用新的 `ChunkIndex` 区分同一文件在 PG 7 上的两个 Chunk，再用 `ReplicaIndex` 区分各自的三个副本。
 
-如果分配已经提交但响应丢失，SDK 沿用原请求标识重试，MS 返回原分配结果。RPC 超时本身无法说明这次分配是否已提交。
+如果分配已经提交但响应丢失，SDK 沿用原请求标识重试，Asura 返回原分配结果。RPC 超时本身无法说明这次分配是否已提交。
 
-拿到分配结果后，SDK 将每个 `ChunkID` 发给对应的 CS。CS 核对 `DiskIndex` 和绑定版本，避免同一盘号换盘后把旧请求写到新盘。
+拿到分配结果后，SDK 将每个 `ChunkID` 发给对应的 Oni。Oni 核对 `DiskIndex` 和绑定版本，避免同一盘号换盘后把旧请求写到新盘。

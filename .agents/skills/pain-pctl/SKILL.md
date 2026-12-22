@@ -38,7 +38,9 @@ pctl --json cluster show dev
 | 编辑未部署配置 | `pctl --json cluster edit dev --asuras 3 --port asura-1=8501` |
 | 复制配置，使用新端口和空目录 | `pctl --json cluster copy dev test` |
 | 首次部署或修复原因后重试 | `pctl --json cluster deploy dev` |
-| 在线增加 MS 和 CS，指定扩容后的总数 | `pctl --json cluster scale dev --asuras 4 --onis 2` |
+| 在线增加 Asura 和 Oni，指定扩容后的总数 | `pctl --json cluster scale dev --asuras 4 --onis 2` |
+| 登记外部 Oni，可省略初始盘号 | `pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5` |
+| 按 Oni 编号批量加盘 | `pctl --json add-disk --cluster dev --oni 1 --index 0,2,5` |
 | 创建 Pool | `pctl --json pool create streams --cluster dev` |
 | 检查 Pool 和分片路由 | `pctl --json pool list --cluster dev`、`pctl --json pool show streams --cluster dev` |
 | 启动已部署集群 | `pctl --json cluster start dev` |
@@ -46,7 +48,7 @@ pctl --json cluster show dev
 | 获取服务日志或启动输出 | `pctl --json instance logs asura-2 --cluster dev --source stdout --tail 80` |
 | 管理 Web 入口 | `pctl --json web status`、`pctl --json web start`、`pctl --json web stop` |
 
-集群部署会先按角色和监听地址注册 MS 和 CS，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个不同的 MS 副本。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
+集群部署会先按角色和监听地址注册 Asura 和 Oni，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
 
 `cluster create`、`cluster copy` 只保存配置。不要把创建请求扩展成部署。创建或编辑时可用 `--package <ID>` 指定导入的包。Web 和核心进程互相独立，启动 Web 会提供免登录的 HTTP 管理入口，允许上传和部署可执行文件。仅在受信网络开放。排查单个实例时将 `--source` 改为 `service` 获取服务日志。
 
@@ -54,9 +56,11 @@ pctl --json cluster show dev
 
 远程 Agent 只接受所属管理端的节点操作，可供同一管理端的多个集群复用。`web status` 的 `manager` 显示归属地址，访问 Agent 首页会跳转到该地址。归属冲突时核对双方的地址和管理目录。
 
-扩容前确认 RS 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
+扩容前确认 Yama 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
 
 ## 风险与验证
+
+- 加盘后用 `cluster show` 核对受管 Oni 的 `membership.node.disks` 与 `membership.reported_disks`。外部 Oni 在 `external_members` 中按 `node.role = "oni"` 和返回的 `node.id` 查找。Oni 仅在内存中模拟盘号，重启后需重新添加。登记和上报均不表示已接入真实设备。
 
 - 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理端的 cluster-sequence.json 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
 - 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。

@@ -4,8 +4,8 @@
 
 DEFINE_bool(pain_yama_create_if_missing, false, "Allow first deployment to initialize an empty catalog directory");
 DEFINE_uint32(pain_yama_cluster_id, 0, "Nonzero cluster number assigned by the deployment manager");
-DEFINE_string(pain_yama_data_path, "data", "RootServer catalog directory");
-DEFINE_string(pain_yama_listen_address, "127.0.0.1:8201", "RootServer (RS) listen address");
+DEFINE_string(pain_yama_data_path, "data", "Yama catalog directory");
+DEFINE_string(pain_yama_listen_address, "127.0.0.1:8201", "Yama listen address");
 DEFINE_int32(pain_yama_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
 DEFINE_int32(pain_yama_heartbeat_timeout_ms, 5000, "Offline threshold for member heartbeats");
 DEFINE_string(pain_yama_log_level, "debug", "Log level");
@@ -24,7 +24,7 @@ int main(int argc, char* argv[]) {
     auto status =
         topology.open(FLAGS_pain_yama_data_path, FLAGS_pain_yama_cluster_id, FLAGS_pain_yama_create_if_missing);
     if (!status.ok()) {
-        LOG(ERROR) << "Cannot open RootServer catalog: " << status;
+        LOG(ERROR) << "Cannot open Yama catalog: " << status;
         return 1;
     }
     pain::yama::YamaServiceImpl yama_service_impl(topology);
