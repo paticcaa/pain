@@ -11,27 +11,62 @@ description: 用 Rinne 控制台或 pctl 管理集群。
 
 ## 第一次部署
 
-按 [README](../../README.md#system-requirements) 准备构建依赖和运行环境。首次构建需要联网。在仓库根目录以运行 Pain 的普通用户执行以下命令。
+按 [README](../../README.md#system-requirements) 安装依赖，在仓库根目录启动本机控制台。
 
 ```bash
 ./z.py install
 export PATH="$PWD/output/bin:$PATH"
-pctl version
-pctl web start --open
+pctl web start --listen 127.0.0.1:8080
 ```
 
-`--open` 会尝试用 `xdg-open` 打开浏览器。无桌面环境时，在内网浏览器打开打印的完整地址。用 `pctl web status` 查看地址，`pctl web stop` 停止控制台。
+```output
+Pain Console  http://127.0.0.1:8080
+```
 
-1. 点击 **创建集群**，填写集群名和机器列表，选择已安装的核心或导入部署包。
-2. 点击 **下一步**，选择部署模板，核对 Yama、Asura 和 Oni 的机器、数量、端口和参数。端口留空时自动分配。点击 **保存配置** 生成可编辑的草稿。
-3. 点击 **部署并启动**。pctl 启动 Yama，注册并启动 Asura 和 Oni，等心跳到齐后完成初始化。关闭浏览器不会取消部署。
-4. 状态显示 **运行中** 后，核对进程数和心跳。点击实例名或 **日志** 查看启动参数、工作目录和日志。
-5. 点击 **创建 Pool**，输入名称，例如 `streams`。等待 **已就绪**，通过 **查看分片** 核对副本和 Leader。把 **接入地址** 和 Pool 名称交给 SDK。
+在本机浏览器打开输出中的地址。**控制台没有登录验证**，请只在受信网络开放。以下四步截图来自同一次单机部署，点击可查看原图。
+
+### 1. 添加本机
+
+点击 **创建集群**，名称填 `dev`。选择 **本机**，地址填 `127.0.0.1`，保留默认安装包，点击 **下一步**。
+
+[![Rinne 创建集群，dev 的机器列表只有本机 127.0.0.1][machine]][machine]
+
+[machine]: ../images/rinne/cn/machine.png
+
+### 2. 确认角色
+
+保留 **均衡部署**，核对 1 个 Yama、3 个 Asura 和 1 个 Oni。端口留空即可自动分配。点击 **保存配置**。
+
+[![角色配置页选中 Asura，数量为 3，三个端口均自动分配][roles]][roles]
+
+[roles]: ../images/rinne/cn/roles.png
+
+### 3. 部署并启动
+
+`dev` 显示 **待部署** 时，点击右侧的 **部署并启动**。关闭浏览器不会取消部署。
+
+[![dev 的待部署状态和右侧的部署并启动按钮][draft-head]][draft-head]
+
+[draft-head]: ../images/rinne/cn/draft-head.png
+
+等 5 个进程都显示 **运行中**，核对 Asura 和 Oni 地址下方的 **心跳正常**。遇到异常，点击对应行的 **日志**。
+
+[![部署完成后 5 个进程都在运行，4 个成员心跳正常，页面下方可以创建 Pool][running]][running]
+
+[running]: ../images/rinne/cn/running.png
+
+### 4. 创建第一个 Pool
+
+在进程表下方点击 **创建 Pool**，[填写名称](pools.md#在-rinne-中创建) `streams`，保留每片 3 个副本。等状态变为 **已就绪**，点击 **查看分片**，再[复制接入地址](pools.md#交给客户端使用)。
+
+[![streams 已就绪，共 12 个分片，每片 3 个副本，右侧可查看分片][pools]][pools]
+
+[pools]: ../images/rinne/cn/pools.png
 
 <details markdown="1">
 <summary>控制台语言、管理目录和异常恢复</summary>
 
-控制台首次打开时按浏览器的语言偏好显示简体中文或英文，未匹配时使用英文。可在顶部导航栏切换 **简体中文** 和 **English**，浏览器会记住选择。切换语言会保留当前集群和筛选条件。
+用 `pctl web status` 查看控制台地址，`pctl web stop` 停止控制台。启动时添加 `--open` 可用 `xdg-open` 打开浏览器。首次访问时按浏览器偏好显示简体中文或英文，之后可在顶部切换语言，集群和筛选条件会保留。
 
 `pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
 
@@ -41,7 +76,7 @@ pctl web start --open
 
 **访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。管理端可以获取和部署可执行程序、读取日志、启停进程、删除集群。工作节点的接口也能在本机安装程序和控制进程。请仅在受信网络开放端口。
 
-仅在本机体验时，使用 `pctl web start --listen 127.0.0.1:8080`，并在机器列表中将本机地址设为 `127.0.0.1`。控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。使用远程机器时请保持管理端地址不变。
+控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。使用远程机器时请保持管理端地址不变。
 
 **数据保留**　Yama 将集群号、成员编号、初始化状态、Pool 分片方案和编号分配进度保存在实例的 `data/` 目录。重启后等待新心跳与选主，再按原路径访问文件。已部署集群缺少目录时会拒绝启动，请恢复原目录及配套的 Asura 数据。单机目录损坏仍会影响服务，Yama 当前没有多副本容灾。
 
@@ -119,7 +154,13 @@ pctl --json cluster show east
 
 在集群详情的最近操作区域点击 **查看详情**，可查看步骤、耗时和完整错误。启动失败时若能读取标准输出，管理端会保留当次 `stdout.log` 末尾最多 40 行、8 KiB，后续重试不会覆盖已记录的事件。
 
-**事件** 按时间倒序显示该集群最近 500 条记录，包括配置变更、远程 pctl 升级、部署或启停步骤与结果、建池、进程健康和心跳变化。可按关键字、级别和实例筛选，点击一行查看详情。进程与事件的筛选条件分别保留。健康和心跳变化在查询集群状态时记录，相同状态不会重复写入。两次查询之间的短暂变化可能无法捕获。命令行用 `pctl --json cluster events dev`，HTTP 接口为 `GET /api/v1/clusters/dev/events`。
+在 **事件** 里把级别切到 **完成**。最新记录在上方，能看到 `dev` 部署完成和 `streams` 创建成功。
+
+[![事件列表按完成筛选，从下到上依次是创建配置、启动服务、初始化集群、部署完成和建池][events]][events]
+
+[events]: ../images/rinne/cn/events.png
+
+列表保留最近 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。健康和心跳变化在查询时记录，两次查询之间的短暂变化可能无法捕获。CLI 用 `pctl --json cluster events dev`，HTTP 用 `GET /api/v1/clusters/dev/events`。
 
 ### 复用部署模板
 
@@ -141,7 +182,11 @@ pctl --json cluster show lab
 
 ### 修改运行时配置
 
-在 **进程管理** 中打开目标实例的更多操作菜单，选择 **运行时配置**。选中参数后可对照当前值、下次启动值和角色值。支持在线调整各服务的日志级别和 brpc 的 `enable_rpcz`、`log_connected`、`log_connection_close`。只有进程实际支持在线修改的参数才可提交。
+在 **进程管理** 打开 `asura-1` 行的更多操作菜单，选择 **运行时配置**。临时排查时，把 `pain_asura_log_level` 改为 `debug`，保留 **持久化到此实例** 未勾选，点击 **应用修改**。
+
+[![asura-1 的日志级别原为 info，新值选 debug，持久化未勾选][settings]][settings]
+
+[settings]: ../images/rinne/cn/settings.png
 
 | 操作 | 生效范围 |
 | --- | --- |
@@ -149,19 +194,70 @@ pctl --json cluster show lab
 | 勾选 **持久化到此实例** 后应用 | 立即生效，并保存为该实例的重启覆盖值。同角色的其他实例、模板和后续扩容均不受影响。 |
 | 点击 **恢复角色值** 后应用 | 恢复角色值，有持久化覆盖时一并清除。 |
 
+用 `pctl --json instance flags asura-1 --cluster dev` 查看参数。日志级别和 brpc 的 `enable_rpcz`、`log_connected`、`log_connection_close` 可在线调整，以 `reloadable` 为准。
+
+在命令行临时修改时，只有 `value` 变为 `debug`，下次启动仍用 `info`。
+
 ```bash
-pctl --json instance flags asura-1 --cluster dev
 pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=debug
+```
+
+```output
+      "role_value": "info",
+      "startup": "info",
+      "value": "debug"
+```
+
+需要重启后继续使用 `warn` 时，加上 `--persist`，核对 `startup` 和 `value`。
+
+```bash
 pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=warn --persist
+```
+
+```output
+      "role_value": "info",
+      "startup": "warn",
+      "value": "warn"
 ```
 
 将角色值配合 `--persist` 提交即可清除该参数的实例覆盖。脚本可同时传入读取时的 `--pid` 和 `--expected`，防止覆盖其他人的修改。pctl 在实例所在机器核验进程身份、更新参数并回读确认。保存失败时会尝试恢复修改前的运行值。操作结果可在 **事件** 中查看。
 
 ## 在线扩容
 
-集群初始化完成、Yama 正常运行后，在 **进程管理** 点击 **扩容**。第一步保留已有机器，按需追加新机器。第二步选择新增 Asura、Oni 的机器、各机新增数量和端口，核对扩容后总数，点击 **添加并启动**。
+### 在本机增加两个实例
 
-命令行使用**扩容后的总数**。下例给上面的 east 集群追加第三台机器并各增加一个 Asura、Oni。新增机器时按原顺序传入完整机器列表。只用原有机器时可省略 `--machine`。
+先确认 `dev` 已初始化，5 个进程都在运行。
+
+```bash
+pctl cluster list
+```
+
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        5/5          127.0.0.1:8201
+```
+
+在 **进程管理** 点击 **扩容**，保留本机，点击 **下一步**。在 Asura 和 Oni 页签各勾选本机，**新增**都填 `1`。核对总数后点击 **添加并启动**。
+
+[![dev 扩容时 Asura 和 Oni 各新增 1 个，扩容后有 1 个 Yama、4 个 Asura、2 个 Oni][scale]][scale]
+
+[scale]: ../images/rinne/cn/scale.png
+
+也可以用命令行完成同一次扩容。`--asuras` 和 `--onis` 填**扩容后的总数**。完成后应看到 `7/7`。
+
+```bash
+pctl cluster scale dev --asuras 4 --onis 2
+pctl cluster list
+```
+
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        7/7          127.0.0.1:8201
+```
+
+### 增加一台远程机器
+
+下例给上面的 east 集群追加第三台机器并各增加一个 Asura、Oni。新增机器时按原顺序传入完整机器列表。只用原有机器时可省略 `--machine`。
 
 ```bash
 pctl cluster scale east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
@@ -174,22 +270,30 @@ pctl 检查端口和远程机器，保存新增配置，向 Yama 注册新成员
 
 ## 从命令行操作
 
+从零部署见[快速开始](quickstart.md)。已有 `dev` 时，先检查初始化状态和 Pool 数量。这里已经创建了 `streams`。
+
 ```bash
-# 只保存配置。若已通过 Web 建好 dev，可以从 show 开始
-pctl cluster create dev
 pctl cluster show dev
-pctl cluster deploy dev
-pctl pool create streams --cluster dev
-pctl pool list --cluster dev
-pctl pool show streams --cluster dev
-pctl cluster list
-pctl instance list --cluster dev
-pctl instance logs asura-2 --cluster dev --tail 80
-pctl instance logs asura-2 --cluster dev --source stdout
-pctl instance stop asura-2 --cluster dev
-pctl instance start asura-2 --cluster dev
-pctl instance restart asura-2 --cluster dev
 ```
+
+```output
+dev   running   127.0.0.1:8201
+Cluster 1   initialized=true   pools=1
+```
+
+| 要做什么 | 命令 |
+| --- | --- |
+| 列出 Pool | `pctl pool list --cluster dev` |
+| [核对 Leader](pools.md#检查是否就绪) | `pctl pool show streams --cluster dev` |
+| 列出实例 | `pctl instance list --cluster dev` |
+| 查看服务日志 | `pctl instance logs asura-2 --cluster dev --tail 80` |
+| 查看启动输出 | `pctl instance logs asura-2 --cluster dev --source stdout` |
+| 停止一个实例 | `pctl instance stop asura-2 --cluster dev` |
+| 启动一个实例 | `pctl instance start asura-2 --cluster dev` |
+| 重启一个实例 | `pctl instance restart asura-2 --cluster dev` |
+
+<details markdown="1">
+<summary>配置、端口和日志的取值规则</summary>
 
 | 操作 | 规则 |
 | --- | --- |
@@ -200,12 +304,23 @@ pctl instance restart asura-2 --cluster dev
 | 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 Asura 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 从原目录恢复成员、盘号和 Pool，重新收集心跳。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
-例如，部署第二个集群之前可修改它的规格。
+</details>
+
+### 复制集群配置
+
+从默认的五进程 `dev` 复制一份配置给 `test`，将 Oni 增加到两个。新集群使用独立的端口和数据目录。
 
 ```bash
 pctl cluster copy dev test
 pctl cluster edit test --asuras 3 --onis 2 --port asura-1=8501
 pctl cluster deploy test
+pctl cluster list
+```
+
+```output-table
+CLUSTER                  STATE          RUNNING      YAMA
+dev                      running        5/5          127.0.0.1:8201
+test                     running        6/6          127.0.0.1:8202
 ```
 
 ### 注册 Oni 和批量加盘
@@ -214,8 +329,20 @@ pctl cluster deploy test
 
 ```bash
 pctl --json add-oni 10.0.0.11:8101 --cluster dev --host host01 --region east --zone a --rack rack01 --disks 0,2,5
+```
+
+```bash
 pctl --json add-disk --cluster dev --oni "$oni_id" --index 0,2,5
+```
+
+等待下一次心跳。下面是给本机受管 Oni（`oni_id=1`）加盘后的实际结果，`registered` 和 `reported` 应一致。
+
+```bash
 pctl cluster show dev
+```
+
+```output
+Oni 1   127.0.0.1:8101   registered=[0,2,5]   reported=[0,2,5]
 ```
 
 `--host` 标识主机。`--region`（地域）、`--zone`（可用区）和 `--rack`（机架）均可省略，未填表示未知。同一集群内，相同主机名的 Oni 须使用一致的位置标签。可用 `pctl --json cluster show dev` 查看各 Oni 的 `node` 字段。当前只登记位置，暂不参与放置。
@@ -235,6 +362,11 @@ pctl pool create tables --cluster dev --split-key /db/t100/ --split-key /db/t200
 pctl pool create scratch --cluster dev --replicas 1
 ```
 
+```output
+tables   2   ready=true   partitions=3   replicas=3
+scratch   3   ready=true   partitions=12   replicas=1
+```
+
 `--split-key` 可重复指定，要求严格递增。N 个分界键产生 N+1 个左闭右开的分片。边界上的路径属于右侧分片。就绪检查和客户端配置见[管理 Pool](pools.md)。
 
 Yama 先持久化放置方案，按心跳下发缺失的分片。每组都收到多数副本的有效心跳且恰好一个副本报告 Leader 时，`ready` 为真。创建命令等待就绪，超时后可通过 `pool show` 检查各组的 `peers`、`active_peers` 与 `leader`。使用相同名称和参数重试会复用原方案。同名但副本数或分界键不同会返回冲突。单个进程管理的分片数和 Leader 数可以不同。
@@ -248,8 +380,15 @@ Yama 先持久化放置方案，按心跳下发缺失的分片。每组都收到
 ```bash
 pctl cluster stop test --confirm test
 pctl cluster show test
-# 如需保留并再次使用，执行 pctl cluster start test
-# 确认不再需要该集群时才执行下一行
+```
+
+```output
+test   stopped   127.0.0.1:8202
+```
+
+如需继续使用，执行 `pctl cluster start test`。**只有确认不再需要配置、数据和日志时才执行删除命令。**
+
+```bash
 pctl cluster delete test --confirm test
 ```
 

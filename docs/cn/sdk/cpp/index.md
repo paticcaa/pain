@@ -36,7 +36,23 @@ SDK 不会自动修改进程的 OpenTelemetry 配置。应用已有 TracerProvid
 
 ## 指定接入地址
 
-在管理机执行 `pctl --json cluster show dev`，读取 `data.endpoint`，或在 Rinne 集群详情中复制接入地址。将下面的地址换成实际值。使用尚未创建的路径和一个已就绪的 Pool。
+在 Rinne 的 `dev` 详情页，点击地址旁的复制图标。
+
+[![在 dev 下方复制 Yama 的接入地址 127.0.0.1:8201][address]][address]
+
+[address]: ../../../images/rinne/cn/address.png
+
+也可以在管理机运行下面的命令，第一行末尾就是接入地址。
+
+```bash
+pctl cluster show dev
+```
+
+```output
+dev   running   127.0.0.1:8201
+```
+
+将命令中的地址换成你的接入地址。选择已就绪的 Pool 和一条新路径。若已完成[快速开始](../../quickstart.md#创建并重新打开-stream)，请加上 `--pain_demo_create=false`。
 
 ```bash
 build/debug+asan/bin/pain_demo \
@@ -45,9 +61,13 @@ build/debug+asan/bin/pain_demo \
   --pain_demo_path=/db/t042/wal
 ```
 
-示例只操作 Stream 的元数据。SDK 的 `Append` 和 `Read` 尚未实现，调用时会通过 `pain::Controller` 返回 `PAIN_ERR_UNIMPLEMENTED`。
+```output
+opened streams /db/t042/wal file_id=00000001000000010000050000000001
+```
 
-再次打开同一路径时添加 `--pain_demo_create=false`。无需先创建父目录。示例将 `FileStream::file_id()` 返回的 16 字节编号显示为 32 位十六进制字符串。重新打开同一文件沿用原编号，删除后重建同名文件会得到新编号。
+无需先创建父目录。`file_id` 是 `FileStream::file_id()` 返回的 16 字节编号，以 32 位十六进制显示。重新打开同一文件沿用原编号，删除后重建同名文件会得到新编号。
+
+示例只操作 Stream 的元数据。SDK 的 `Append` 和 `Read` 尚未实现，调用时会通过 `pain::Controller` 返回 `PAIN_ERR_UNIMPLEMENTED`。
 
 ### 解析对象 ID
 

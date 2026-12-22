@@ -196,6 +196,15 @@ class PublishedSite(unittest.TestCase):
                 blocks = self.pages[OUTPUT / lang / guide / "index.html"].code
                 self.assertIn(examples[language][0], blocks[language])
 
+    def test_quickstart_commands_and_output(self):
+        cn, en = (self.pages[OUTPUT / lang / "quickstart/index.html"].code for lang in ("cn", "en"))
+        self.assertEqual(cn, en)
+        self.assertEqual(len(cn["bash"]), len(cn["output"]) + len(cn["output-table"]))
+        opened = [line for block in cn["output"] for line in block.splitlines() if line.startswith("opened ")]
+        self.assertEqual(len(opened), 2)
+        self.assertRegex(opened[0], r"^opened streams /db/t042/wal file_id=[0-9a-f]{32}$")
+        self.assertEqual(opened[0], opened[1])
+
     def test_same_signatures_and_examples_in_both_languages(self):
         signatures = [entry.signature for entry in entries() if entry.signature]
         self.assertTrue(signatures)

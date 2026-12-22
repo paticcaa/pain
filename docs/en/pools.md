@@ -11,35 +11,75 @@ Each pool has its own namespace. The same path in two pools refers to two differ
 
 ## Choose or create a pool
 
-Start a cluster with the [quickstart](quickstart.md). These commands use the cluster named `dev`. If a suitable pool already exists, skip creation and check its status.
+Deploy `dev` with [Rinne](deployment.md#start-rinne) or the [CLI](quickstart.md#deploy-a-cluster). If `streams` already exists, [check readiness](#check-readiness).
 
-```bash
-pctl --json cluster show dev
-pctl --json pool list --cluster dev
-```
+### Create in Rinne
 
-Check that `data.initialized` is `true`. A new cluster starts with an empty pool list. On the cluster page in Rinne, select **Create pool** and enter `streams`. You can also use the CLI.
+On the `dev` page, select **Create pool**. Enter `streams` and keep three replicas per partition. Check the preview for **12 partitions · 36 replicas**, then select **Create pool**.
+
+[![Create streams on dev with three online Asura instances and three replicas per partition][pool]][pool]
+
+[pool]: ../images/rinne/en/pool.png
+
+### Create from the CLI
 
 ```bash
 pctl pool create streams --cluster dev
-pctl --json pool show streams --cluster dev
 ```
 
-The defaults require at least three online Asura instances. For a test cluster with one Asura, use `pctl pool create scratch --cluster dev --replicas 1`. A single replica cannot tolerate an instance failure.
+```output
+streams   1   ready=true   partitions=12   replicas=3
+```
+
+The defaults require three online Asura instances. With only one Asura, use `pctl pool create scratch --cluster dev --replicas 1` for testing. A single replica cannot tolerate an instance failure.
 
 ## Check readiness
 
-Wait for **Ready** in Rinne or `data.ready` to be `true` in the output of `pool show`. After a timeout, query the existing pool first. Repeating creation with the same name and configuration reuses the pool. Changing replica count or split keys for that name causes a conflict.
+Look for **Ready** on the `streams` row. Clients can now connect. Select **View partitions** and check for one leader per partition.
 
-If the pool stays pending, check the following.
+[![The streams row shows Ready with View partitions on the right][pools]][pools]
 
-1. Run `pctl cluster show dev` and confirm the Asura instances are running and sending heartbeats.
-2. In Rinne, select **View partitions** or inspect `data.partitions`. Compare `peers` with `active_peers` for each entry and check that `leader` is present.
-3. Inspect logs for any missing instances, for example with `pctl instance logs asura-1 --cluster dev --tail 80`. After recovery, check the pool again.
+[pools]: ../images/rinne/en/pools.png
+
+<details markdown="1">
+<summary>See the replicas and leaders for all 12 partitions</summary>
+
+[![The partition window shows three replicas and one marked leader for each of the 12 partitions][partitions]][partitions]
+
+[partitions]: ../images/rinne/en/partitions.png
+
+</details>
+
+Run `pool show` in a terminal. In this run, the first partition had three active replicas and its leader was `127.0.0.1:8001`. Leaders can change after an election.
+
+```bash
+pctl pool show streams --cluster dev
+```
+
+```output-table
+streams   1   ready=true   partitions=12   replicas=3
+ID       RANGE                    LEADER                  ACTIVE   PEERS
+1 [−∞, /3)                 127.0.0.1:8001          3        ["127.0.0.1:8001","127.0.0.1:8002","127.0.0.1:8003"]
+```
+
+<details markdown="1">
+<summary>If creation times out or the pool stays pending</summary>
+
+1. Check `pctl pool list --cluster dev` first. Repeating creation with the same name and configuration reuses the pool. Changing the replica count or split keys for that name causes a conflict.
+2. Run `pctl cluster show dev` to check Asura processes and heartbeats. In `pctl --json pool show streams --cluster dev`, compare `peers` with `active_peers` in `data.partitions` and look for missing `leader` values.
+3. Inspect logs for the affected instance, for example with `pctl instance logs asura-1 --cluster dev --tail 80`. After recovery, check again for `data.ready` to become `true`.
+
+</details>
 
 ## Connect a client
 
-Copy **Endpoint** from Rinne or read `data.endpoint` in `pctl --json cluster show dev`. Give the client this endpoint and the pool name. The client must also be able to reach the Asura addresses. A loopback endpoint works only for local clients.
+Select the copy icon beside the address under `dev`. This example passes the Yama endpoint `127.0.0.1:8201` and pool name `streams` to the SDK.
+
+[![The copy icon next to the Yama endpoint 127.0.0.1:8201 under dev][address]][address]
+
+[address]: ../images/rinne/en/address.png
+
+Scripts can read `data.endpoint` from `pctl --json cluster show dev`. Clients must also reach all Asura addresses. A loopback endpoint works only for local clients.
 
 Use the [C++ example](sdk/cpp/index.md) to open an existing pool. Applications can also create a pool with [FileSystem::create_pool](sdk/cpp/api.md#filesystemcreate_pool).
 
