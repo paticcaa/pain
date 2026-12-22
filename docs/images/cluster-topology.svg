@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 640 180" fill="#172c3b" font-family="system-ui, sans-serif" font-weight="600" text-anchor="middle">
+  <style>text { font-size: 16px } @media (max-width: 480px) { text { font-size: 23px } }</style>
+  <defs>
+    <g id="server" stroke-linejoin="round">
+      <path d="M-24 0 0 12 24 0v12L0 24l-24-12z" fill="#21495b"/>
+      <path d="M-24 0 0 12v12l-24-12z" fill="#3c7286"/>
+      <path d="M-24 0 0-12 24 0 0 12z" fill="#aed5e1" stroke="#568ea0"/>
+      <path d="m-18 9 6 3m3 1.5 2 1" stroke="#a1ffe1" stroke-width="2.5"/>
+    </g>
+    <g id="asura">
+      <use xlink:href="#server" y="105"/>
+      <use xlink:href="#server" y="89"/>
+    </g>
+  </defs>
+  <rect width="640" height="180" rx="10" fill="#f5f8fa"/>
+  <path d="M320 47V63M92 79V71Q92 63 100 63H540Q548 63 548 71V82M244 63V79M396 63V79"
+        stroke="#539c9b" stroke-width="2" fill="none"/>
+  <rect x="246" y="10" width="148" height="40" rx="9" fill="#142d3a"/>
+  <path d="m268 24 13-6 13 6-13 6z" fill="#62e0be"/>
+  <path d="m268 27 12 6v12l-12-6z" fill="#14a88c"/>
+  <path d="m282 33 12-6v9l-12 6z" fill="#bef8e6"/>
+  <text x="339" y="31" dominant-baseline="central" fill="white">Yama</text>
+  <use xlink:href="#asura" x="92"/>
+  <use xlink:href="#asura" x="244"/>
+  <use xlink:href="#asura" x="396"/>
+  <g transform="translate(548 90)" stroke="#107e70" stroke-width="1.5">
+    <path d="M-23 0v29a23 9 0 0 0 46 0V0" fill="#52ceb1"/>
+    <path d="M-23 10a23 9 0 0 0 46 0M-23 20a23 9 0 0 0 46 0" fill="none"/>
+    <ellipse rx="23" ry="9" fill="#bef8e6"/>
+  </g>
+  <text x="92" y="158">Asura 1</text>
+  <text x="244" y="158">Asura 2</text>
+  <text x="396" y="158">Asura 3</text>
+  <text x="548" y="158">Oni</text>
+</svg>

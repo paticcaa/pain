@@ -5,7 +5,9 @@ description: Create a pool, check its status and get the endpoint.
 
 # Manage pools
 
-Each pool has a separate namespace for stream paths. Two pools in one cluster can each contain a stream called `/db/t042/wal`. Give clients both the cluster endpoint and the pool name.
+Each pool has its own namespace. The same path in two pools refers to two different streams.
+
+![In the dev cluster, the streams and archive pools each have a stream named /db/t042/wal.](../images/pool-paths.svg)
 
 ## Choose or create a pool
 

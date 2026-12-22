@@ -5,7 +5,15 @@ description: Start a local cluster and create your first stream.
 
 # Quickstart
 
-Deploy a local cluster named `dev`, create a pool called `streams` and use the C++ SDK to create and reopen a stream.
+Start a local cluster with pctl, then create and reopen a stream with the C++ SDK.
+
+<div class="flow" markdown="1">
+
+1. [**Deploy a cluster** `dev`](#deploy-a-cluster)
+2. [**Create a pool** `streams`](#create-a-pool)
+3. [**Open a stream** `/db/t042/wal`](#create-and-reopen-a-stream)
+
+</div>
 
 ## Prepare the host
 
@@ -22,7 +30,7 @@ The install step builds optimized management and core binaries. The demo builds 
 
 ## Deploy a cluster
 
-Use an unused cluster name. If `dev` already exists, choose another name and replace `dev` in every command. Binding to loopback keeps the services on this machine.
+Binding to loopback keeps the services on this machine. If `dev` already exists, use a new name in every command.
 
 ```bash
 pctl cluster create dev --machine 127.0.0.1

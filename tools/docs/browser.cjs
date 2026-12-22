@@ -23,33 +23,68 @@ async function verify(browser, width, en) {
   });
   const prefix = en ? 'en/' : 'cn/';
   async function check(name) {
+    await page.evaluate(() => Promise.all([document.fonts.ready, ...Array.from(document.images, img => img.decode())]));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name);
     const language = await page.locator('html').getAttribute('lang');
+    assert.equal(await page.locator('.languages [aria-current]').getAttribute('lang'), language);
+    if (['home', 'deployment', 'pools'].includes(name)) {
+      assert.ok(await page.locator('main img').evaluate(img => img.alt && img.width > 0), name);
+    }
+    if (name === 'sdk' || name === 'guide') {
+      const steps = page.locator('.flow code');
+      assert.equal(await steps.count(), 3);
+      assert.ok(await steps.evaluateAll(items => items.every(item =>
+        item.clientHeight < 2 * parseFloat(getComputedStyle(item).lineHeight) && item.scrollWidth <= item.clientWidth)));
+    }
     if (screenshots) {
       const path = join(screenshots, `${language === 'en' ? 'en' : 'cn'}-${width}-${name}.png`);
       await page.screenshot({path, fullPage: name === 'home'});
     }
   }
+  async function checkCopy(block) {
+    const source = await block.locator('code').textContent();
+    await block.locator('button').click();
+    await page.waitForFunction(() => document.getElementById('feedback').textContent);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), source.trimEnd());
+  }
+  async function checkHighlight(code, language) {
+    assert.equal(await code.getAttribute('class'), 'language-' + language);
+    const colors = await code.evaluate(el => new Set(Array.from(el.children, token => getComputedStyle(token).color)).size);
+    assert.ok(colors > 1, language);
+  }
   await page.goto(site + (en ? 'en/' : ''));
   await check('home');
   assert.match(await page.locator('.language').innerText(), en ? /中文/ : /EN|English/);
+  const example = page.locator('.examples .code-block:visible');
+  for (const language of ['cpp', 'bash', 'cmake']) {
+    if (language !== 'cpp') await page.locator(`label[for="${language}"]`).click();
+    await checkHighlight(example.locator('code'), language);
+  }
+  await page.keyboard.press('ArrowLeft');
+  assert.match(await example.innerText(), /pctl version/);
+  await checkCopy(example);
   for (const [path, name] of [
     ['deployment/', 'deployment'], ['pools/', 'pools'], ['sdk/', 'sdk'], ['sdk/cpp/', 'example']
   ]) {
     await page.locator(`.guides a[href$="${path}"]`).click();
     await page.waitForURL(site + prefix + path);
     await check(name);
+    if (name === 'deployment' && !en) {
+      await checkHighlight(page.locator('.language-json'), 'json');
+      assert.match(await page.locator('.language-text').textContent(), /packages\/<sha256>\//);
+      const details = page.locator('article details:not(.local-toc)');
+      await details.locator('summary').click();
+      assert.ok(await details.locator('p').first().isVisible());
+    }
     await page.locator('.brand').click();
     await page.waitForURL(site + (en ? 'en/' : ''));
   }
   await page.locator('.actions a').last().click();
   await page.waitForURL(site + prefix + 'sdk/cpp/api/');
   await check('api');
-  const signature = page.locator('#filesystemcreate + pre');
-  const declaration = await signature.locator('code').textContent();
-  await signature.locator('button').click();
-  await page.waitForFunction(() => document.getElementById('feedback').textContent);
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), declaration.trimEnd());
+  const signature = page.locator('#filesystemcreate + .code-block');
+  assert.equal(await signature.locator('.code-bar').innerText(), 'C++');
+  await checkCopy(signature);
   await page.keyboard.press('/');
   await page.locator('#search input').fill('open_pool');
   await page.waitForSelector('.results a');
@@ -67,6 +102,8 @@ async function verify(browser, width, en) {
   }
   await page.waitForURL('**/quickstart/');
   await check('guide');
+  await page.locator('.flow a').last().click();
+  assert.match(await page.locator('h2:target').innerText(), /stream/i);
   await page.locator('.brand').click();
   await page.waitForURL(site + (en ? '' : 'en/'));
   await page.locator('#search-button').click();
@@ -83,7 +120,7 @@ async function main() {
   if (screenshots) mkdirSync(screenshots, {recursive:true});
   const browser = await chromium.launch({executablePath:process.env.DOCS_BROWSER_EXECUTABLE});
   try {
-    for (const width of [1440, 390, 768, 320]) {
+    for (const width of [1440, 390, 768, 320, 1121]) {
       for (const en of [false, true]) await verify(browser, width, en);
     }
   } finally {

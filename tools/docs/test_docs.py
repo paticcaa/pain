@@ -1,5 +1,6 @@
 """Regression tests for the generated reference and the published project paths."""
 
+from collections import defaultdict
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -124,8 +125,8 @@ class Page(HTMLParser):
         super().__init__()
         self.ids = set()
         self.links = []
-        self.cpp = []
-        self.in_cpp = False
+        self.code = defaultdict(list)
+        self.language = None
         self.feed(path.read_text())
         self.close()
 
@@ -138,17 +139,17 @@ class Page(HTMLParser):
                 self.links.append(attrs[key])
         if tag == "path" and not attrs.get("d"):
             raise AssertionError("Missing Rinne icon")
-        if tag == "code" and attrs.get("class") == "language-cpp":
-            self.in_cpp = True
-            self.cpp.append("")
+        if tag == "code" and attrs.get("class", "").startswith("language-"):
+            self.language = attrs["class"].removeprefix("language-")
+            self.code[self.language].append("")
 
     def handle_data(self, data):
-        if self.in_cpp:
-            self.cpp[-1] += data
+        if self.language:
+            self.code[self.language][-1] += data
 
     def handle_endtag(self, tag):
         if tag == "code":
-            self.in_cpp = False
+            self.language = None
 
 
 class PublishedSite(unittest.TestCase):
@@ -183,6 +184,17 @@ class PublishedSite(unittest.TestCase):
         for lang in ("cn", "en"):
             self.assertFalse((OUTPUT / lang / "contributing").exists())
             self.assertFalse((OUTPUT / lang / "cluster-and-pools").exists())
+            # Search must still match source containing punctuation across highlighted tokens.
+            self.assertTrue(any(item["location"].startswith(f"{lang}/sdk/cpp/#")
+                                and "pain::FileSystem::create(" in item["text"] for item in docs))
+
+    def test_home_examples_match_guides(self):
+        for lang, home in [("cn", OUTPUT), ("en", OUTPUT / "en")]:
+            examples = self.pages[home / "index.html"].code
+            self.assertEqual(list(examples), ["cpp", "bash", "cmake"])
+            for language, guide in [("bash", "quickstart"), ("cmake", "sdk/cpp")]:
+                blocks = self.pages[OUTPUT / lang / guide / "index.html"].code
+                self.assertIn(examples[language][0], blocks[language])
 
     def test_same_signatures_and_examples_in_both_languages(self):
         signatures = [entry.signature for entry in entries() if entry.signature]
@@ -193,8 +205,9 @@ class PublishedSite(unittest.TestCase):
         for lang in ("cn", "en"):
             folder = OUTPUT / lang / "sdk/cpp"
             page = self.pages[folder / "api/index.html"]
-            self.assertEqual([block.strip() for block in page.cpp], signatures)
-            self.assertEqual([block.strip() for block in self.pages[folder / "index.html"].cpp], snippets)
+            self.assertEqual([block.strip() for block in page.code["cpp"]], signatures)
+            example = self.pages[folder / "index.html"]
+            self.assertEqual([block.strip() for block in example.code["cpp"]], snippets)
 
 
 if __name__ == "__main__":

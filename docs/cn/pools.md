@@ -5,7 +5,9 @@ description: 创建 Pool、检查状态并获取接入地址。
 
 # 管理 Pool
 
-Pool 为应用提供独立的路径空间。同一个集群内，两个 Pool 可以各有一条名为 `/db/t042/wal` 的 Stream。客户端需要集群接入地址和 Pool 名称。
+每个 Pool 有独立的路径空间。同一路径在两个 Pool 中指向不同的 Stream。
+
+![dev 集群中，streams 和 archive 两个 Pool 各有一条名为 /db/t042/wal 的 Stream](../images/pool-paths.svg)
 
 ## 选择或创建 Pool
 

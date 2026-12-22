@@ -10,7 +10,7 @@ document.addEventListener('click', event => {
 
 const feedback = document.querySelector('#feedback');
 let timer;
-for (const block of document.querySelectorAll('article pre')) {
+for (const block of document.querySelectorAll('.code-block')) {
   const copy = document.querySelector('#copy').content.firstElementChild.cloneNode(true);
   copy.addEventListener('click', async () => {
     try {
@@ -22,7 +22,7 @@ for (const block of document.querySelectorAll('article pre')) {
     clearTimeout(timer);
     timer = setTimeout(() => { feedback.textContent = ''; }, 2000);
   });
-  block.append(copy);
+  block.querySelector('.code-bar').append(copy);
 }
 for (const link of document.querySelectorAll('.source')) {
   link.append(document.querySelector('#external').content.cloneNode(true));
