@@ -27,7 +27,7 @@ Pain Console  http://127.0.0.1:8080
 
 ### 1. 添加本机
 
-点击 **创建集群**，名称填 `dev`。选择 **本机**，地址填 `127.0.0.1`，保留默认安装包，点击 **下一步**。
+点击 **创建集群**，名称填 `dev`。选择 **本机**，地址填 `127.0.0.1`，保留默认安装包，点击 **准备机器并继续**。本机的 pctl daemon 就绪后会自动进入角色配置。
 
 [![Rinne 创建集群，dev 的机器列表只有本机 127.0.0.1][machine]][machine]
 
@@ -118,7 +118,7 @@ pctl --json package list
 
 ### 管理 daemon
 
-保存配置只写管理目录。部署、启动集群或扩容时，pctl 按需启动本机 daemon。只用 CLI 可以完成整个流程。管理机 daemon 默认选用 `127.0.0.1` 上的空闲端口，提供健康检查。Web 需要单独启动。
+准备机器时，pctl 会启动或复用管理机 daemon。部署、启动集群和扩容前还会重新检查。只用 CLI 可以完成整个流程。管理机 daemon 默认选用 `127.0.0.1` 上的空闲端口，提供健康检查。Web 需要单独启动。
 
 ```bash
 pctl daemon start
@@ -126,19 +126,29 @@ pctl --json daemon status
 pctl daemon stop
 ```
 
-运行时，`status` 返回 `role`、`pid`、`url`、`healthy` 和 `manager_id`。管理机的角色为 `manager`，远程节点为 `agent`。管理端 ID 在首次保存集群配置或启动管理机 daemon 时生成。请将 `PCTL_HOME/catalog-id.json` 和集群配置一起保留。ID 用于核对归属，接口仍须限制在受信网络。
+运行时，`status` 返回 `role`、`pid`、`url`、`healthy` 和 `manager_id`。管理机的角色为 `manager`，远程节点为 `agent`。首次启动管理机 daemon 时会生成管理端 ID，单独准备机器也会触发这一步。请将 `PCTL_HOME/catalog-id.json` 和集群配置一起保留。ID 用于核对归属，接口仍须限制在受信网络。
 
 ### 跨机器部署
 
-例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
+例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。准备时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
 
-保存草稿不会连接远程 pctl。执行部署、集群启动或扩容时，管理机会检查分配了实例的目标机。
+**准备机器并继续** 会检查列表里的每一台机器，包括还没分配角色的机器。全部就绪后才能配置角色。某台机器失败时，查看该行的原因并修复，点击 **重试失败项**。返回上一步保留结果。取消向导后，已启动的 daemon 可供后续集群复用。
+
+**行为变更**　创建、编辑和复制集群草稿时会再次准备全部目标机，可能通过 SSH 安装或启动远程 Agent。脚本也可以单独准备机器，无需部署包。准备本身不会分配集群号，也不会启动 Yama、Asura 或 Oni。
+
+```bash
+pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080
+```
+
+`--machine` 可重复，单独的地址表示本机，带端口的地址表示远程 Agent。先校验整批地址、网络和端口。成功时 `data.machines` 按输入顺序返回结果。部分失败时命令以非零状态退出，`error.machines` 中每项的 `ready` 表示是否成功，失败项带有 `error`。可只重试失败的地址。每台机器以固定 IPv4 登记，已登记的部署方式和 pctl 端口必须一致。
+
+管理机按以下规则准备远端。
 
 - 归属于当前管理端且构建一致的 Agent 可直接复用。构建不同时，先核对自动安装目录并请求升级确认。其他管理端的 Agent、独立控制台或无法核实的服务保留原状。
 - 如果目标端口拒绝连接，管理机通过 OpenSSH 检查远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/`。首次安装时复制并启动当前 pctl。已停止的同构建 Agent 会直接启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
 - 需要自动安装或升级时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装或升级程序。
 
-下例将 Yama、两个 Asura 和一个 Oni 放在管理端，另一个 Asura 和一个 Oni 放在远程机器。`--machine` 可重复，单独的机器地址表示本机，`机器地址:端口` 表示远程 pctl。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
+下例将 Yama、两个 Asura 和一个 Oni 放在管理端，另一个 Asura 和一个 Oni 放在远程机器。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
 
 ```bash
 pctl cluster create east --machine 10.0.0.11 --machine 10.0.0.12:8080 \
@@ -163,11 +173,11 @@ pctl --home "$PWD" --json daemon status
 
 管理端用可执行文件的 SHA-256 区分构建，版本号相同也可能需要升级。更换管理机上的 pctl 后，分别重启正在使用的 daemon 和 Web，再刷新浏览器。运行中的服务使用启动时的程序。
 
-点击 **部署并启动**、**重试部署**、**启动集群** 或 **添加并启动** 时，如果发现不同构建，Rinne 会列出管理端 ID、目标构建和受影响的机器。取消会保留原配置和正在填写的扩容方案。确认后，管理端逐台备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
+准备机器、保存草稿、部署、启动或扩容时，如果发现不同构建，Rinne 会列出管理端 ID、目标构建和受影响的机器。取消会保留原配置和当前表单。确认后，管理端在每台受影响的机器上备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
 
 - 只升级归属相符的 Agent。升级不会移动部署目录。已停止的部署仍然预留端口，遇到端口冲突时请核对部署和端口分配。
-- 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序和 `settings.json`。在 **事件** 中点击升级记录可查看备份路径。单台机器切换失败时尝试恢复该机原有程序、配置和运行状态。已成功升级的机器保留新构建。
-- CLI 或 HTTP 返回 `confirmation_required` 且 `error.impact.kind` 为 `upgrade_agents` 时，先核对 `error.impact.agents` 和目标构建。确认后对同一命令追加 `--confirm <error.confirm 的值>`，或在原 HTTP 请求体中添加 `confirm` 字段。升级清单变化时重新核对，不能用集群名代替确认值。
+- 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序和 `settings.json`。`machine prepare` 在对应机器的 `backup` 字段返回备份路径。部署、启动或扩容时发生的升级也能在集群 **事件** 中查看。单台机器切换失败时尝试恢复该机原有程序、配置和运行状态。已成功升级的机器保留新构建。
+- CLI 或 HTTP 返回 `confirmation_required` 且 `error.impact.kind` 为 `upgrade_agents` 时，先核对 `error.impact.agents` 和目标构建。确认后对同一命令追加 `--confirm <error.confirm 的值>`，或在原 HTTP 请求体中添加 `confirm` 字段。确认值只适用于该操作和当次检查到的构建。操作或升级清单变化时须重新核对。
 
 ### 操作详情与事件
 
@@ -256,7 +266,7 @@ CLUSTER                  STATE          RUNNING      YAMA
 dev                      running        5/5          127.0.0.1:8201
 ```
 
-在 **进程管理** 点击 **扩容**，保留本机，点击 **下一步**。在 Asura 和 Oni 页签各勾选本机，**新增**都填 `1`。核对总数后点击 **添加并启动**。
+在 **进程管理** 点击 **扩容**，保留本机，点击 **准备机器并继续**。在 Asura 和 Oni 页签各勾选本机，**新增**都填 `1`。核对总数后点击 **添加并启动**。
 
 [![dev 扩容时 Asura 和 Oni 各新增 1 个，扩容后有 1 个 Yama、4 个 Asura、2 个 Oni][scale]][scale]
 
@@ -515,6 +525,7 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 ```text
 $PCTL_HOME/
   catalog-id.json        管理端 ID，供远程 Agent 核对归属
+  machines/<IPv4>/prepared.json  机器地址、pctl 端口和上次准备成功的时间
   daemon/                守护进程设置、PID 记录和启动日志
   web/                   控制台设置、PID 记录和启动日志
   packages/<sha256>/     管理端保存的已导入部署包

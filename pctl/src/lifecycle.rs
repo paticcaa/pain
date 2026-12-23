@@ -414,16 +414,16 @@ impl Operation<'_> {
                 )));
             }
         }
-        crate::daemon::ensure(store)?;
-        if entry
-            .config
-            .instances
-            .iter()
-            .any(|i| entry.config.remote(i).is_some())
-        {
+        if entry.config.machines.iter().any(|m| m.remote().is_some()) {
             self.step(Step::Bootstrap)?;
-            node::preflight(entry, &entry.config.instances, action.name(), confirmation)?;
         }
+        node::preflight(
+            store,
+            entry,
+            &entry.config.instances,
+            action.name(),
+            confirmation,
+        )?;
         self.step(Step::Install)?;
         core::install(entry, store)?;
         store.refresh_targets()?;
@@ -591,7 +591,6 @@ pub fn scale(
             "Initialize the cluster before scaling".into(),
         ));
     }
-    crate::daemon::ensure(store)?;
     // Offline external registrations still own their endpoints.
     let registered = topology.nodes.iter().map(|m| m.node.endpoint);
     let added = store.expand(&mut entry, layout, registered, confirmation)?;

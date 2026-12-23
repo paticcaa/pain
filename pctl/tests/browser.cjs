@@ -175,7 +175,7 @@ async function verify(page) {
       await page.setViewportSize({width,height:844});
       await settle();
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .snowui-dialog[data-open=true] .dialog-body, .log-panel, .detail-body')].filter(el =>
+        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
@@ -346,15 +346,18 @@ async function verify(page) {
     assert.equal(await height('.snowui-dialog .snowui-input'),44);
     assert.equal(await height('.dialog-foot .snowui-button[type=submit]'),36);
     await name.fill('bad name');
-    await button('Next',modal).click();
+    await button('Prepare and continue',modal).click();
     assert.match(await name.evaluate(input => input.validationMessage), /Use letters/);
     await name.fill('dev');
     await modal.locator('input[name=host]').fill('127.invalid');
-    await button('Next',modal).click();
+    await button('Prepare and continue',modal).click();
     await modal.getByText(/Enter a machine IPv4/).waitFor();
     await shot('create-en');
+    await checkMobile();
+    await shot('mobile-create-en');
+    await page.setViewportSize({width:1360,height:900});
     await machine(first);
-    await button('Next',modal).click();
+    await button('Prepare and continue',modal).click();
     await roleTab('oni').click();
     assert.equal(await selected(roleField('oni','pain_oni_store')),'memory://');
     await modal.locator('#role-oni').getByText('Log level',{exact:false}).waitFor();
@@ -377,15 +380,38 @@ async function verify(page) {
     await button('创建集群').click();
     await modal.locator('input[name=name]').fill('dev');
     await modal.locator('input[name=host]').fill('127.invalid');
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
     await modal.getByText(/请输入机器的 IPv4/).waitFor();
     await machine(first);
     await machine(second,true);
     await modal.locator('input[name=host]').last().fill(first.name || first.host);
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
     await modal.getByText(/已在列表中/).waitFor();
     await modal.locator('input[name=host]').last().fill(second.name || second.host);
-    await button('下一步',modal).click();
+    if (workers.length) {
+      // A different service on the agent port must block placement, not overwrite the host.
+      workers[0].daemon('stop');
+      const other = http.createServer((_,res) => res.end('other'));
+      await new Promise(resolve => other.listen(Number(second.port),second.host,resolve));
+      try {
+        await button('准备机器并继续',modal).click();
+        await modal.locator('.machine[data-state=failed]').getByText(/准备失败/).waitFor();
+        assert(await modal.locator('#roles-step').isHidden());
+        assert.equal(await modal.locator('#machine-summary').textContent(),'1/2 台已就绪');
+        await shot('machine-failure');
+        await checkMobile();
+        await modal.locator('.machine[data-state=failed]').scrollIntoViewIfNeeded();
+        await shot('mobile-machine-failure');
+      } finally {
+        await new Promise(resolve => other.close(resolve));
+      }
+      await page.setViewportSize({width:1440,height:960});
+      const retry = page.waitForRequest('**/api/v1/machines/prepare');
+      await button('重试失败项',modal).press('Enter');
+      assert.deepEqual((await retry).postDataJSON().machines,[{host:second.host,pctl_port:Number(second.port)}]);
+    } else {
+      await button('准备机器并继续',modal).click();
+    }
     await modal.locator('#roles-step').waitFor();
     assert.equal(await modal.locator('[role=tabpanel]:visible').count(),1);
     const radios = modal.locator('#role-yama .snowui-radio');
@@ -435,7 +461,9 @@ async function verify(page) {
     await heartbeat.fill('1000');
     await choose(roleField('asura','pain_asura_log_level'),'warn');
     await button('上一步',modal).click();
-    await button('下一步',modal).click();
+    assert.equal(await modal.locator('.machine[data-state=ready]').count(),2);
+    await shot('machines-ready');
+    await button('继续配置角色',modal).click();
     assert.equal(await selected(roleField('asura','pain_asura_log_level')),'warn');
     await button('另存为模板',modal).click();
     await modal.locator('#template-name').fill('双机部署');
@@ -527,7 +555,8 @@ async function verify(page) {
       }
     }
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
+    await modal.locator('#roles-step').waitFor();
     assert.deepEqual(await roleCounts(),['1','3','1']);
     await modal.locator('#template').click();
     assert(await page.getByRole('option',{name:/双机部署/}).isDisabled());
@@ -540,7 +569,7 @@ async function verify(page) {
     await button('上一步',modal).click();
     await machine(second,true);
     await shot('machines');
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
     await choose(modal.locator('#template'),'2');
     await roleTab('asura').click();
     await choose(roleField('asura','pain_asura_log_level'),'info');
@@ -570,7 +599,7 @@ async function verify(page) {
     await page.locator('.page-title .menu button').click();
     await option('编辑配置').click();
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
     await roleTab('asura').click();
     assert.equal(await snapshot.inputValue(),'60');
     assert.equal(await selected(roleField('asura','pain_asura_log_level')),'info');
@@ -909,7 +938,18 @@ async function verify(page) {
     await checkMobile();
     await shot('mobile-machines');
     await page.setViewportSize({width:1440,height:960});
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
+    if (workers.length) {
+      const approval = page.locator('#confirmation');
+      await button('升级并继续准备',approval).waitFor();
+      await shot('scale-prepare-upgrade');
+      await page.keyboard.press('Escape');
+      await approval.waitFor({state:'hidden'});
+      assert(await modal.locator('#roles-step').isHidden());
+      assert.equal(await modal.locator('input[name=host]').last().inputValue(),third.host);
+      await button('准备机器并继续',modal).click();
+      await button('升级并继续准备',approval).click();
+    }
     await button('添加并启动',modal).click();
     await modal.getByText(/请至少新增/).waitFor();
     const local = modal.locator('input[name="asura-hosts"][value="0"]');
@@ -937,6 +977,12 @@ async function verify(page) {
     const asuraPort = workers.length ? await port() : 18501;
     await modal.locator('[name="asura-4"]').fill(String(asuraPort));
     await shot('scale-roles');
+    if (workers.length) {
+      // A later change still needs its own approval when saving.
+      workers[1].daemon('stop');
+      appendFileSync(workers[1].program,'changed after preparation');
+      workers[1].daemon('start');
+    }
     await button('添加并启动',modal).click();
     if (workers.length) {
       const approval = page.locator('#confirmation');
@@ -1034,7 +1080,7 @@ async function verify(page) {
     await status('待部署');
     await page.locator('.page-title .menu button').click();
     await option('编辑配置').click();
-    await button('下一步',modal).click();
+    await button('准备机器并继续',modal).click();
     await choose(modal.locator('#template'),'2');
     await button('删除模板',modal).click();
     await button('取消',page.locator('#confirmation')).click();

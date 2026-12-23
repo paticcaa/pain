@@ -258,7 +258,16 @@ td code, td .snowui-link { font: inherit; }
   gap: 12px; align-items: end; background: var(--light); padding: 12px; border-radius: 12px; }
 .machine:has(.mode[value=local]) { grid-template-columns: 24px minmax(130px,1.15fr) minmax(160px,2.8fr) auto; }
 .machine + .machine { margin-top: 8px; }
-#machine-list:not(:has(.mode[value=remote])) ~ .remote-hint { display: none; }
+/* Keep validated fields aligned when SnowUI measures them before a resize. */
+#machines-step .snowui-input-error-layout { min-width: 100%; max-width: 100%; }
+#machine-summary { margin-right: auto; font-size: 12px; color: var(--quiet); }
+#machine-list:not(:has(.mode[value=remote])) ~ .prepare-hint .remote-hint { display: none; }
+.dialog-body .prepare-hint, .machine-result { display: flex; align-items: flex-start; gap: 8px; }
+.machine-result { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; line-height: 18px; }
+.machine[data-state=ready] { --number-color: var(--success); }
+.machine[data-state=ready] .machine-result .glyph { color: var(--success); }
+.machine[data-state=failed] { --number-color: var(--red); }
+.machine[data-state=failed] .machine-result { color: var(--red); }
 .machine .snowui-badge { margin-bottom: 12px; }
 .machine [data-action=remove-machine] { margin-bottom: 10px; }
 .machine .picker { margin-top: 8px; width: 100%; font-weight: 400; }
@@ -522,6 +531,10 @@ dd { overflow-wrap: anywhere; }
   .machine label:has([name=host]) { grid-area: 2 / 1 / 3 / 3; }
   .machine label:has([name=pctl_port]) { grid-area: 2 / 3 / 3 / 5; }
   .machine:has(.mode[value=local]) label:has([name=host]) { grid-column: 1 / -1; }
+  .machine-result { grid-column: 1 / -1; }
+  .machine-head { flex-wrap: wrap; gap: 4px 12px; }
+  .machine-head button { margin-left: auto; }
+  #machine-summary:not(:empty) { order: 1; width: 100%; }
   .machine [data-action=remove-machine] { grid-area: 1 / 4; margin: 0; }
   .assignment { grid-template-columns: minmax(0,1fr) 112px; gap: 8px; padding: 12px; }
   .assignment .port-fields { grid-column: 1 / -1; }
@@ -536,7 +549,10 @@ dd { overflow-wrap: anywhere; }
   .dialog-foot:has([data-action=previous]:not([hidden])) [data-action=close] { display: none; }
   .dialog-foot:has([data-action=previous]:not([hidden])) { justify-content: space-between; }
   .dialog-foot [data-action=previous] { margin-left: 0; }
-  .machine, .machine:has(.mode[value=local]) { grid-template-columns: 24px minmax(0,1fr) 48px auto; padding: 8px; }
+  .machine, .machine:has(.mode[value=local]) { grid-template-columns: 24px minmax(0,1fr) auto; padding: 8px; }
+  .machine label:has(.mode) { grid-column: 2; }
+  .machine [data-action=remove-machine] { grid-column: 3; }
+  .machine label:has([name=host]), .machine label:has([name=pctl_port]) { grid-area: auto / 1 / auto / -1; }
 }
 
 @media (max-width: 400px) {

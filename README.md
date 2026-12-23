@@ -173,8 +173,10 @@ Choose **Create cluster** and follow the two steps.
    core or choose **Import package** to load a local archive, an HTTP(S) URL,
    or an absolute path on an SSH host. Start the console
    only on the manager, for example `node01`. Mark it as local and add
-   `node02` and `node03` as remote machines. The manager resolves hostnames
-   and saves their IPv4 addresses.
+   `node02` and `node03` as remote machines. Select **Prepare and continue**.
+   The manager resolves hostnames to IPv4 addresses, starts its own daemon
+   and installs or starts remote agents over passwordless SSH as needed.
+   Retry any failed machines before assigning roles.
 2. Choose a template, then open the Yama, Asura and Oni tabs
    in turn. Each tab shows machines, ports and searchable role settings. The
    default on one machine is 1 Yama, 3 Asura and 1 Oni. Changes to a setting apply to
@@ -183,9 +185,13 @@ Choose **Create cluster** and follow the two steps.
    addresses and ports.
 
 Save the configuration, review the endpoints, then choose **Deploy and start**.
-Deploying, starting or expanding a cluster starts the local pctl daemon as
-needed. The manager installs agents over passwordless SSH on remote machines
-assigned instances. Each agent serves health checks and local node operations.
+**Creating, editing and copying a draft now prepare every listed machine**,
+including hosts without assigned roles. To prepare machines independently,
+run `pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080`.
+Preparation leaves healthy daemons running even if you cancel the wizard.
+It allocates no cluster ID and starts no core processes. Deployment, startup
+and expansion recheck the machines. Agents serve health checks and local
+node operations.
 Clusters in the same `PCTL_HOME` share the manager ID in `catalog-id.json`.
 CLI deployments work with Web off. Changing the console address leaves agents
 connected to the same manager. Use a trusted network with a compatible Linux

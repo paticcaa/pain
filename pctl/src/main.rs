@@ -6,6 +6,7 @@ mod error;
 mod events;
 mod flags;
 mod lifecycle;
+mod machine;
 mod model;
 mod node;
 mod package;

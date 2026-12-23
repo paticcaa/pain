@@ -31,6 +31,9 @@ struct Cli {
 enum Command {
     /// Report management, UI and core versions independently.
     Version,
+    /// Prepare hosts independently of any cluster.
+    #[command(subcommand)]
+    Machine(MachineCommand),
     /// Import and list Pain deployment archives.
     #[command(subcommand)]
     Package(PackageCommand),
@@ -50,7 +53,7 @@ enum Command {
         #[arg(long)]
         request: String,
     },
-    /// Manage named clusters. Creation only saves a draft.
+    /// Manage named clusters. Creation prepares machines and saves a draft.
     #[command(subcommand)]
     Cluster(ClusterCommand),
     /// Register an Oni instance, optionally with initial disks.
@@ -90,6 +93,18 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum MachineCommand {
+    /// Start the local daemon and prepare remote agents over SSH when needed.
+    Prepare {
+        /// Repeat for each local HOST or remote HOST:PCTL_PORT.
+        #[arg(long = "machine", required = true)]
+        machines: Vec<String>,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum PackageCommand {
     List,
     /// Import an archive from stdin (--name), HTTP(S), or SSH.
@@ -115,20 +130,28 @@ enum ClusterCommand {
     Events {
         name: String,
     },
+    /// Prepare machines (including SSH installation) and save a new draft.
     Create {
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
         #[command(flatten)]
         options: Options,
     },
+    /// Prepare the target machines and edit an undeployed cluster.
     Edit {
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
         #[command(flatten)]
         options: Options,
     },
-    /// Copy settings only, allocating fresh ports and storage.
+    /// Prepare the source machines and copy settings with fresh ports and storage.
     Copy {
         source: String,
         name: String,
+        #[arg(long)]
+        confirm: Option<String>,
     },
     Deploy {
         name: String,
@@ -246,8 +269,7 @@ impl LayoutOptions {
             ..Layout::default()
         };
         let mut addresses = HashMap::new();
-        for value in &self.machines {
-            let (name, machine) = Machine::parse(value)?;
+        for (name, machine) in Machine::parse_list(&self.machines)? {
             addresses.insert(name, machine.host);
             layout.machines.push(machine);
         }
@@ -355,19 +377,37 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
         }
         Show { name } => lifecycle::view(&store.get(&name)?, true),
         Events { name } => crate::events::list(&store.get(&name)?),
-        Create { name, options } => {
-            lifecycle::view(&store.configure(&name, options.settings()?, None)?, true)
-        }
-        Edit { name, options } => lifecycle::view(
-            &store.configure(&name, options.settings()?, Some(&name))?,
+        Create {
+            name,
+            options,
+            confirm,
+        } => lifecycle::view(
+            &store.configure(&name, options.settings()?, None, confirm.as_deref())?,
             true,
         ),
-        Copy { source, name } => {
+        Edit {
+            name,
+            options,
+            confirm,
+        } => lifecycle::view(
+            &store.configure(&name, options.settings()?, Some(&name), confirm.as_deref())?,
+            true,
+        ),
+        Copy {
+            source,
+            name,
+            confirm,
+        } => {
             if name == source {
                 return Err(Error::Conflict("Choose a different cluster name".into()));
             }
             lifecycle::view(
-                &store.configure(&name, Settings::default(), Some(&source))?,
+                &store.configure(
+                    &name,
+                    Settings::default(),
+                    Some(&source),
+                    confirm.as_deref(),
+                )?,
                 true,
             )
         }
@@ -518,6 +558,15 @@ fn execute(cli: Cli) -> Result<Value> {
             }?;
             Ok(json!(package))
         }
+        Command::Machine(MachineCommand::Prepare { machines, confirm }) => {
+            let machines: Vec<_> = Machine::parse_list(&machines)?
+                .into_iter()
+                .map(|(_, m)| m)
+                .collect();
+            let rows =
+                crate::machine::prepare(&store, &machines, "prepare", None, confirm.as_deref())?;
+            Ok(json!({"machines": rows}))
+        }
         Command::Cluster(cmd) => cluster(&store, cmd),
         Command::Template(cmd) => crate::template::run(&store, cmd),
         Command::Node {
@@ -555,8 +604,28 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("-")
 }
 
+fn machine_report(rows: &[Value]) -> String {
+    rows.iter()
+        .map(|row| {
+            let mut host = field(row, "host").to_owned();
+            if let Some(port) = row["pctl_port"].as_u64() {
+                host.push_str(&format!(":{port}"));
+            }
+            let status = row["error"].as_str().unwrap_or("ready");
+            let backup = row["backup"]
+                .as_str()
+                .map(|path| format!("  backup {path}"))
+                .unwrap_or_default();
+            format!("{host:<22} {status}{backup}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn human(data: &Value) {
-    if let Some(rows) = data["clusters"].as_array() {
+    if let Some(rows) = data["machines"].as_array() {
+        println!("{}", machine_report(rows));
+    } else if let Some(rows) = data["clusters"].as_array() {
         if let Some(issues) = data["unavailable"].as_array() {
             for item in issues {
                 eprintln!(
@@ -754,11 +823,14 @@ pub fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            let error = e.detail();
             if json_output {
                 println!(
                     "{}",
-                    json!({"api_version": API_VERSION,"ok": false, "error": e.detail()})
+                    json!({"api_version": API_VERSION,"ok": false, "error": error})
                 );
+            } else if let Some(rows) = error["machines"].as_array() {
+                eprintln!("{}", machine_report(rows));
             } else {
                 eprintln!("pctl: {e}");
             }

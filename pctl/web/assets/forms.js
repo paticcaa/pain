@@ -1,5 +1,5 @@
 import { errorMessage, t } from './i18n.js';
-import { $, button, dialogs, esc, icon, input, snow, submitButton } from './ui.js';
+import { $, button, dialogs, esc, icon, input, request, snow, submitButton } from './ui.js';
 
 export const nameField = (label = t.clusterName, example = t.nameExample) => `<label>${label}${input({
     name:'name', autofocus:true, required:true, autocomplete:'off', maxlength:48,
@@ -64,7 +64,22 @@ export function confirmAction(title, reason, target, submit) {
   }
 }
 
-export function approveUpgrade(name, action, plan) {
+// Keep the original inputs and confirm only the inventory we just reviewed.
+export async function requestOperation(path, body, name, action) {
+  const owner = $('#modal');
+  for (;;) {
+    try {
+      return await request(path,body);
+    } catch (error) {
+      if (error.code !== 'confirmation_required' || error.impact?.kind !== 'upgrade_agents') throw error;
+      if (owner && !owner.isConnected) return false;
+      if (!await approveUpgrade(name,action,error.impact)) return false;
+      body = {...body,confirm:error.confirm};
+    }
+  }
+}
+
+function approveUpgrade(name, action, plan) {
   const {agents,manager_id,version,build} = plan;
   const release = (version,hash) => `<code title="SHA-256 · ${esc(hash)}">${version ? 'v' + esc(version) : t.oldBuild} · ${esc(hash.slice(0,10))}</code>`;
   const rows = agents.map(a => `<li><code>${esc(a.addr)}</code>${release(a.version,a.build)}</li>`).join('');

@@ -53,12 +53,19 @@ class PrivateNetwork(unittest.TestCase):
         pctl = machine()
         manager_id = pctl("daemon", "start")["manager_id"]
         self.addCleanup(pctl, "daemon", "stop")
+        remote, extra = remote_machine(), remote_machine()
+        pctl("daemon", "stop")
+        hosts = [extra, remote]
+        options = [arg for m in hosts for arg in ("--machine", f'{m["host"]}:{m["pctl_port"]}')]
+        prepared = pctl("machine", "prepare", *options)
+        self.assertEqual(prepared["machines"], [dict(m, ready=True) for m in hosts])
+        self.assertEqual(pctl("daemon", "status")["manager_id"], manager_id)
+        self.assertFalse(pctl("web", "status")["running"])
         info = pctl("web", "start")
         self.addCleanup(pctl, "web", "stop")
         url = info["url"]
         manager = urllib.parse.urlsplit(url)
         host = manager.hostname
-        remote, extra = remote_machine(), remote_machine()
         self.assertTrue(ipaddress.ip_address(host).is_private)
         self.assertFalse(ipaddress.ip_address(host).is_loopback)
         self.assertFalse(info["authentication"])

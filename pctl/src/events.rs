@@ -114,13 +114,17 @@ pub fn finish(entry: &Entry, op: &Deployment) {
 }
 
 pub fn observe(entry: &Entry, states: BTreeMap<String, (Health, Option<bool>)>) {
-    update(entry, |history| {
-        if history.observed == states {
+    update(entry, |history| history.observe(states))
+}
+
+impl History {
+    fn observe(&mut self, states: BTreeMap<String, (Health, Option<bool>)>) -> bool {
+        if self.observed == states {
             return false;
         }
         let time = now_ms();
         for (id, &(health, online)) in &states {
-            let Some(&(old, previous)) = history.observed.get(id) else {
+            let Some(&(old, previous)) = self.observed.get(id) else {
                 continue;
             };
             if health != old {
@@ -130,7 +134,7 @@ pub fn observe(entry: &Entry, states: BTreeMap<String, (Health, Option<bool>)>) 
                     Health::Unknown => "warning",
                     Health::Exited | Health::Unhealthy => "error",
                 };
-                history.push(
+                self.push(
                     time,
                     level,
                     json!({"kind":"health","instance":id,"health":health}),
@@ -138,16 +142,16 @@ pub fn observe(entry: &Entry, states: BTreeMap<String, (Health, Option<bool>)>) 
             } else if let (Some(was), Some(is)) = (previous, online)
                 && was != is
             {
-                history.push(
+                self.push(
                     time,
                     if is { "success" } else { "warning" },
                     json!({"kind":"heartbeat","instance":id,"online":is}),
                 );
             }
         }
-        history.observed = states;
+        self.observed = states;
         true
-    })
+    }
 }
 
 pub fn list(entry: &Entry) -> Result<Value> {
@@ -165,14 +169,10 @@ pub fn list(entry: &Entry) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Settings;
-    use crate::store::Store;
 
     #[test]
     fn repeated_observations_only_log_changes() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::open(home.path().to_owned(), home.path().to_owned()).unwrap();
-        let entry = store.configure("dev", Settings::default(), None).unwrap();
+        let mut history = History::default();
         for (health, online) in [
             (Health::Running, true),
             (Health::Running, true),
@@ -181,17 +181,16 @@ mod tests {
             (Health::Unknown, false),
             (Health::Running, true),
         ] {
-            observe(
-                &entry,
-                BTreeMap::from([("asura-1".to_owned(), (health, Some(online)))]),
-            );
+            history.observe(BTreeMap::from([(
+                "asura-1".to_owned(),
+                (health, Some(online)),
+            )]));
         }
-        let events = list(&entry).unwrap()["events"].take();
-        assert_eq!(events.as_array().unwrap().len(), 4);
+        let events = history.events;
+        assert_eq!(events.len(), 3);
         assert_eq!(events[0]["health"], "running");
         assert_eq!(events[1]["level"], "warning");
         assert_eq!(events[2]["kind"], "heartbeat");
-        assert_eq!(events[3]["kind"], "create");
     }
 
     #[test]

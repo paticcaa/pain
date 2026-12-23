@@ -159,14 +159,20 @@ pub fn statuses(entry: &Entry, addr: SocketAddrV4) -> Result<Vec<Status>> {
 }
 
 pub fn preflight(
+    store: &Store,
     entry: &Entry,
     instances: &[Instance],
     action: &str,
     confirm: Option<&str>,
 ) -> Result<()> {
-    let workers = machines(entry, instances);
-    crate::agent::ensure(entry, &workers, action, confirm)?;
-    for addr in workers {
+    crate::machine::prepare(
+        store,
+        &entry.config.machines,
+        (action, &entry.config),
+        Some(entry),
+        confirm,
+    )?;
+    for addr in machines(entry, instances) {
         call(
             entry,
             addr,

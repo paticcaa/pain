@@ -297,8 +297,43 @@ pub struct Form {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Machine {
+    #[serde(deserialize_with = "machine_host")]
     host: String,
     pctl_port: Option<u16>,
+}
+
+// Only the port field may opt a machine into remote installation over SSH.
+fn machine_host<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let host = String::deserialize(input)?;
+    if host.contains(':') || host.contains('\0') {
+        return Err(serde::de::Error::custom("Expected a host without a port"));
+    }
+    Ok(host)
+}
+
+impl Machine {
+    fn argument(&self) -> String {
+        match self.pctl_port {
+            Some(port) => format!("--machine={}:{port}", self.host),
+            None => format!("--machine={}", self.host),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preparation {
+    machines: Vec<Machine>,
+    confirm: Option<String>,
+}
+
+pub async fn prepare(State(app): State<Console>, Json(plan): Json<Preparation>) -> Reply {
+    let mut args = vec!["machine".into(), "prepare".into()];
+    args.extend(plan.machines.iter().map(Machine::argument));
+    if let Some(value) = plan.confirm {
+        args.push(format!("--confirm={value}"));
+    }
+    app.call(args).await
 }
 
 impl Form {
@@ -319,12 +354,7 @@ impl Form {
     }
 
     fn layout(&self, args: &mut Vec<String>) {
-        for m in &self.machines {
-            args.push(match m.pctl_port {
-                Some(port) => format!("--machine={}:{port}", m.host),
-                None => format!("--machine={}", m.host),
-            });
-        }
+        args.extend(self.machines.iter().map(Machine::argument));
         for (id, host) in &self.placements {
             args.push(format!("--place={id}={host}"));
         }
@@ -352,6 +382,7 @@ pub async fn create(State(app): State<Console>, Json(form): Json<Form>) -> Reply
     }
     let mut args = vec!["cluster".into(), "create".into(), form.name.clone()];
     form.settings(&mut args);
+    form.confirmation(&mut args);
     app.call(args).await
 }
 
@@ -367,15 +398,15 @@ pub async fn cluster_action(
     }
     let mut args = vec!["cluster".into(), action.clone(), name];
     match action.as_str() {
-        "copy" if ident(&form.name) => args.push(form.name),
+        "copy" if ident(&form.name) => args.push(form.name.clone()),
         "edit" => form.settings(&mut args),
         "scale" if form.tracing.is_none() && form.package.is_none() && form.name.is_empty() => {
             form.layout(&mut args);
-            form.confirmation(&mut args);
         }
-        "deploy" | "start" | "stop" | "delete" => form.confirmation(&mut args),
+        "deploy" | "start" | "stop" | "delete" => {}
         _ => return invalid(),
     }
+    form.confirmation(&mut args);
     app.call(args).await
 }
 
@@ -602,6 +633,12 @@ fn layout_keeps_machine_order_and_explicit_auto_ports() {
     assert!(
         serde_json::from_value::<Form>(json!({
             "machines":[{"host":"10.0.0.1","path":"/tmp"}]
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Preparation>(json!({
+            "machines":[{"host":"10.0.0.1:8080"}]
         }))
         .is_err()
     );
