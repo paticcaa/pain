@@ -22,12 +22,27 @@ async function verify(browser, width, en) {
     return route.abort();
   });
   const prefix = en ? 'en/' : 'cn/';
+  const links = selector => page.locator(selector).evaluateAll(items => items.map(link => link.href));
   async function check(name) {
     await page.evaluate(() => Promise.all([document.fonts.ready, ...Array.from(document.images, img => img.decode())]));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name);
     const language = await page.locator('html').getAttribute('lang');
     assert.equal(await page.locator('.languages [aria-current]').getAttribute('lang'), language);
-    if (['home', 'deployment', 'pools'].includes(name)) {
+    const base = site + (language === 'en' ? 'en/' : 'cn/');
+    const featured = ['quickstart/', 'deployment/', 'sdk/'].map(path => base + path);
+    assert.deepEqual(await links('.bar > a.wide:not(.github)'), [...featured, base + 'sdk/cpp/api/']);
+    if (name === 'home') {
+      assert.ok(await page.locator('.hero input[type=search]').isVisible());
+      assert.deepEqual(await links('.featured a'), featured);
+      const guides = await links('.featured a, .guides a');
+      assert.deepEqual(guides.sort(), (await links('.menu section a')).sort());
+      assert.ok(await page.locator('.featured a').evaluateAll(items => items.every(link => {
+        const img = link.querySelector('img');
+        return img?.alt === '' && img.naturalWidth > 0 &&
+          link.querySelector('strong').innerText && link.querySelector('.summary').innerText;
+      })));
+    }
+    if (['deployment', 'pools'].includes(name)) {
       assert.ok(await page.locator('main img').evaluateAll(images =>
         images.length && images.every(img => img.alt && img.naturalWidth > 0)), name);
     }
@@ -85,7 +100,7 @@ async function verify(browser, width, en) {
   for (const [path, name] of [
     ['deployment/', 'deployment'], ['pools/', 'pools'], ['sdk/', 'sdk'], ['sdk/cpp/', 'example']
   ]) {
-    await page.locator(`.guides a[href$="${path}"]`).click();
+    await page.locator(`main a[href$="${path}"]`).click();
     await page.waitForURL(site + prefix + path);
     await check(name);
     if (name === 'deployment' && !en) {
@@ -98,7 +113,7 @@ async function verify(browser, width, en) {
     await page.locator('.brand').click();
     await page.waitForURL(site + (en ? 'en/' : ''));
   }
-  await page.locator('.actions a').last().click();
+  await page.locator('main a[href$="sdk/cpp/api/"]').click();
   await page.waitForURL(site + prefix + 'sdk/cpp/api/');
   await check('api');
   const signature = page.locator('#filesystemcreate + .code-block');
@@ -139,11 +154,26 @@ async function verify(browser, width, en) {
   assert.match(await page.locator('h2:target').innerText(), /stream/i);
   await page.locator('.brand').click();
   await page.waitForURL(site + (en ? '' : 'en/'));
-  await page.locator('#search-button').click();
-  await page.locator('#search input').fill(en ? '部署' : 'deploy');
+  const query = page.locator('#search input');
+  await page.keyboard.press('/');
+  assert.ok(await query.evaluate(el => el === document.activeElement));
+  await query.pressSequentially('/db/t042/wal');
+  assert.equal(await query.inputValue(), '/db/t042/wal');
   await page.waitForSelector('.results a');
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('#search').isVisible(), false);
+  assert.equal(await page.locator('.matches').isVisible(), false);
+  await query.click();
+  await query.fill('open_pool');
+  await page.waitForSelector('.results a[href$="#filesystemopen_pool"]');
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/api/#filesystemopen_pool');
+  await page.locator('.language').click();
+  await page.waitForURL(site + prefix + 'sdk/cpp/api/#filesystemopen_pool');
+  await page.locator('#search-button').click();
+  await page.locator('#search input').fill(en ? 'deploy' : '部署');
+  await page.waitForSelector('.results a');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('dialog').isVisible(), false);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(prefix, width, 'OK');

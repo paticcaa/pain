@@ -49,15 +49,16 @@ if (document.querySelector('.source')) {
   const keepSymbol = () => {
     language.hash = document.querySelector('article h2:target, article h3:target') ? location.hash : '';
   };
-  keepSymbol();
+  window.addEventListener('pageshow', keepSymbol);
   window.addEventListener('hashchange', keepSymbol);
 }
 
 // Use MkDocs' local section index. Substring matching also works for unsegmented Chinese.
-const dialog = document.querySelector('#search');
-const input = dialog.querySelector('input');
-const statusLine = dialog.querySelector('[role=status]');
-const results = dialog.querySelector('.results');
+const searchBox = document.querySelector('#search');
+const dialog = document.querySelector('dialog#search');
+const input = searchBox.querySelector('input');
+const statusLine = searchBox.querySelector('[role=status]');
+const results = searchBox.querySelector('.results');
 let sections;
 
 function search() {
@@ -83,35 +84,36 @@ function search() {
   }
 }
 
-async function openSearch() {
+function openSearch() {
   menu.open = false;
-  dialog.showModal();
+  dialog?.showModal();
+  input.focus();
   input.select();
-  if (!sections) {
-    statusLine.textContent = tr('正在加载索引…', 'Loading index…');
-    try {
-      const response = await fetch(new URL('search/search_index.json', root));
-      if (!response.ok) throw new Error();
-      const {docs} = await response.json();
-      sections = docs.filter(s => s.location.includes('#') && s.location.startsWith('en/') === english);
-    } catch {
-      statusLine.textContent = tr('无法加载搜索索引，请重新打开搜索。', 'Could not load the index. Reopen search to try again.');
-      return;
-    }
-  }
-  search();
 }
-document.querySelector('#search-button').addEventListener('click', openSearch);
-input.addEventListener('input', search);
-dialog.querySelector('button').addEventListener('click', () => dialog.close());
-dialog.addEventListener('click', event => {
-  if (event.target === dialog || event.target.closest('a')) dialog.close();
+input.addEventListener('focus', async () => {
+  if (sections) return;
+  statusLine.textContent = tr('正在加载索引…', 'Loading index…');
+  try {
+    const response = await fetch(new URL('search/search_index.json', root));
+    if (!response.ok) throw new Error();
+    const {docs} = await response.json();
+    sections = docs.filter(s => s.location.includes('#') && s.location.startsWith('en/') === english);
+    search();
+  } catch {
+    statusLine.textContent = tr('无法加载搜索索引，请重新打开搜索。', 'Could not load the index. Reopen search to try again.');
+  }
 });
-dialog.addEventListener('keydown', event => {
+input.addEventListener('input', search);
+document.querySelector('#search-button')?.addEventListener('click', openSearch);
+dialog?.addEventListener('click', event => {
+  if (event.target === dialog || event.target.closest('a, button')) dialog.close();
+});
+searchBox.addEventListener('keydown', event => {
   if (event.isComposing) return;
   if (event.key === 'Escape') {
     event.preventDefault();
-    dialog.close();
+    if (dialog) dialog.close();
+    else event.target.blur();
   }
   if (event.key === 'Enter' && event.target === input) results.firstElementChild?.click();
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -123,7 +125,7 @@ dialog.addEventListener('keydown', event => {
   }
 });
 document.addEventListener('keydown', event => {
-  if (dialog.open) return;
+  if (searchBox.contains(event.target)) return;
   if (event.key === 'Escape' && menu.open) {
     menu.open = false;
     menu.querySelector('summary').focus();

@@ -1,6 +1,6 @@
 ---
-icon: server
-description: 用 Rinne 控制台或 pctl 管理集群。
+illustration: deployment.svg
+description: 用 Rinne 或 pctl 部署和扩容。
 ---
 
 # 使用 pctl 部署和管理 Pain

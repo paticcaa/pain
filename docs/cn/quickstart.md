@@ -1,6 +1,6 @@
 ---
-icon: play
-description: 在本机启动集群，创建第一条 Stream。
+illustration: quickstart.svg
+description: 启动本地集群，创建数据流。
 ---
 
 # 快速开始

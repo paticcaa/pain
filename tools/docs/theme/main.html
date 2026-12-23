@@ -5,6 +5,7 @@
 {% set root = 'en/' if en else './' %}
 {% set prefix = lang ~ '/' %}
 {% set sections = nav.items[1 if en else 0].children[1:] %}
+{% set entries = sections | map(attribute='children') | sum(start=[]) %}
 {% set alternate = ('./' if en else 'en/') if home else ('cn/' if en else 'en/') ~ page.url[3:] %}
 {% macro tr(cn, english) %}{{ english if en else cn }}{% endmacro %}
 {% macro language(locale) %}
@@ -17,6 +18,20 @@
 {% macro icon(name) -%}
 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ 3.8 if name == 'more' else 1.8 }}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icons[name] }}"/></svg>
 {%- endmacro %}
+{% macro search_fields() %}
+  <div class="query">
+    <label>
+      {{ icon('search') }}
+      <input type="search" autocomplete="off" {% if not home %}autofocus {% endif %}aria-keyshortcuts="/" aria-label="{{ tr('关键词','Search terms') }}" placeholder="{{ tr('搜索文档、API 或命令','Search docs, APIs or commands') }}">
+      {% if home %}<kbd class="wide">/</kbd>{% endif %}
+    </label>
+    {% if not home %}<button type="button" aria-label="{{ tr('关闭搜索','Close search') }}">{{ icon('close') }}</button>{% endif %}
+  </div>
+  <div class="matches">
+    <p role="status"></p>
+    <div class="results"></div>
+  </div>
+{% endmacro %}
 {% macro sidebar() %}
   {% for section in sections %}
   <section>
@@ -47,18 +62,20 @@
   <link rel="stylesheet" href="{{ 'docs.css' | url }}">
   <script src="{{ 'docs.js' | url }}" defer></script>
 </head>
-<body data-root="{{ base_url }}/">
+<body data-root="{{ base_url }}/"{% if home %} class="home"{% endif %}>
   <a class="skip" href="#main">{{ tr('跳到正文','Skip to content') }}</a>
   <header>
     <nav class="wrap bar" aria-label="{{ tr('主导航','Main navigation') }}">
-      <a class="brand" href="{{ root | url }}"><img src="{{ 'logo.svg' | url }}" width="36" height="36" alt="">Pain</a>
-      <span class="divider"></span>
-      <a class="docs-link" href="{{ root | url }}">{{ tr('官方文档','Docs') }}</a>
-      <a class="wide" href="{{ (prefix ~ 'deployment/') | url }}">{{ tr('部署指南','Deployment') }}</a>
-      <a class="wide" href="{{ (prefix ~ 'sdk/') | url }}">{{ tr('SDK 参考','SDK') }}</a>
+      <a class="brand" href="{{ root | url }}"><img src="{{ 'logo.svg' | url }}" width="32" height="32" alt="">Pain<span>{{ tr('官方文档','Docs') }}</span></a>
+      {% for entry in entries if entry.meta.illustration %}
+      <a class="wide" href="{{ entry.url | url }}">{{ entry.title }}</a>
+      {% endfor %}
+      <a class="wide" href="{{ (prefix ~ 'sdk/cpp/api/') | url }}">{{ tr('API 参考','API reference') }}</a>
+      {% if not home %}
       <button type="button" id="search-button" aria-haspopup="dialog" aria-label="{{ tr('搜索文档','Search documentation') }}" aria-keyshortcuts="/">
         {{ icon('search') }}<span class="wide">{{ tr('搜索文档','Search docs') }}</span><kbd class="wide">/</kbd>
       </button>
+      {% endif %}
       <div class="languages" role="group" aria-label="{{ tr('文档语言','Documentation language') }}">
         {% call language('zh-CN') %}中文{% endcall %}
         {% call language('en') %}<span class="wide">English</span><span class="compact">EN</span>{% endcall %}
@@ -95,15 +112,9 @@
       <a href="{{ config.repo_url }}/blob/main/LICENSE">MIT License {{ icon('external') }}</a>
     </div>
   </footer>
-  <dialog id="search" aria-label="{{ tr('搜索文档','Search documentation') }}">
-    <div class="query">
-      {{ icon('search') }}
-      <input type="search" autocomplete="off" autofocus aria-label="{{ tr('关键词','Search terms') }}" placeholder="{{ tr('搜索文档、API 或命令','Search docs, APIs or commands') }}">
-      <button type="button" aria-label="{{ tr('关闭搜索','Close search') }}">{{ icon('close') }}</button>
-    </div>
-    <p role="status"></p>
-    <div class="results"></div>
-  </dialog>
+  {% if not home %}
+  <dialog id="search" aria-label="{{ tr('搜索文档','Search documentation') }}">{{ search_fields() }}</dialog>
+  {% endif %}
   <template id="copy"><button type="button" aria-label="{{ tr('复制代码','Copy code') }}">{{ icon('copy') }}</button></template>
   <template id="external">{{ icon('external') }}</template>
   <div id="feedback" role="status"></div>

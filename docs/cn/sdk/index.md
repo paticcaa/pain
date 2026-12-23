@@ -1,6 +1,6 @@
 ---
-icon: box
-description: 了解 C++ SDK 的接入和调用顺序。
+illustration: sdk.svg
+description: 了解接口调用顺序和错误处理。
 ---
 
 # SDK 概览

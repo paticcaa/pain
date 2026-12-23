@@ -1,6 +1,6 @@
 ---
-icon: box
-description: Set up the C++ SDK and learn the call sequence.
+illustration: sdk.svg
+description: Learn the call sequence and handle errors.
 ---
 
 # SDK overview
