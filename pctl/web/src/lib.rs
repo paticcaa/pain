@@ -152,6 +152,11 @@ fn web_routes() -> Router<Console> {
             ),
         )
         .route("/api/v1/version", get(api::version))
+        // Allow 96 fully qualified hostnames before they resolve to IPv4.
+        .route(
+            "/api/v1/machines/prepare",
+            post(api::prepare).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/v1/packages", get(api::packages).post(api::upload))
         .route("/api/v1/packages/import", post(api::import))
         .route("/api/v1/templates", get(api::templates))

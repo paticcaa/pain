@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 import { $, button, esc, icon, input, request, roleLabels, snow, tabs } from './ui.js';
-import { confirmAction, nameField, open } from './forms.js';
+import { confirmAction, nameField, open, requestOperation } from './forms.js';
 import { select, setValue } from './select.js';
 import { packageField, setupPackages } from './packages.js';
 import { roleFlags } from './flags.js';
@@ -13,14 +13,31 @@ const blanks = n => Array.from({length:n}, () => ({port:''}));
 function machineList(form, config, scale, defaultHost) {
   const list = $('#machine-list',form);
   const addButton = $('[data-action=add-machine]',form);
+  const commit = $('button[type=submit]',form).closest('rinne-ui').control;
+  const step = $('#machines-step',form);
+  const summary = $('#machine-summary',form);
   const machines = [];
   const update = () => {
     addButton.disabled = machines.length >= 96;
+    const ready = machines.filter(m => m.result?.ready).length;
+    const checked = machines.every(m => m.result);
+    summary.textContent = ready || checked ? t.preparedCount(ready,machines.length) : '';
+    commit.setText(!checked ? t.prepareNext : ready === machines.length ? t.toRoles : t.retryFailed);
     machines.forEach(({row,locked},index) => {
       $('rinne-ui',row).control.setText(index + 1);
       $('[data-action=remove-machine]',row).disabled = locked || machines.length === 1;
     });
   };
+  function status(m, result, pending = false) {
+    if (!pending) m.result = result;
+    const state = pending ? 'checking' : !result ? '' : result.ready ? 'ready' : 'failed';
+    m.row.dataset.state = state;
+    const line = $('.machine-result',m.row);
+    line.hidden = !state;
+    const label = pending ? t.checkingDaemon : result?.ready ? t.daemonReady : t.machineFailed;
+    const glyph = pending ? 'clock' : result?.ready ? 'circle' : 'alert';
+    line.innerHTML = state ? `${icon(glyph)}<span>${label}${result?.error ? ' · ' + esc(result.error) : ''}</span>` : '';
+  }
   function add(host,port,locked) {
     const row = document.createElement('div');
     row.className = 'machine';
@@ -29,14 +46,17 @@ function machineList(form, config, scale, defaultHost) {
       <label><span>${t.machineAddress}</span>${input({name:'host', required:true,
         autocomplete:'off', maxlength:253, placeholder:'node02', value:host})}</label>
       <label><span>${t.pctlPort}</span>${input({name:'pctl_port',type:'number',required:true,min:1024,
-        max:65535,value:port || 8080})}</label>${button('remove-machine',t.removeMachine,'trash','ghost icon-only')}`;
+        max:65535,value:port || 8080})}</label>${button('remove-machine',t.removeMachine,'trash','ghost icon-only')}
+      <div class="machine-result" hidden></div>`;
     list.append(row);
     const machine = {row,locked,slots:{yama:[],asura:[],oni:[]}};
     const mode = $('.mode',row);
     const portField = $('[name=pctl_port]',row);
+    row.oninput = () => { status(machine); update(); };
     mode.onchange = () => {
       portField.disabled = locked || mode.value === 'local';
       portField.closest('label').hidden = mode.value === 'local';
+      row.oninput();
     };
     mode.onchange();
     mode.disabled = $('[name=host]',row).disabled = locked;
@@ -56,7 +76,7 @@ function machineList(form, config, scale, defaultHost) {
     add('',8080,false);
     $('[name=host]',machines.at(-1).row).focus();
   };
-  return () => {
+  async function prepare() {
     const hosts = new Set();
     for (const m of machines) {
       const input = $('[name=host]',m.row);
@@ -81,8 +101,42 @@ function machineList(form, config, scale, defaultHost) {
     }
     if (machines.some(m => m.pctl_port) && machines.some(m => m.host.startsWith('127.')) &&
         machines.some(m => /^\d/.test(m.host) && !m.host.startsWith('127.'))) throw new Error(t.mixedNetwork);
-    return machines;
-  };
+    // Retry only failed rows of an unchanged batch. After any edit, resolve
+    // the whole list together again so aliases cannot conceal a duplicate.
+    const batch = machines.every(m => m.result) ? machines.filter(m => !m.result.ready) : machines;
+    if (!batch.length) return machines;
+    const body = {machines:batch.map(({host,pctl_port}) => ({host,pctl_port}))};
+    const name = config?.name || form.elements.name.value.trim();
+    step.disabled = true;
+    commit.setText(t.preparing);
+    summary.textContent = t.checkingMachines(batch.length);
+    for (const m of batch) if (!m.result?.ready) status(m,null,true);
+    try {
+      const response = await requestOperation('/machines/prepare',body,name,'prepare')
+        .catch(error => {
+          if (!error.machines) throw error;
+          return error;
+        });
+      if (!response || !form.isConnected) return;
+      batch.forEach((m,index) => {
+        const result = response.machines[index];
+        // Carry the checked address into placement and save, even if DNS changes.
+        $('[name=host]',m.row).value = m.host = result.host;
+        status(m,result);
+      });
+      const failed = machines.find(m => !m.result.ready);
+      if (failed) {
+        failed.row.scrollIntoView({block:'nearest'});
+        return;
+      }
+      return machines;
+    } finally {
+      for (const m of batch) if (m.row.dataset.state === 'checking') status(m,m.result);
+      step.disabled = false;
+      if (form.isConnected) update();
+    }
+  }
+  return {prepare,update};
 }
 
 // Templates describe role counts by position. Swapping a machine never copies
@@ -360,15 +414,16 @@ export async function configure(cluster, info, submit, scale = false) {
   const flags = scale ? null : roleFlags(config,flag_specs);
   const title = scale ? t.scale : config ? t.editCluster : t.createCluster;
   const form = open(title + (config ? ' · ' + config.name : ''), `
-    <div class="deployment-steps"><span aria-current="step">${snow('number',{text:1})}${t.machines}</span>
+    <div class="deployment-steps"><span aria-current="step">${snow('number',{text:1})}${t.prepareMachines}</span>
       ${icon('right',16)}<span>${snow('number',{text:2})}${t.configureRoles}</span></div>
     <fieldset id="machines-step">
       ${config ? '' : nameField()}
       <div class="line machine-head"><strong>${t.machines}</strong>
+        <span id="machine-summary" role="status"></span>
         ${button('add-machine',t.addMachine,'plus','link')}</div>
       <div id="machine-list"></div>
       <small>${scale ? t.scaleMachineHint : t.machineHint}</small>
-      <small class="remote-hint">${t.bootstrapHint}</small>
+      <small class="prepare-hint">${icon('info')}<span>${t.prepareHint}<span class="remote-hint"> ${t.bootstrapHint}</span></span></small>
       ${scale ? '' : packageField()}
     </fieldset>
     <fieldset id="roles-step" hidden disabled>
@@ -378,9 +433,10 @@ export async function configure(cluster, info, submit, scale = false) {
       <div id="roles"></div>
       ${scale ? '' : `${snow('checkbox', {class:'check tracing',name:'tracing',
         checked:config?.tracing ?? info.monitoring,text:t.tracing})}<small>${t.deployHint}</small>`}
-    </fieldset>`, t.next, async () => {
+    </fieldset>`, t.prepareNext, async () => {
     if (!stepOne.hidden) {
-      const machines = readMachines();
+      const machines = await list.prepare();
+      if (!machines) return false;
       readRoles = roleEditor(form,machines,scale ? config.instances : [],scale,templates,flags,!config && !readRoles);
       step(true);
       return false;
@@ -398,7 +454,7 @@ export async function configure(cluster, info, submit, scale = false) {
     try { return await submit(data); }
     finally {
       stepTwo.disabled = back.disabled = false;
-      if (scale) commit.closest('rinne-ui').control.setText(t.startAdded);
+      if (scale && form.isConnected) commit.closest('rinne-ui').control.setText(t.startAdded);
     }
   });
   const stepOne = $('#machines-step',form);
@@ -406,7 +462,7 @@ export async function configure(cluster, info, submit, scale = false) {
   const commit = $('button[type=submit]',form);
   commit.closest('rinne-ui').insertAdjacentHTML('beforebegin',button('previous',t.previous,'back'));
   const back = $('[data-action=previous]',form);
-  const readMachines = machineList(form,config,scale,info.default_host);
+  const list = machineList(form,config,scale,info.default_host);
   let readRoles;
   if (!scale) setupPackages(form,info,packages,config?.package);
   function step(second) {
@@ -418,7 +474,8 @@ export async function configure(cluster, info, submit, scale = false) {
     const steps = $('.deployment-steps',form).children;
     steps[second ? 0 : 2].removeAttribute('aria-current');
     steps[second ? 2 : 0].setAttribute('aria-current','step');
-    commit.closest('rinne-ui').control.setText(second ? (scale ? t.startAdded : t.save) : t.next);
+    if (second) commit.closest('rinne-ui').control.setText(scale ? t.startAdded : t.save);
+    else list.update();
   }
   back.hidden = true;
   back.onclick = () => step(false);

@@ -258,13 +258,36 @@ impl Store {
         Ok(id)
     }
 
-    pub fn configure(&self, name: &str, settings: Settings, source: Option<&str>) -> Result<Entry> {
-        validate_name(name)?;
-        let _catalog = lock(&self.directory())?;
-        {
-            let _home = lock(&self.home)?;
-            crate::daemon::init_catalog(self)?;
+    // A concurrent change may reserve an endpoint while we prepare agents.
+    // Keep this lock only through publishing the checked configuration.
+    fn reserve(
+        &self,
+        machines: &[Machine],
+        instances: &[Instance],
+        except: Option<&Cluster>,
+    ) -> Result<File> {
+        let catalog = lock(&self.directory())?;
+        let reserved = self.reserved_ports(except)?;
+        for i in instances {
+            let addr = SocketAddrV4::new(machines[i.machine].host, i.port);
+            if reserved.contains(&addr) {
+                return Err(Error::Conflict(format!(
+                    "Endpoint {addr} reserved by another cluster"
+                )));
+            }
         }
+        Ok(catalog)
+    }
+
+    pub fn configure(
+        &self,
+        name: &str,
+        settings: Settings,
+        source: Option<&str>,
+        confirmation: Option<&str>,
+    ) -> Result<Entry> {
+        validate_name(name)?;
+        let catalog = lock(&self.directory())?;
         let editing = source == Some(name);
         let dir = self.directory().join(name);
         if !editing && dir.try_exists()? {
@@ -290,36 +313,59 @@ impl Store {
             if editing { Change::Edit } else { Change::New },
             self.reserved_ports(current)?,
         )?;
-        let deployment_id = match current {
-            Some(old) => old.deployment_id.clone(),
-            None => new_id()?,
-        };
         let package = match settings.package.as_deref() {
             Some("default") => None,
             Some(id) => Some(crate::package::get(self, id)?),
             None => template.and_then(|c| c.package.clone()),
         };
+        let template_flags = settings
+            .template_flags
+            .or_else(|| template.map(|c| c.template_flags.clone()))
+            .unwrap_or_default();
+        let flags = settings
+            .flags
+            .or_else(|| template.map(|c| c.flags.clone()))
+            .unwrap_or_default();
+        crate::flags::validate(&template_flags, &flags)?;
+        let tracing = settings
+            .tracing
+            .unwrap_or_else(|| template.is_some_and(|c| c.tracing));
+        drop(catalog);
+        crate::machine::prepare(
+            self,
+            &machines,
+            (
+                name,
+                source,
+                &instances,
+                &package,
+                tracing,
+                &template_flags,
+                &flags,
+            ),
+            None,
+            confirmation,
+        )?;
+        let _catalog = self.reserve(&machines, &instances, current)?;
+        if !editing && dir.try_exists()? {
+            return Err(Error::Conflict(format!("Cluster already exists: {name}")));
+        }
         let config = Cluster {
             name: name.to_owned(),
             schema: SCHEMA_VERSION,
             created_at: current.map_or_else(now, |c| c.created_at),
-            deployment_id,
+            deployment_id: match current {
+                Some(old) => old.deployment_id.clone(),
+                None => new_id()?,
+            },
             cluster_id: match current {
                 Some(old) => old.cluster_id,
                 None => self.allocate_cluster_id()?,
             },
             machines,
-            tracing: settings
-                .tracing
-                .unwrap_or_else(|| template.is_some_and(|c| c.tracing)),
-            template_flags: settings
-                .template_flags
-                .or_else(|| template.map(|c| c.template_flags.clone()))
-                .unwrap_or_default(),
-            flags: settings
-                .flags
-                .or_else(|| template.map(|c| c.flags.clone()))
-                .unwrap_or_default(),
+            tracing,
+            template_flags,
+            flags,
             package,
             instances,
         };
@@ -373,25 +419,9 @@ impl Store {
         entry.config.machines = machines;
         entry.config.instances = instances;
         entry.config.validate(&entry.config.name)?;
-        // Avoid keeping the catalog locked during network I/O. A different
-        // cluster may reserve one of our new endpoints while we check workers.
-        let _catalog = if added.iter().any(|i| entry.config.remote(i).is_some()) {
-            drop(_catalog);
-            crate::node::preflight(entry, &added, "scale", confirmation)?;
-            let catalog = lock(&self.directory())?;
-            let reserved = self.reserved_ports(None)?;
-            if added
-                .iter()
-                .any(|i| reserved.contains(&entry.config.endpoint(i)))
-            {
-                return Err(Error::Conflict(
-                    "New endpoint reserved by another cluster".into(),
-                ));
-            }
-            catalog
-        } else {
-            _catalog
-        };
+        drop(_catalog);
+        crate::node::preflight(self, entry, &added, "scale", confirmation)?;
+        let _catalog = self.reserve(&entry.config.machines, &added, None)?;
         entry.save_config()?;
         Ok(added)
     }

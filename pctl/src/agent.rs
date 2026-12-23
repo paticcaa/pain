@@ -1,18 +1,17 @@
-//! Prepare remote pctl only for explicit deploy, start and expansion requests.
+//! Probe remote pctl before installing, restarting or upgrading an agent.
 //! The normal path uses one HTTP check. SSH is limited to the auto-install
 //! directory and never used for status polling or reading logs.
 use crate::error::{Error, Impact, Result, confirm};
 use crate::store::{Entry, Store, ensure_directory, lock, read_json, write_json};
-use crate::{daemon, events, node, process, service};
+use crate::{events, node, process, service};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::net::SocketAddrV4;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub fn build() -> Result<String> {
@@ -62,7 +61,7 @@ struct Agent {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Install {
+pub struct Install {
     addr: SocketAddrV4,
     manager_id: String,
     previous: Option<Agent>,
@@ -83,8 +82,9 @@ test ! -L "$dir"
 if test ! -e "$dir"; then exit 0; fi
 cd "$dir"
 test "$(pwd -P)" = "$dir"
-for f in pctl daemon web nodes clusters catalog-id.json; do test ! -L "$f" || exit 1; done
+for f in pctl daemon web nodes clusters machines catalog-id.json; do test ! -L "$f" || exit 1; done
 for f in clusters/*/cluster.toml; do test ! -e "$f" || exit 1; done
+test ! -e machines || exit 1
 test ! -e web/settings.json && test ! -e web/pid.json && test ! -e catalog-id.json || exit 1
 if test ! -e pctl && test ! -e daemon && test ! -e nodes; then exit 0; fi
 test -f pctl && test -x pctl || exit 1
@@ -142,7 +142,7 @@ fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
     }))
 }
 
-fn probe(addr: SocketAddrV4, manager: &str, target: &str) -> Result<Option<Install>> {
+pub fn probe(addr: SocketAddrV4, manager: &str, target: &str) -> Result<Option<Install>> {
     let live = service(addr, manager)?;
     if live.as_ref().is_some_and(|s| s.build == target) {
         return Ok(None);
@@ -196,39 +196,28 @@ fn probe(addr: SocketAddrV4, manager: &str, target: &str) -> Result<Option<Insta
     Ok(Some(install))
 }
 
-pub fn ensure(
-    entry: &Entry,
-    machines: &BTreeSet<SocketAddrV4>,
-    action: &str,
+pub fn approve(
+    plans: &[Result<Option<Install>>],
+    manager: &str,
+    target: &str,
+    request: impl Serialize,
     confirmation: Option<&str>,
 ) -> Result<()> {
-    if machines.is_empty() {
-        return Ok(());
-    }
-    let manager = daemon::manager_id(entry.home())?;
-    let target = build()?;
-    let mut pending = Vec::new();
-    for &addr in machines {
-        if let Some(install) = probe(addr, &manager, &target)? {
-            pending.push(install);
-        }
-    }
-    let agents: Vec<_> = pending
+    let agents: Vec<_> = plans
         .iter()
-        .filter_map(|i| i.previous.as_ref())
+        .filter_map(|plan| plan.as_ref().ok()?.as_ref()?.previous.as_ref())
         .filter(|a| a.build != target)
         .cloned()
         .collect();
     if !agents.is_empty() {
         let upgrade = Upgrade {
-            manager_id: manager,
+            manager_id: manager.to_owned(),
             version: env!("CARGO_PKG_VERSION"),
-            build: target.clone(),
+            build: target.to_owned(),
             agents,
         };
-        // Bind consent to the requested operation, layout and exact remote
-        // inventory. Recompute it on retry instead of trusting a client flag.
-        let data = serde_json::to_vec(&(action, &entry.config, &upgrade))?;
+        // Recompute consent from the full request and the exact remote inventory.
+        let data = serde_json::to_vec(&(request, &upgrade))?;
         let token = format!("{:x}", Sha256::digest(data));
         confirm(confirmation, &token[..20], Impact::UpgradeAgents(upgrade))?;
     } else if confirmation.is_some() {
@@ -236,23 +225,32 @@ pub fn ensure(
             "Agent inventory changed. Retry without the old confirmation.".into(),
         ));
     }
-    for install in pending {
-        let result = send(&install, &target);
-        if let Some(old) = &install.previous
+    Ok(())
+}
+
+impl Install {
+    pub fn apply(&self, target: &str, entry: Option<&Entry>) -> Result<Option<PathBuf>> {
+        let result = send(self, target).and_then(|data| {
+            let live = service(self.addr, &self.manager_id)?;
+            if live.is_none_or(|s| s.build != target) {
+                return Err(conflict(self.addr));
+            }
+            Ok(data["backup"].as_str().map(PathBuf::from))
+        });
+        if let (Some(entry), Some(old)) = (entry, &self.previous)
             && old.build != target
         {
             events::record(
                 entry,
                 if result.is_ok() { "success" } else { "error" },
-                json!({"kind":"agent_upgrade","agent":install.addr,"build":target,
+                json!({"kind":"agent_upgrade","agent":self.addr,"build":target,
                        "previous":old.build,
-                       "backup":result.as_ref().ok().and_then(|v|v.get("backup")),
+                       "backup":result.as_ref().ok(),
                        "error": result.as_ref().err().map(ToString::to_string)}),
             );
         }
-        result?;
+        result
     }
-    Ok(())
 }
 
 fn send(install: &Install, target: &str) -> Result<Value> {

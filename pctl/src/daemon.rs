@@ -32,9 +32,8 @@ pub fn manager_id(home: &Path) -> Result<String> {
     Ok(id)
 }
 
-// Called with the home lock held. A draft can contact an existing agent
-// for a read-only operation before the first daemon start.
-pub fn init_catalog(store: &Store) -> Result<String> {
+// Called by daemon start with the home lock held.
+fn init_catalog(store: &Store) -> Result<String> {
     let home = &store.home;
     if is_agent(home)? {
         return Err(Error::Conflict("An agent cannot manage clusters".into()));
@@ -44,6 +43,7 @@ pub fn init_catalog(store: &Store) -> Result<String> {
     if !path.try_exists()?
         && !home.join("daemon/settings.json").try_exists()?
         && store.names()?.is_empty()
+        && !crate::machine::has_registrations(store)?
     {
         write_json(&path, &new_id()?)?;
     }
@@ -78,6 +78,7 @@ impl service::Start for Start {
             validate_id(id)?;
             if catalog.try_exists()?
                 || home.join("web/settings.json").try_exists()?
+                || home.join("machines").try_exists()?
                 || !store.names()?.is_empty()
                 || match previous {
                     Some(Service::Agent { manager_id }) => manager_id != id,

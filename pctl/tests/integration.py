@@ -225,9 +225,11 @@ class ManagementPackage(InstalledManager):
         (worker / "nodes").mkdir(parents=True)
         self.addCleanup(self.call, "--home", worker, "daemon", "stop")
         for home in (self.root, worker):
+            settings = home / "daemon/settings.json"
+            previous = settings.read_bytes() if settings.exists() else None
             self.call("--home", home, "daemon", "start", "--manager-id", str(uuid.uuid4()),
                       error="conflict")
-            self.assertFalse((home / "daemon/settings.json").exists())
+            self.assertEqual(settings.read_bytes() if settings.exists() else None, previous)
 
     def test_web_stop_after_runtime_files_are_removed(self):
         addr = self.start_console()
@@ -267,7 +269,97 @@ class ManagementPackage(InstalledManager):
         # Confirm that the listener was released, independently of web status.
         self.assertNotEqual(self.call("web", "start", "--listen", addr)["pid"], pid)
 
-    def test_ssh_bootstrap_only_on_deploy_and_reuses_running_pctl(self):
+    def test_prepare_validates_the_entire_list_before_starting_anything(self):
+        self.ssh_home(console=False)
+        for args in [
+            ("127.0.0.2:8080", "127.0.0.1:80"),
+            ("localhost:8080", "127.0.0.1:8081"),
+            ("127.0.0.2:8080", "192.0.2.1"),
+        ]:
+            self.call("machine", "prepare", "--machine", args[0], "--machine", args[1],
+                      error="invalid_argument")
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse(self.call("daemon", "status")["running"])
+        self.assertFalse((self.root / "catalog-id.json").exists())
+
+    def test_prepare_limits_machine_count_before_resolving_hosts(self):
+        self.start_console()
+        # Large enough to exercise the request limit. Reject the count first.
+        too_many = [{"host": "x" * 200}] * 97
+        error = self.post("/machines/prepare", {"machines": too_many}, 400)
+        self.assertIn("96", error["message"])
+        self.assertFalse(self.call("daemon", "status")["running"])
+        machines = [{"host": f"127.0.0.{i}"} for i in range(96, 0, -1)]
+        rows = self.post("/machines/prepare", {"machines": machines})["machines"]
+        self.assertEqual([r["host"] for r in rows if r["ready"]], [m["host"] for m in machines])
+
+    def test_prepare_keeps_successes_and_retries_without_a_cluster(self):
+        self.ssh_home(console=False)
+        self.start_console()
+        machines = [{"host":"127.0.0.3"}, {"host":"127.0.0.1"}, {"host":"127.0.0.2"}]
+        roots = []
+        for row in (machines[0], machines[2]):
+            with socket.socket() as sock:
+                sock.bind((row["host"], 0))
+                row["pctl_port"] = sock.getsockname()[1]
+            root = self.root / "deployment/pain/agents" / f'{row["host"]}:{row["pctl_port"]}'
+            roots.append(root)
+            self.addCleanup(lambda r=root: self.agent_daemon(r, "stop") if (r / "pctl").exists() else None)
+        failed, ready = roots
+        # A standalone console occupies one endpoint. Other machines may still succeed.
+        other = ("--home", self.root / "occupied", "web")
+        self.call(*other, "start", "--listen", failed.name)
+        self.addCleanup(self.call, *other, "stop")
+        error = self.post("/machines/prepare", {"machines": machines}, 409)
+        self.assertEqual([r["host"] for r in error["machines"]], [m["host"] for m in machines])
+        self.assertEqual([r["ready"] for r in error["machines"]], [False, True, True])
+        self.assertIn(failed.name, error["machines"][0]["error"])
+        self.assertFalse((self.root / "machines/127.0.0.3/prepared.json").exists())
+        self.assertTrue((self.root / "machines/127.0.0.2/prepared.json").exists())
+        pid = self.agent_daemon(ready, "status")["pid"]
+        report = subprocess.run([self.bin / "pctl", "machine", "prepare", "--machine", failed.name,
+                                 "--machine", ready.name], capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertNotEqual(report.returncode, 0)
+        self.assertIn(failed.name, report.stderr)
+        self.assertIn(ready.name, report.stderr)
+        self.assertIn("ready", report.stderr)
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1",
+                  "--machine", failed.name, error="conflict")
+        self.call(*other, "stop")
+        # Concurrent retries in opposite orders must share the same installation.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            retries = [pool.submit(self.call, "machine", "prepare", "--machine", a,
+                                   "--machine", "127.0.0.1", "--machine", b)
+                       for a, b in [(failed.name, ready.name), (ready.name, failed.name)]]
+            for retry in retries:
+                self.assertTrue(all(m["ready"] for m in retry.result()["machines"]))
+        self.assertEqual(self.agent_daemon(ready, "status")["pid"], pid)
+        self.assertEqual((self.root / "calls").read_text().splitlines(),
+                         ["inspect", "install", "inspect", "install"])
+        self.assertFalse((self.root / "cluster-sequence.json").exists())
+        self.assertEqual(self.get("/clusters")["clusters"], [])
+        for root in roots:
+            self.assertFalse((root / "nodes").exists())
+        self.call("machine", "prepare", "--machine", "127.0.0.2", error="conflict")
+        # The unassigned agent is still required. Creation, edit and copy all recheck it.
+        for command in [("create", "dev", "--machine", "127.0.0.1", "--machine", ready.name),
+                        ("edit", "dev"), ("copy", "dev", "test")]:
+            self.agent_daemon(ready, "stop")
+            draft = self.call("cluster", *command)
+            self.assertEqual(draft["state"], "draft")
+            self.assertTrue(self.agent_daemon(ready, "status")["healthy"])
+            self.assertFalse((ready / "nodes").exists())
+
+    def test_prepared_machines_require_the_original_manager_even_without_a_cluster(self):
+        self.call("machine", "prepare", "--machine", "127.0.0.1")
+        self.call("daemon", "stop")
+        (self.root / "daemon/settings.json").unlink()
+        (self.root / "catalog-id.json").unlink()
+        self.call("daemon", "start", error="conflict")
+        self.call("daemon", "start", "--manager-id", str(uuid.uuid4()), error="conflict")
+        self.assertFalse((self.root / "catalog-id.json").exists())
+
+    def test_create_prepares_over_ssh_before_deployment_and_reuses_running_pctl(self):
         self.ssh_home(console=False)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -283,10 +375,12 @@ class ManagementPackage(InstalledManager):
         draft = self.call("cluster", "create", "dev", "--machine", f"localhost:{port}",
                           "--place", "asura-1=localhost")
         self.assertEqual(draft["config"]["machines"][0]["host"], "127.0.0.1")
+        self.assertTrue(daemon("status")["healthy"])
+        self.assertFalse((agent / "nodes").exists())
+        self.assertFalse((self.root / "clusters/dev/bin").exists())
         self.call("cluster", "show", "dev")
-        self.call("instance", "logs", "asura-1", "--cluster", "dev", error="operation_failed")
-        self.assertFalse(calls.exists())
-        self.assertFalse(self.call("daemon", "status")["running"])
+        self.assertEqual(calls.read_text().splitlines(), ["inspect", "install"])
+        self.assertTrue(self.call("daemon", "status")["healthy"])
         for _ in range(2):
             # The preflight succeeds, installation then fails at the absent core.
             error = self.call("cluster", "deploy", "dev", error="operation_failed")
@@ -321,7 +415,7 @@ class ManagementPackage(InstalledManager):
                 self.assertEqual(response.status, status)
                 response.read()
 
-    def old_agent(self, host, manager):
+    def start_agent(self, host, manager):
         with socket.socket() as listener:
             listener.bind((host, 0))
             addr = f"{host}:{listener.getsockname()[1]}"
@@ -329,8 +423,6 @@ class ManagementPackage(InstalledManager):
         root.mkdir(parents=True)
         program = root / "pctl"
         shutil.copy2(self.bin / "pctl", program)
-        with program.open("ab") as f:
-            f.write(b"other build")
 
         def daemon(*args):
             return self.agent_daemon(root, *args)
@@ -339,13 +431,48 @@ class ManagementPackage(InstalledManager):
         daemon("start", "--listen", addr, "--manager-id", manager)
         return root, daemon
 
+    def change_agent_build(self, root, running=True):
+        self.agent_daemon(root, "stop")
+        with (root / "pctl").open("ab") as f:
+            f.write(b"other build")
+        if running:
+            self.agent_daemon(root, "start")
+
+    def test_prepare_and_save_require_their_own_upgrade_confirmation(self):
+        manager = self.ssh_home()
+        root, daemon = self.start_agent("127.0.0.2", manager)
+        self.change_agent_build(root)
+        pid = daemon("status")["pid"]
+        host, port = root.name.split(":")
+        body = {"machines": [{"host":host, "pctl_port":int(port)}]}
+        plan = self.post("/machines/prepare", body, 409)
+        self.assertEqual(plan["impact"]["manager_id"], manager)
+        self.assertEqual(daemon("status")["pid"], pid)
+        self.assertFalse((root / "backups").exists())
+        draft = self.post("/clusters", dict(body, name="dev", confirm=plan["confirm"]), 409)
+        self.assertNotEqual(draft["confirm"], plan["confirm"])
+        self.assertFalse((self.root / "cluster-sequence.json").exists())
+        prepared = self.post("/machines/prepare", dict(body, confirm=plan["confirm"]))
+        self.assertTrue(Path(prepared["machines"][0]["backup"]).is_dir())
+        self.assertFalse((root / "nodes").exists())
+        self.assertEqual(self.get("/clusters")["clusters"], [])
+        self.change_agent_build(root)
+        approval = self.call("cluster", "create", "dev", "--machine", root.name,
+                             error="confirmation_required")
+        saved = self.post("/clusters", dict(body, name="dev", confirm=approval["confirm"]))
+        self.assertEqual(saved["config"]["cluster_id"], 1)
+        self.assertEqual(saved["active"], 0)
+        self.assertFalse((root / "nodes").exists())
+
     def test_upgrade_requires_exact_approval_and_keeps_other_deployments(self):
         manager = self.ssh_home()
-        first, first_daemon = self.old_agent("127.0.0.2", manager)
-        second, daemon = self.old_agent("127.0.0.3", manager)
-        pid = daemon("status")["pid"]
+        first, first_daemon = self.start_agent("127.0.0.2", manager)
+        second, daemon = self.start_agent("127.0.0.3", manager)
         draft = self.call("cluster", "create", "dev", "--machine", first.name, "--machine", second.name,
                           "--place", "asura-2=127.0.0.3")
+        self.change_agent_build(first)
+        self.change_agent_build(second)
+        pid = daemon("status")["pid"]
         original = (self.root / "clusters/dev/cluster.toml").read_text()
         key = draft["config"]["deployment_id"]
         old = first / "nodes/previous"
@@ -391,13 +518,13 @@ class ManagementPackage(InstalledManager):
             self.assertFalse(list(root.glob(".pctl.*")))
         upgrades = [e for e in self.get("/clusters/dev/events")["events"] if e["kind"] == "agent_upgrade"]
         self.assertEqual([e["level"] for e in upgrades], ["success", "success"])
-        self.assertEqual(upgrades[1]["backup"], str(backup))
+        self.assertEqual({e["agent"]: e["backup"] for e in upgrades}[first.name], str(backup))
 
     def test_upgrade_rolls_back_program_and_settings_on_start_failure(self):
         manager = self.ssh_home()
-        root, daemon = self.old_agent("127.0.0.2", manager)
-        daemon("stop")
+        root, daemon = self.start_agent("127.0.0.2", manager)
         draft = self.call("cluster", "create", "dev", "--machine", root.name)
+        self.change_agent_build(root, running=False)
         config = (self.root / "clusters/dev/cluster.toml").read_text()
         old = root / "nodes/previous"
         old.mkdir(parents=True)
@@ -426,14 +553,15 @@ class ManagementPackage(InstalledManager):
     def test_upgrade_does_not_take_over_other_managers_or_standalone_servers(self):
         self.ssh_home()
         owner = str(uuid.uuid4())
-        root, daemon = self.old_agent("127.0.0.2", owner)
+        root, daemon = self.start_agent("127.0.0.2", owner)
         pid = daemon("status")["pid"]
-        self.call("cluster", "create", "dev", "--machine", root.name)
-        error = self.call("cluster", "deploy", "dev", error="conflict")
+        error = self.call("cluster", "create", "dev", "--machine", root.name, error="conflict")
         self.assertIn(owner, error["message"])
         self.assertEqual(daemon("status")["pid"], pid)
-        self.call("cluster", "create", "test", "--machine", self.url.removeprefix("http://"))
-        self.call("cluster", "deploy", "test", error="conflict")
+        self.call("cluster", "create", "test", "--machine", self.url.removeprefix("http://"),
+                  error="conflict")
+        self.assertEqual(self.get("/clusters")["clusters"], [])
+        self.assertFalse((self.root / "cluster-sequence.json").exists())
         self.assertTrue(self.call("web", "status")["healthy"])
         self.assertFalse((self.root / "calls").exists())
 

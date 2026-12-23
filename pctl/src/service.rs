@@ -87,12 +87,17 @@ pub fn run<T: Start>(store: &Store, cmd: Action<T>) -> Result<Value> {
     if matches!(cmd, Action::Serve) {
         let config = load()?.ok_or_else(|| Error::Invalid(format!("Run pctl {name} start")))?;
         check_ip(*config.listen.ip())?;
+        // Only remote agents advertise the executable digest.
+        let build = match config.service {
+            Service::Agent { .. } => crate::agent::build()?,
+            _ => String::new(),
+        };
         rinne::serve(
             config.listen,
             store.home.clone(),
             store.core.clone(),
             config.service,
-            crate::agent::build()?,
+            build,
             env!("CARGO_PKG_VERSION"),
         )?;
         return Ok(Value::Null);

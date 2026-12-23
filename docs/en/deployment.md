@@ -27,7 +27,7 @@ Open the printed URL on this host. **Rinne has no login.** Anyone with access ca
 
 ### 1. Add the local machine
 
-Select **Create cluster** and name it `dev`. Choose **Local**, enter `127.0.0.1` and keep the default package. Select **Next**.
+Select **Create cluster** and name it `dev`. Choose **Local**, enter `127.0.0.1` and keep the default package. Select **Prepare and continue**. The role editor opens once the local pctl daemon is ready.
 
 [![The dev cluster with one local machine at 127.0.0.1 in Rinne][machine]][machine]
 
@@ -86,7 +86,7 @@ pctl --json package list
 
 ## Deploy to multiple hosts
 
-Saving a configuration creates a draft. Deploying, starting or expanding a cluster starts the manager daemon as needed. It listens on a free loopback port by default and serves health checks. The CLI works without Web. You can control the daemon independently.
+Preparing machines starts or reuses the manager daemon. Deployment, startup and expansion check it again. It listens on a free loopback port by default and serves health checks. The CLI works without Web. You can control the daemon independently.
 
 ```bash
 pctl daemon start
@@ -94,9 +94,19 @@ pctl --json daemon status
 pctl daemon stop
 ```
 
-The first cluster configuration or manager daemon start creates `PCTL_HOME/catalog-id.json`. Keep it with the cluster configuration. The running daemon reports `role`, `manager_id`, `pid`, `url` and `healthy`. The ID identifies the management directory even when the console address changes.
+The first manager daemon start, including one triggered by machine preparation, creates `PCTL_HOME/catalog-id.json`. Keep it with the cluster configuration. The running daemon reports `role`, `manager_id`, `pid`, `url` and `healthy`. The ID identifies the management directory even when the console address changes.
 
-Enter private addresses or hostnames for the remote machines. The manager resolves hostnames and saves the IPv4 addresses. Allow non-interactive SSH from the manager to the workers, and open the required service ports on a trusted network. The manager installs agents on remote hosts assigned instances. An agent serves health checks and node operations only. The ID check prevents mixing up management directories. The endpoints have no authentication.
+Enter private IPv4 addresses or hostnames. **Prepare and continue** resolves hostnames on the manager and checks every machine, including those without assigned roles. All machines must be ready before you can assign roles. Fix the issue shown on each failed row and select **Retry failed machines**. Going back preserves the results. Canceling the wizard leaves the daemons running for reuse.
+
+**Behavior change.** Creating, editing or copying a draft now prepares all target machines and may install or start remote agents over SSH. To check machines independently, repeat `--machine` for each local host or remote `host:port`. This requires no core package, allocates no cluster number and starts no Yama, Asura or Oni processes.
+
+```bash
+pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080
+```
+
+The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready` and `error` in `error.machines` and retry just the failed addresses. Each successful preparation records the fixed IPv4 address, agent port and time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
+
+Allow non-interactive SSH from the manager to each remote IP and open the required ports on a trusted network. The manager reuses healthy agents with the same owner and build. If a connection is refused, it checks `~/deployment/pain/agents/<IPv4>:<port>/` on the remote machine, then installs or restarts the agent as needed. It refuses to replace other services and agents belonging to another manager. An agent serves health checks and node operations only. The endpoints have no authentication.
 
 To start an agent manually, read `data.manager_id` from `pctl --json daemon start` on the manager. Set `MANAGER_ID` to that value in a separate working directory on the remote host.
 
@@ -105,7 +115,7 @@ pctl --home "$PWD" daemon start --listen 10.0.0.12:8080 --manager-id "$MANAGER_I
 pctl --home "$PWD" --json daemon status
 ```
 
-The agent stores its owner and address in `daemon/settings.json`. Stopping the agent leaves core processes running but their remote status becomes unknown. Restart it with the same home. Before approving an upgrade, check the manager ID, affected machines and builds. Each agent backs up the previous executable and settings. Deployment directories stay in place and their ports remain reserved.
+The agent stores its owner and address in `daemon/settings.json`. Stopping the agent leaves core processes running but their remote status becomes unknown. Restart it with the same home. Before approving an upgrade, check the manager ID, affected machines and builds. For `confirmation_required` with `error.impact.kind` set to `upgrade_agents`, review `error.impact.agents` and repeat the same command with `--confirm <error.confirm>`. A change in operation or inventory requires fresh approval. Each upgraded agent backs up its executable and settings. The `backup` field in the machine preparation result gives the directory. Deployment directories stay in place and their ports remain reserved.
 
 ## Scale out a local cluster
 
@@ -120,7 +130,7 @@ CLUSTER                  STATE          RUNNING      YAMA
 dev                      running        5/5          127.0.0.1:8201
 ```
 
-Select **Scale out** on the process tab. Keep the local machine and select **Next**. On both the Asura and Oni tabs, select the machine and set **Add** to `1`. Check the totals and select **Add and start**.
+Select **Scale out** on the process tab. Keep the local machine and select **Prepare and continue**. On both the Asura and Oni tabs, select the machine and set **Add** to `1`. Check the totals and select **Add and start**.
 
 [![Add one Asura and one Oni to dev for a total of one Yama, four Asura instances and two Oni instances][scale]][scale]
 

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
 pub const SCHEMA_VERSION: u32 = 3;
+const MAX_MACHINES: usize = 96;
 
 pub fn now() -> u64 {
     now_ms() / 1000
@@ -97,9 +98,18 @@ impl Machine {
             .map(|port| SocketAddrV4::new(self.host, port))
     }
 
-    /// Resolve names once on the coordinator. Persist the resulting address
-    /// so DNS changes cannot silently move a running instance.
-    pub fn parse(value: &str) -> Result<(&str, Self)> {
+    /// Bound the list before DNS lookups. Keep names only for placement
+    /// arguments in this request and persist the resolved addresses.
+    pub fn parse_list(values: &[String]) -> Result<Vec<(&str, Self)>> {
+        if values.len() > MAX_MACHINES {
+            return Err(Error::Invalid(format!(
+                "Use at most {MAX_MACHINES} machines"
+            )));
+        }
+        values.iter().map(|v| Self::parse(v)).collect()
+    }
+
+    fn parse(value: &str) -> Result<(&str, Self)> {
         let (name, pctl_port) = match value.split_once(':') {
             Some((host, port)) => (
                 host,
@@ -154,7 +164,7 @@ impl Machine {
 pub fn validate_machines(machines: &[Machine]) -> Result<()> {
     let mut hosts = HashSet::new();
     if machines.is_empty()
-        || machines.len() > 96
+        || machines.len() > MAX_MACHINES
         || machines.iter().any(|m| {
             !(m.host.is_private() || m.host.is_loopback())
                 || m.pctl_port.is_some_and(|p| p < 1024)

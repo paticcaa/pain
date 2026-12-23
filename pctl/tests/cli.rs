@@ -165,39 +165,63 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
 #[test]
 fn machines_reserve_endpoints_and_copies_preserve_role_placement() {
     let cat = Catalog::new();
+    let manager = cat.ok(&["daemon", "start"])["manager_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let worker = |host: &str| {
+        let home = Catalog::new();
+        let addr = TcpListener::bind((host, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        home.ok(&[
+            "daemon",
+            "start",
+            "--listen",
+            &addr,
+            "--manager-id",
+            &manager,
+        ]);
+        (home, addr)
+    };
+    let (_first, east) = worker("127.0.0.2");
+    let (_second, west) = worker("127.0.0.3");
     let draft = cat.ok(&[
         "cluster",
         "create",
         "east",
         "--machine",
-        "10.0.0.1:8080",
+        &east,
         "--machine",
-        "10.0.0.2:8080",
+        &west,
         "--place",
-        "yama-1=10.0.0.2",
+        "yama-1=127.0.0.3",
         "--place",
-        "asura-2=10.0.0.2",
+        "asura-2=127.0.0.3",
         "--port",
         "asura-1=8001",
         "--port",
         "asura-2=8001",
     ]);
-    assert_eq!(draft["endpoint"], "10.0.0.2:8201");
-    assert_eq!(draft["instances"][1]["endpoint"], "10.0.0.1:8001");
-    assert_eq!(draft["instances"][2]["endpoint"], "10.0.0.2:8001");
-    assert_eq!(draft["instances"][3]["endpoint"], "10.0.0.1:8002");
+    assert_eq!(draft["endpoint"], "127.0.0.3:8201");
+    assert_eq!(draft["instances"][1]["endpoint"], "127.0.0.2:8001");
+    assert_eq!(draft["instances"][2]["endpoint"], "127.0.0.3:8001");
+    assert_eq!(draft["instances"][3]["endpoint"], "127.0.0.2:8002");
     assert_eq!(draft["instances"][4]["machine"], 0);
     for invalid in [
-        ["--machine", "10.0.0.2:8080", "--machine", "10.0.0.2:8081"],
+        ["--machine", "127.0.0.3:8080", "--machine", "127.0.0.3:8081"],
         ["--machine", "127.0.0.1", "--machine", "10.0.0.2:8080"],
         ["--machine", "127.0.0.1", "--machine", "127.0.0.1"],
-        ["--place", "oni-1=10.0.0.1", "--place", "oni-1=10.0.0.2"],
+        ["--place", "oni-1=127.0.0.2", "--place", "oni-1=127.0.0.3"],
     ] {
         let mut args = vec!["cluster", "edit", "east"];
         args.extend(invalid);
         cat.fails(&args, "invalid_argument");
     }
-    for spec in ["asura-2=8080", "asura-3=8001"] {
+    let occupied = format!("asura-2={}", west.split_once(':').unwrap().1);
+    for spec in [occupied.as_str(), "asura-3=8001"] {
         cat.fails(&["cluster", "edit", "east", "--port", spec], "conflict");
     }
     assert_eq!(
@@ -319,7 +343,7 @@ fn conflicting_ports_and_locks_preserve_the_previous_draft() {
 fn missing_or_incompatible_core_fails_before_any_instance_starts() {
     let cat = Catalog::new();
     cat.draft();
-    assert_eq!(cat.ok(&["daemon", "status"])["running"], false);
+    assert_eq!(cat.ok(&["daemon", "status"])["healthy"], true);
     cat.fails(&["cluster", "deploy", "dev"], "operation_failed");
     let manager = cat.ok(&["daemon", "status"]);
     assert_eq!(manager["role"], "manager");

@@ -60,6 +60,11 @@ pub enum Error {
     Startup { message: String, output: String },
     #[error("{reason}. Confirm with --confirm {target}")]
     Confirmation { reason: Impact, target: String },
+    #[error("{source}")]
+    Preparation {
+        source: Box<Error>,
+        machines: Vec<crate::machine::Outcome>,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("Invalid JSON: {0}")]
@@ -96,6 +101,11 @@ impl Error {
     }
 
     pub fn detail(&self) -> Value {
+        if let Self::Preparation { source, machines } = self {
+            let mut detail = source.detail();
+            detail["machines"] = json!(machines);
+            return detail;
+        }
         let code = match self {
             Self::Invalid(_) => "invalid_argument",
             Self::NotFound(_) => "not_found",

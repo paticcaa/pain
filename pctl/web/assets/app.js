@@ -3,7 +3,7 @@ import { $, button, copyText, dialogs, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
 import { runtimeFlags } from './flags.js';
-import { approveUpgrade, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
+import { requestOperation, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
 import { setValue } from './select.js';
 
@@ -123,24 +123,12 @@ async function refresh(manual = false) {
   }
 }
 
-async function save(path, data) {
-  const result = await request(path,data);
+async function save(path, data, name = data.name) {
+  const result = await requestOperation(path,data,name,'save');
+  if (!result) return false;
   toast(t.saved);
   location.hash = '#/' + result.name;
   await refresh();
-}
-
-async function requestOperation(path, body, name, action) {
-  for (;;) {
-    try {
-      return await request(path,body);
-    } catch (error) {
-      if (error.code !== 'confirmation_required' || error.impact?.kind !== 'upgrade_agents') throw error;
-      if (!await approveUpgrade(name,action,error.impact)) return false;
-      // Keep all placements and ports when resubmitting an expansion.
-      body = {...body,confirm:error.confirm};
-    }
-  }
 }
 
 async function operate(path, body, name, action, id) {
@@ -216,7 +204,7 @@ async function handleAction(el, {action, name, id}) {
   if (action === 'pool-info') return poolInfo(await request(path + '/pools/' + id));
   if (action === 'edit') {
     const cluster = await request(path);
-    return configure(cluster,info,data => save(path+'/edit',data));
+    return configure(cluster,info,data => save(path+'/edit',data,name));
   }
   if (action === 'copy') return copyCluster(name,data => save(path+'/copy',data));
   const c = current || list.clusters.find(item => item.name === name);
