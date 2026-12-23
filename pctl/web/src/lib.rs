@@ -1,4 +1,4 @@
-//! Embedded console. Its only interface to the cluster is the pctl JSON CLI.
+//! Independent HTTP surfaces for Rinne and pctl daemons, sharing the JSON CLI transport.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -7,7 +7,7 @@ mod api;
 use axum::{
     Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderValue, Method, StatusCode, header::LOCATION},
+    http::{HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{MethodRouter, get, post},
@@ -15,13 +15,29 @@ use axum::{
 use std::{net::SocketAddrV4, path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Service {
+    Web { monitoring: bool },
+    Manager { manager_id: String },
+    Agent { manager_id: String },
+}
+
+impl Service {
+    pub fn command(&self) -> &'static str {
+        match self {
+            Self::Web { .. } => "web",
+            Self::Manager { .. } | Self::Agent { .. } => "daemon",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Console {
     home: PathBuf,
     core: PathBuf,
     address: String,
-    manager: Option<String>,
-    monitoring: bool,
+    service: Service,
     build: String,
     pctl_version: &'static str,
     clients: Arc<Semaphore>,
@@ -31,16 +47,26 @@ struct Console {
 async fn local_origin(State(app): State<Console>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let host = headers.get("host").and_then(|s| s.to_str().ok());
-    let origin = headers.get("origin").and_then(|s| s.to_str().ok());
-    // The manager sends its own Origin to workers. This distinguishes
-    // deployments from different managers, it is not authentication.
-    let local = format!("http://{}", app.address);
-    let expected = app.manager.as_deref().unwrap_or(&local);
+    let origin = headers.get("origin");
+    let write = request.method() != Method::GET;
+    // The catalog ID prevents accidental cross-catalog calls. It is not a credential.
+    let allowed = match &app.service {
+        Service::Web { .. } => match origin {
+            Some(value) => value == format!("http://{}", app.address).as_str(),
+            None => !write,
+        },
+        Service::Agent { manager_id } => {
+            origin.is_none()
+                && (!write
+                    || headers
+                        .get("x-pctl-manager-id")
+                        .is_some_and(|value| value == manager_id.as_str()))
+        }
+        Service::Manager { .. } => origin.is_none() && !write,
+    };
     if host != Some(app.address.as_str())
-        || origin.is_some_and(|s| s != expected)
-        || (request.method() != Method::GET
-            && (origin.is_none()
-                || headers.get("x-pctl").and_then(|v| v.to_str().ok()) != Some("1")))
+        || !allowed
+        || (write && headers.get("x-pctl").is_none_or(|value| value != "1"))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -60,7 +86,7 @@ fn asset(content_type: &'static str, source: &'static str) -> MethodRouter<Conso
     get(move || async move { ([("content-type", content_type)], source) })
 }
 
-fn manager_routes() -> Router<Console> {
+fn web_routes() -> Router<Console> {
     let js = |source| asset("text/javascript; charset=utf-8", source);
     Router::new()
         .route(
@@ -120,16 +146,12 @@ fn manager_routes() -> Router<Console> {
 }
 
 fn router(app: Console) -> Router {
-    let routes = if let Some(manager) = app.manager.clone() {
-        Router::new()
-            .route(
-                "/",
-                get(move || async move { (StatusCode::FOUND, [(LOCATION, manager)]) }),
-            )
+    let routes = match &app.service {
+        Service::Web { .. } => web_routes(),
+        Service::Manager { .. } => Router::new(),
+        Service::Agent { .. } => Router::new()
             .route("/api/v1/nodes/:key/action", post(api::node_action))
-            .route("/api/v1/nodes/:key/core", post(api::node_install))
-    } else {
-        manager_routes()
+            .route("/api/v1/nodes/:key/core", post(api::node_install)),
     };
     routes
         .route("/health", get(health))
@@ -138,26 +160,27 @@ fn router(app: Console) -> Router {
         .with_state(app)
 }
 
-async fn health(State(app): State<Console>) -> impl IntoResponse {
-    (
-        [
-            ("x-pctl-build", app.build),
-            ("x-pctl-version", app.pctl_version.to_owned()),
-            (
-                "x-pctl-manager",
-                app.manager.unwrap_or_else(|| "standalone".into()),
-            ),
-        ],
-        "OK",
-    )
+async fn health(State(app): State<Console>) -> Response {
+    match app.service {
+        Service::Agent { manager_id } => (
+            [
+                ("x-pctl-build", app.build),
+                ("x-pctl-version", app.pctl_version.to_owned()),
+                ("x-pctl-service", "agent".to_owned()),
+                ("x-pctl-manager-id", manager_id),
+            ],
+            "OK",
+        )
+            .into_response(),
+        _ => ([("x-pctl-service", app.service.command())], "OK").into_response(),
+    }
 }
 
 pub fn serve(
     address: SocketAddrV4,
     home: PathBuf,
     core: PathBuf,
-    monitoring: bool,
-    manager: Option<SocketAddrV4>,
+    service: Service,
     build: String,
     pctl_version: &'static str,
 ) -> std::io::Result<()> {
@@ -165,8 +188,7 @@ pub fn serve(
         home,
         core,
         address: address.to_string(),
-        manager: manager.map(|addr| format!("http://{addr}")),
-        monitoring,
+        service,
         build,
         pctl_version,
         clients: Arc::new(Semaphore::new(12)),

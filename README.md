@@ -179,19 +179,20 @@ Choose **Create cluster** and follow the two steps.
    addresses and ports.
 
 Save the configuration, review the endpoints, then choose **Deploy and start**.
-The manager starts an agent on each remote machine over passwordless SSH
-and reuses it for all clusters managed from the same Rinne address. An agent
-serves local node operations. Opening its root URL redirects the browser to
-the manager with HTTP 302. API requests never redirect. Keep the manager's
-private IP and port stable. The targets need a compatible Linux runtime and
-network access between service ports.
+Deploying, starting or expanding a cluster starts the local pctl daemon as
+needed. The manager installs agents over passwordless SSH on remote machines
+assigned instances. Each agent serves health checks and local node operations.
+Clusters in the same `PCTL_HOME` share the manager ID in `catalog-id.json`.
+CLI deployments work with Web off. Changing the console address leaves agents
+connected to the same manager. Use a trusted network with a compatible Linux
+runtime and allow the required ports between hosts.
 
 Rinne compares agent binaries by SHA-256, even when version numbers match.
-Before upgrading, review the affected machines and any stopped legacy deployments
-that reserve the requested ports. Approval restarts the agent services and
-continues the original operation. The agent keeps the previous binary, settings
-and archived directories under `backups/`. The upgrade leaves core processes
-running. See [agent upgrades](docs/cn/deployment.md#升级远程-pctl) for CLI
+Before upgrading, review the manager ID, affected machines and builds.
+Approval restarts the agent services and continues the original operation.
+The agent keeps the previous binary and settings under `backups/`.
+Deployments stay in place and core processes keep running.
+See [agent upgrades](docs/cn/deployment.md#升级远程-pctl) for CLI
 confirmation and recovery.
 
 **View details** opens the latest operation's steps, timings and diagnostics.
@@ -288,6 +289,7 @@ pctl --json cluster show dev
 pctl --json cluster events dev
 pctl instance logs asura-2 --cluster dev --tail 80
 pctl instance restart asura-2 --cluster dev
+pctl daemon status
 pctl web status
 ```
 
@@ -298,7 +300,8 @@ reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-poo
 
 Clusters have separate ports and working directories under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
-the console. Install the management package with `./z.py install pctl` or the
+the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop
+the daemon independently. Install the management package with `./z.py install pctl` or the
 core with `./z.py install core`. Each cluster keeps the core binaries from its first
 deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
 version compatibility, stop and delete confirmations, and recovery.

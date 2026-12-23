@@ -103,8 +103,7 @@ export function eventDetails(name, event) {
     ${event.kind === 'agent_upgrade' ? `
     <dt>${t.currentBuild}</dt><dd>${esc(event.previous.slice(0,10))}</dd>
     <dt>${t.targetBuild}</dt><dd>${esc(event.build.slice(0,10))}</dd>
-    ${event.backup ? `<dt>${t.backupDirectory}</dt><dd>${esc(event.backup)}</dd>` : ''}
-    ${event.archive.length && event.backup ? `<dt>${t.archiveDeployment}</dt><dd>${event.archive.map(esc).join(', ')}</dd>` : ''}` : ''}
+    ${event.backup ? `<dt>${t.backupDirectory}</dt><dd>${esc(event.backup)}</dd>` : ''}` : ''}
     </dl>${event.error ? `<p class="alert">${esc(event.error)}</p>` : ''}`;
 }
 

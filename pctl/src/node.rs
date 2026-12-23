@@ -71,19 +71,18 @@ pub fn http(timeout: u64) -> ureq::Agent {
 
 fn request(entry: &Entry, addr: SocketAddrV4, op: Operation, file: Option<&File>) -> Result<Value> {
     let key = &entry.config.deployment_id;
-    let manager = crate::web::manager_address(entry.home())?;
+    let manager = crate::daemon::manager_id(entry.home())?;
     let timeout = match op {
         Operation::Install => 600,
         Operation::Start { .. } | Operation::Stop { .. } => 45,
         _ => 10,
     };
     let agent = http(timeout);
-    let origin = format!("http://{manager}");
     let path = if file.is_some() { "core" } else { "action" };
     let req = || {
         agent
             .post(format!("http://{addr}/api/v1/nodes/{key}/{path}"))
-            .header("Origin", &origin)
+            .header("X-Pctl-Manager-Id", &manager)
             .header("X-Pctl", "1")
     };
     let failure = |err: ureq::Error| Error::Failed(format!("pctl {addr}: {err}"));

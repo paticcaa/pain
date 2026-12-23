@@ -261,6 +261,10 @@ impl Store {
     pub fn configure(&self, name: &str, settings: Settings, source: Option<&str>) -> Result<Entry> {
         validate_name(name)?;
         let _catalog = lock(&self.directory())?;
+        {
+            let _home = lock(&self.home)?;
+            crate::daemon::init_catalog(self)?;
+        }
         let editing = source == Some(name);
         let dir = self.directory().join(name);
         if !editing && dir.try_exists()? {
@@ -432,7 +436,7 @@ enum Change {
     Expand,
 }
 
-fn new_id() -> Result<String> {
+pub fn new_id() -> Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()
         .to_owned())

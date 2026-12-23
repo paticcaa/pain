@@ -109,14 +109,45 @@ pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
     }))
 }
 
-/// A running console can outlive its entire web directory. Only recover
+/// A running service can outlive its entire runtime directory. Only recover
 /// a unique server for this home, never an arbitrary listener on its port.
-pub fn inspect_web(home: &Path, binary: &Path) -> Result<Option<Process>> {
-    let dir = home.join("web");
+pub fn inspect_service(home: &Path, binary: &Path, name: &str) -> Result<Option<Process>> {
+    let dir = home.join(name);
+    let expected = format!("{name}\0serve\0");
+    let uid = fs::metadata("/proc/self")?.uid();
+    let is_server = |pid| -> Result<bool> {
+        let path = std::path::PathBuf::from(format!("/proc/{pid}"));
+        // Short-lived CLI children share the server's cwd and can exit
+        // between the directory listing and reading their command line.
+        let args = match fs::read(path.join("cmdline")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            other => other?,
+        };
+        if args.splitn(2, |&b| b == 0).nth(1) != Some(expected.as_bytes()) {
+            return Ok(false);
+        }
+        if fs::metadata(&path)?.uid() != uid
+            || !matches_path(&fs::read_link(path.join("exe"))?, binary)
+            || !matches_path(&fs::read_link(path.join("cwd"))?, &dir)
+            || !fs::read(path.join("environ"))?
+                .split(|&b| b == 0)
+                .any(|var| {
+                    var.strip_prefix(b"PCTL_HOME=") == Some(home.as_os_str().as_encoded_bytes())
+                })
+        {
+            return Err(Error::Conflict(format!("Cannot verify {name} pid {pid}")));
+        }
+        Ok(true)
+    };
     if let Some(task) = inspect(&dir, binary)? {
+        if !is_server(task.pid)? {
+            return Err(Error::Conflict(format!(
+                "Wrong command for {name} pid {}",
+                task.pid
+            )));
+        }
         return Ok(Some(task));
     }
-    let uid = fs::metadata("/proc/self")?.uid();
     let mut found = None;
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
@@ -129,31 +160,14 @@ pub fn inspect_web(home: &Path, binary: &Path) -> Result<Option<Process>> {
             continue;
         }
         let Some(fd) = pin(pid)? else { continue };
-        // Short-lived CLI children share the server's cwd and can exit
-        // between the directory listing and reading their command line.
-        let args = match fs::read(path.join("cmdline")) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            other => other?,
-        };
-        if args.splitn(2, |&b| b == 0).nth(1) != Some(b"web\0serve\0".as_slice()) {
+        if !is_server(pid)? {
             continue;
         }
         let Some(start) = ticks(pid)? else { continue };
-        if entry.metadata()?.uid() != uid
-            || !matches_path(&fs::read_link(path.join("exe"))?, binary)
-            || !matches_path(&fs::read_link(path.join("cwd"))?, &dir)
-            || !fs::read(path.join("environ"))?
-                .split(|&b| b == 0)
-                .any(|var| {
-                    var.strip_prefix(b"PCTL_HOME=") == Some(home.as_os_str().as_encoded_bytes())
-                })
-        {
-            return Err(Error::Conflict(format!(
-                "Cannot verify web server pid {pid}"
-            )));
-        }
         if found.is_some() {
-            return Err(Error::Conflict("Multiple web servers for this home".into()));
+            return Err(Error::Conflict(format!(
+                "Multiple {name} processes for this home"
+            )));
         }
         found = Some(Process {
             pid,

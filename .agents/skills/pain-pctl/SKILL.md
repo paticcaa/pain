@@ -9,7 +9,7 @@ description: 使用 pctl 管理单机或多机 Pain 集群和 Web 控制台，�
 
 ## 识别环境和目标
 
-在创建集群的管理端用只读命令确认版本、集群名称和实际状态。使用 CLI 时本机无需启动 Web。部署、集群启动或扩容时会复用归属正确且构建一致的 pctl。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
+在创建集群的管理端用只读命令确认版本、集群名称和实际状态。使用 CLI 时本机无需启动 Web。部署、集群启动或扩容时会按需启动本机 daemon，复用归属正确且构建一致的远程 Agent。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
 
 ```bash
 pctl --json version
@@ -47,6 +47,7 @@ pctl --json cluster show dev
 | 只启动一个实例 | `pctl --json instance start asura-2 --cluster dev` |
 | 获取服务日志或启动输出 | `pctl --json instance logs asura-2 --cluster dev --source stdout --tail 80` |
 | 管理 Web 入口 | `pctl --json web status`、`pctl --json web start`、`pctl --json web stop` |
+| 管理本机 daemon | `pctl --json daemon status`、`pctl --json daemon start`、`pctl --json daemon stop` |
 
 集群部署会先按角色和监听地址注册 Asura 和 Oni，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
 
@@ -54,7 +55,7 @@ pctl --json cluster show dev
 
 导入时确认来源可信。URL 由管理机上的 `curl` 下载，SSH 读取远程绝对路径。导入后的包按 SHA-256 去重。集群首次安装会固定程序，重新安装管理机默认包不会更换已有集群的程序。
 
-远程 Agent 只接受所属管理端的节点操作，可供同一管理端的多个集群复用。`web status` 的 `manager` 显示归属地址，访问 Agent 首页会跳转到该地址。归属冲突时核对双方的地址和管理目录。
+远程 Agent 只接受所属管理端的节点操作，可供同一管理端的多个集群复用。分别在管理目录和 Agent 安装目录执行 `pctl --json daemon status`，核对 `role`、`healthy` 和 `manager_id`。管理端 ID 保存在 `PCTL_HOME/catalog-id.json`，更换 Web 地址不会改变归属。停止 Agent 会中断该机的远程管理，已有核心进程继续运行。
 
 扩容前确认 Yama 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
 
@@ -64,6 +65,6 @@ pctl --json cluster show dev
 
 - 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理端的 cluster-sequence.json 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
 - 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
-- 如果 `error.impact.kind` 为 `upgrade_agents`，核对管理端、目标构建及各机的地址、原构建和 `archive` 中的旧部署 ID。版本号相同也可能是不同构建。向用户说明管理服务将重启，已停止且占用所需端口的旧部署会移入备份。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。用 `cluster events` 检查各机结果和备份路径。不要自动接管其他管理端或手动清空 Agent 目录。
+- 如果 `error.impact.kind` 为 `upgrade_agents`，核对 `manager_id`、目标构建及各机的地址和原构建。版本号相同也可能是不同构建。向用户说明远程 daemon 将重启，核心进程继续运行。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。用 `cluster events` 检查各机结果和备份路径。不要接管其他管理端或手动清空 Agent 目录。
 - 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时查看 `deployment.error`、`deployment.output` 和对应实例的两类日志，定位原因后才重试。
 - 操作完成后再用 `cluster show` 验证目标实例、心跳和初始化状态。建池后检查 `pool show` 的 `ready` 和各分片的 `leader`、`active_peers`。删除后用 `cluster list` 验证。明确报告目标、实际结果与剩余问题，不凭命令退出码断言集群可用。

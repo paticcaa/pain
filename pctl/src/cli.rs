@@ -2,7 +2,7 @@ use crate::error::{Error, Result};
 use crate::lifecycle::{self, Action};
 use crate::model::{API_VERSION, Layout, Machine, Settings, default_ip};
 use crate::store::Store;
-use crate::{core, package, web};
+use crate::{core, daemon, package, service, web};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -81,9 +81,12 @@ enum Command {
     /// Inspect or control a single process.
     #[command(subcommand)]
     Instance(InstanceCommand),
+    /// Manage the local manager daemon or remote agent.
+    #[command(subcommand)]
+    Daemon(service::Action<daemon::Start>),
     /// Manage the independent HTTP console.
     #[command(subcommand)]
-    Web(web::WebCommand),
+    Web(service::Action<web::Start>),
 }
 
 #[derive(Subcommand)]
@@ -543,7 +546,8 @@ fn execute(cli: Cli) -> Result<Value> {
         }
         Command::Pool(cmd) => pool(&store, cmd),
         Command::Instance(cmd) => instance(&store, cmd),
-        Command::Web(cmd) => web::run(&store, cmd),
+        Command::Web(cmd) => service::run(&store, cmd),
+        Command::Daemon(cmd) => service::run(&store, cmd),
     }
 }
 
@@ -714,8 +718,12 @@ fn human(data: &Value) {
             );
         }
     } else if let Some(url) = data["url"].as_str() {
-        if let Some(manager) = data["manager"].as_str() {
-            println!("Pain Agent  {url}\nRinne manager  http://{manager}");
+        if let Some(id) = data["manager_id"].as_str() {
+            let role = data["role"].as_str().unwrap_or_default();
+            println!("pctl daemon ({role})  {url}\nManager ID  {id}");
+            if role == "agent" {
+                println!("No login. Limit access to the trusted management network.");
+            }
             return;
         }
         println!(

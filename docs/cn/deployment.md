@@ -70,13 +70,13 @@ Pain Console  http://127.0.0.1:8080
 
 `pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
 
-清理管理目录前先执行 `pctl web stop`。运行中误删 `web/pid.json` 或整个 `web/` 目录时，使用同一账号、同一 pctl 程序路径和原管理目录执行 `pctl web status`。pctl 会从 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的服务。若 `web/settings.json` 也已丢失，状态会显示 PID 和警告。请先停止该服务，再按原地址和角色启动，远程 Agent 需要重新指定 `--manager`。
+Web 和 daemon 各自保存设置、PID 和启动日志。清理管理目录前分别执行 `pctl web stop` 和 `pctl daemon stop`。若运行中丢失 PID 文件，用同一账号、pctl 程序路径和管理目录执行对应的 `status`。pctl 通过 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的进程。设置文件也丢失时，状态会显示 PID 和警告。先停止对应服务，核对地址与角色后再启动。
 
 </details>
 
 **访问范围**　控制台默认监听系统路由选出的本机私有 IPv4 地址的 8080 端口，无法选出私有地址时回退到 `127.0.0.1`。使用明文 HTTP，未启用认证或鉴权。管理端可以获取和部署可执行程序、读取日志、启停进程、删除集群。工作节点的接口也能在本机安装程序和控制进程。请仅在受信网络开放端口。
 
-控制台和核心进程分别选择监听地址，修改一个不会改变另一个。切换控制台地址前先执行 `pctl web stop`，已有集群会继续运行。使用远程机器时请保持管理端地址不变。
+控制台、daemon 和核心进程独立运行。切换控制台地址前先执行 `pctl web stop`。已有集群继续运行，远程机器的归属保持不变。
 
 **数据保留**　Yama 将集群号、成员编号、初始化状态、Pool 分片方案和编号分配进度保存在实例的 `data/` 目录。重启后等待新心跳与选主，再按原路径访问文件。已部署集群缺少目录时会拒绝启动，请恢复原目录及配套的 Asura 数据。单机目录损坏仍会影响服务，Yama 当前没有多副本容灾。
 
@@ -116,6 +116,18 @@ pctl --json package list
 
 创建或编辑草稿时用 `--package <ID>` 指定包，`--package default` 切回管理端的默认安装包。首次部署固定程序副本，后续启动和扩容沿用该副本。
 
+### 管理 daemon
+
+保存配置只写管理目录。部署、启动集群或扩容时，pctl 按需启动本机 daemon。只用 CLI 可以完成整个流程。管理机 daemon 默认选用 `127.0.0.1` 上的空闲端口，提供健康检查。Web 需要单独启动。
+
+```bash
+pctl daemon start
+pctl --json daemon status
+pctl daemon stop
+```
+
+运行时，`status` 返回 `role`、`pid`、`url`、`healthy` 和 `manager_id`。管理机的角色为 `manager`，远程节点为 `agent`。管理端 ID 在首次保存集群配置或启动管理机 daemon 时生成。请将 `PCTL_HOME/catalog-id.json` 和集群配置一起保留。ID 用于核对归属，接口仍须限制在受信网络。
+
 ### 跨机器部署
 
 例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。保存时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
@@ -136,18 +148,25 @@ pctl cluster deploy east
 pctl --json cluster show east
 ```
 
-自动安装时，Agent 在 `web/settings.json` 保存所属管理端的 Rinne 监听地址。只用 CLI 部署时，采用该管理目录上次保存的地址，未启动过 Rinne 则使用默认私有 IPv4 和 8080 端口。可在独立的工作目录手动启动 Agent，例如 `pctl --home "$PWD" web start --listen 10.0.0.12:8080 --manager 10.0.0.11:8080`。重启会复用已保存的地址。一个 Agent 只归属一个管理端，同一管理端的多个集群按部署 ID 分目录复用它。地址检查用于防止串用，未提供身份认证。
+自动安装时，Agent 在自己的 `daemon/settings.json` 中保存监听地址和管理端 ID。一个 Agent 归属一个管理目录，该目录中的多个集群按部署 ID 分开。Agent 仅提供健康检查和本机节点接口，不提供控制台或首页跳转。
 
-工作节点只提供健康检查和本机节点接口。浏览器访问 `GET /` 会收到指向管理端的 HTTP 302，API 请求不会跳转。删除某个集群会保留 Agent 和其他集群。要在目标机检查或停止自动安装的服务，进入安装目录运行 `./pctl --home "$PWD" web status` 或 `./pctl --home "$PWD" web stop`。停止远程 pctl 不会停止核心进程，管理端会把对应实例标为未知。用相同的管理目录和监听地址重新启动后即可继续管理。
+手动启动时，在管理机执行 `pctl --json daemon start`，将 `data.manager_id` 作为下方的 `MANAGER_ID`，在远端独立工作目录中执行以下命令。
+
+```bash
+pctl --home "$PWD" daemon start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
+pctl --home "$PWD" --json daemon status
+```
+
+检查自动安装的 Agent 时，进入它的安装目录，执行 `./pctl --home "$PWD" daemon status`。在同一目录使用 `daemon stop` 和 `daemon start` 可独立启停，重启沿用保存的设置。停止 Agent 后本机核心进程继续运行，管理端显示对应实例状态未知。删除集群也会保留 Agent。
 
 ### 升级远程 pctl
 
-管理端用可执行文件的 SHA-256 区分构建，版本号相同也可能需要升级。更换管理机上的 pctl 后，先按原地址重启管理端 Rinne，再刷新浏览器。运行中的控制台始终使用启动时的程序。
+管理端用可执行文件的 SHA-256 区分构建，版本号相同也可能需要升级。更换管理机上的 pctl 后，分别重启正在使用的 daemon 和 Web，再刷新浏览器。运行中的服务使用启动时的程序。
 
-点击 **部署并启动**、**重试部署**、**启动集群** 或 **添加并启动** 时，如果发现不同构建，Rinne 会列出目标构建、受影响的机器和需要归档的旧部署 ID。取消会保留原配置和正在填写的扩容方案。确认后，管理端逐台备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
+点击 **部署并启动**、**重试部署**、**启动集群** 或 **添加并启动** 时，如果发现不同构建，Rinne 会列出管理端 ID、目标构建和受影响的机器。取消会保留原配置和正在填写的扩容方案。确认后，管理端逐台备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
 
-- 早期自动安装的 pctl 没有记录管理端。仅在能核对安装目录和配置时允许升级。如果同名旧部署的 ID 不同且预留了本次所需端口，pctl 会先检查该机的旧实例已停止且端口空闲，再把旧目录移到备份中。发现其他无法确认归属的部署时会中止。
-- 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序、`settings.json` 和归档的 `nodes/<部署 ID>/`。在 **事件** 中点击升级记录可查看备份路径。单台机器切换失败时会尝试恢复该机原有程序、配置、目录和运行状态。已成功升级的机器保留新构建。
+- 只升级归属相符的 Agent。升级不会移动部署目录。已停止的部署仍然预留端口，遇到端口冲突时请核对部署和端口分配。
+- 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序和 `settings.json`。在 **事件** 中点击升级记录可查看备份路径。单台机器切换失败时尝试恢复该机原有程序、配置和运行状态。已成功升级的机器保留新构建。
 - CLI 或 HTTP 返回 `confirmation_required` 且 `error.impact.kind` 为 `upgrade_agents` 时，先核对 `error.impact.agents` 和目标构建。确认后对同一命令追加 `--confirm <error.confirm 的值>`，或在原 HTTP 请求体中添加 `confirm` 字段。升级清单变化时重新核对，不能用集群名代替确认值。
 
 ### 操作详情与事件
@@ -493,6 +512,8 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 
 ```text
 $PCTL_HOME/
+  catalog-id.json        管理端 ID，供远程 Agent 核对归属
+  daemon/                守护进程设置、PID 记录和启动日志
   web/                   控制台设置、PID 记录和启动日志
   packages/<sha256>/     管理端保存的已导入部署包
   templates.json         按机器顺序保存的角色配置
@@ -578,4 +599,4 @@ npm install --prefix "$browser_dir" playwright
 NODE_PATH="$browser_dir/node_modules" ./z.py test test_pctl_browser
 ```
 
-默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH，或提前在这两台启动指向第一台管理地址的 Agent。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已导入的包仍保留。
+默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH，或提前在这两台用第一台的管理端 ID 启动 Agent。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已导入的包仍保留。

@@ -251,7 +251,7 @@ async fn receive(app: Console, args: Vec<String>, headers: HeaderMap, mut body: 
 }
 
 pub async fn version(State(app): State<Console>) -> Reply {
-    let monitoring = app.monitoring;
+    let monitoring = matches!(app.service, super::Service::Web { monitoring: true });
     let mut result = app.call(vec!["version".into()]).await;
     if result.0.is_success() {
         result.1.0["data"]["monitoring"] = json!(monitoring);
