@@ -251,8 +251,6 @@ dialog:has(.agent-plan) { width: min(584px, calc(100% - 32px)); }
 .agent-plan div { background: var(--mint); color: var(--green); }
 .agent-plan div code { color: inherit; }
 .agent-plan li { border-top: 1px solid var(--line); }
-.agent-plan ~ .warning span { min-width: 0; }
-.agent-plan ~ .warning code { display: block; color: inherit; margin-top: 4px; overflow-wrap: anywhere; }
 @media (max-width: 460px) {
   dialog:has(.agent-plan) .dialog-foot button { white-space: normal; padding-inline: 10px; }
   .agent-plan div, .agent-plan li { padding: 8px 10px; gap: 2px 8px; }

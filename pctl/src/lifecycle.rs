@@ -414,6 +414,7 @@ impl Operation<'_> {
                 )));
             }
         }
+        crate::daemon::ensure(store)?;
         if entry
             .config
             .instances
@@ -590,6 +591,7 @@ pub fn scale(
             "Initialize the cluster before scaling".into(),
         ));
     }
+    crate::daemon::ensure(store)?;
     // Offline external registrations still own their endpoints.
     let registered = topology.nodes.iter().map(|m| m.node.endpoint);
     let added = store.expand(&mut entry, layout, registered, confirmation)?;

@@ -63,7 +63,7 @@ Below the process table, select **Create pool**. [Enter the name](pools.md#creat
 
 [pools]: ../images/rinne/en/pools.png
 
-Use `pctl web status` to find the console and `pctl web stop` to stop it. Stopping Rinne leaves clusters running. The service IP in the machine list is independent of the console address.
+Use `pctl web status` to find the console and `pctl web stop` to stop it. Stopping Rinne leaves both the daemon and clusters running. The service IP in the machine list is independent of the console address.
 
 ## Select a package
 
@@ -84,9 +84,26 @@ pctl --json package list
 
 ## Deploy to multiple hosts
 
-Start the console on the manager with a stable private IPv4 address reachable by the workers. Add one machine for each private address or hostname. Rinne resolves hostnames on the manager. Configure non-interactive SSH access from the manager to each remote machine and allow the required service ports between hosts.
+Saving a configuration creates a draft. Deploying, starting or expanding a cluster starts the manager daemon as needed. It listens on a free loopback port by default and serves health checks. The CLI works without Web. You can control the daemon independently.
 
-The manager installs a pctl agent on each remote host and reuses it across deployments managed from the same address. Before approving an agent upgrade, check the affected hosts and stopped deployments. The agent keeps a backup of the previous binary and settings. Running core processes continue during the upgrade.
+```bash
+pctl daemon start
+pctl --json daemon status
+pctl daemon stop
+```
+
+The first cluster configuration or manager daemon start creates `PCTL_HOME/catalog-id.json`. Keep it with the cluster configuration. The running daemon reports `role`, `manager_id`, `pid`, `url` and `healthy`. The ID identifies the management directory even when the console address changes.
+
+Enter private addresses or hostnames for the remote machines. The manager resolves hostnames and saves the IPv4 addresses. Allow non-interactive SSH from the manager to the workers, and open the required service ports on a trusted network. The manager installs agents on remote hosts assigned instances. An agent serves health checks and node operations only. The ID check prevents mixing up management directories. The endpoints have no authentication.
+
+To start an agent manually, read `data.manager_id` from `pctl --json daemon start` on the manager. Set `MANAGER_ID` to that value in a separate working directory on the remote host.
+
+```bash
+pctl --home "$PWD" daemon start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
+pctl --home "$PWD" --json daemon status
+```
+
+The agent stores its owner and address in `daemon/settings.json`. Stopping the agent leaves core processes running but their remote status becomes unknown. Restart it with the same home. Before approving an upgrade, check the manager ID, affected machines and builds. Each agent backs up the previous executable and settings. Deployment directories stay in place and their ports remain reserved.
 
 ## Scale out a local cluster
 

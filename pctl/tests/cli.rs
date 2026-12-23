@@ -7,6 +7,17 @@ use tempfile::TempDir;
 
 struct Catalog(TempDir);
 
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        if self.0.path().join("daemon/pid.json").exists() {
+            let _ = Command::new(env!("CARGO_BIN_EXE_pctl"))
+                .args(["daemon", "stop"])
+                .env("PCTL_HOME", self.0.path())
+                .output();
+        }
+    }
+}
+
 impl Catalog {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())
@@ -305,10 +316,15 @@ fn conflicting_ports_and_locks_preserve_the_previous_draft() {
 }
 
 #[test]
-fn missing_or_incompatible_core_fails_before_any_process_starts() {
+fn missing_or_incompatible_core_fails_before_any_instance_starts() {
     let cat = Catalog::new();
     cat.draft();
+    assert_eq!(cat.ok(&["daemon", "status"])["running"], false);
     cat.fails(&["cluster", "deploy", "dev"], "operation_failed");
+    let manager = cat.ok(&["daemon", "status"]);
+    assert_eq!(manager["role"], "manager");
+    assert_eq!(manager["healthy"], true);
+    assert_eq!(cat.ok(&["web", "status"])["running"], false);
     fs::create_dir(cat.0.path().join("core")).unwrap();
     fs::write(
         cat.0.path().join("core/pain-core.json"),

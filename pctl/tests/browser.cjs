@@ -1,8 +1,7 @@
 // Optional end-to-end test. Run via ./z.py test test_pctl_browser after installing both packages.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
-const { appendFileSync, copyFileSync, createReadStream, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { appendFileSync, copyFileSync, createReadStream, mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
 const { basename, join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { createServer, isIPv4 } = require('node:net');
@@ -75,6 +74,7 @@ assert sys.argv[-2] in ['127.0.0.2','127.0.0.3']
 os.execl('/bin/sh','sh','-c',sys.argv[-1])
 `, {mode:0o700});
   const {url} = pctl('web','start','--listen','127.0.0.1:' + await port());
+  const {manager_id} = pctl('daemon','start');
   const nodes = [{host:'127.0.0.1'}];
   for (const host of ['127.0.0.2','127.0.0.3']) {
     const listen = String(await port(host));
@@ -84,10 +84,10 @@ os.execl('/bin/sh','sh','-c',sys.argv[-1])
     const program = join(root,'pctl');
     copyFileSync(binary,program);
     if (host === '127.0.0.3') appendFileSync(program,'another build');
-    const web = (...args) => JSON.parse(execFileSync(program,
-      ['--home',root,'--core-dir',join(home,'missing'),'--json','web',...args],{env,encoding:'utf8'})).data;
-    web('start','--listen',addr,'--manager',new URL(url).host);
-    workers.push({web,program,root,addr});
+    const daemon = (...args) => JSON.parse(execFileSync(program,
+      ['--home',root,'--core-dir',join(home,'missing'),'--json','daemon',...args],{env,encoding:'utf8'})).data;
+    daemon('start','--listen',addr,'--manager-id',manager_id);
+    workers.push({daemon,program});
     nodes.push({host,port:listen});
   }
   return {url,nodes};
@@ -198,23 +198,13 @@ async function verify(page) {
     if (node.port) await modal.locator('input[name=pctl_port]').last().fill(node.port);
   }
   async function previewUpgrade() {
-    const {web,program,root,addr} = workers[0];
-    web('stop');
-    const old = process.env.PCTL_LEGACY_BINARY;
-    if (old) copyFileSync(old,program);
-    else appendFileSync(program,'previous build');
-    writeFileSync(join(root,'web/settings.json'),JSON.stringify({listen:addr,monitoring:false}));
-    if (old) web('start','--listen',addr);
-    const previous = randomUUID();
-    const dir = join(root,'nodes',previous);
-    mkdirSync(dir,{recursive:true});
-    const draft = await clusters('/dev');
-    const config = readFileSync(join(home,'clusters/dev/cluster.toml'),'utf8');
-    const archived = config.replace(draft.config.deployment_id,previous);
-    writeFileSync(join(dir,'cluster.toml'),archived);
+    const {daemon,program} = workers[0];
+    daemon('stop');
+    appendFileSync(program,'previous build');
+    const {manager_id} = pctl('daemon','status');
     await button('部署并启动').click();
     await modal.getByText(/升级远程 pctl/).waitFor();
-    await modal.getByText(new RegExp(previous)).waitFor();
+    await modal.getByText(new RegExp(manager_id)).waitFor();
     assert(await button('取消',modal).evaluate(el => el === document.activeElement));
     await shot('upgrade');
     await checkMobile();
@@ -222,7 +212,7 @@ async function verify(page) {
     await page.keyboard.press('Escape');
     await modal.waitFor({state:'hidden'});
     assert.equal((await clusters('/dev')).state,'draft');
-    assert.equal(readFileSync(join(dir,'cluster.toml'),'utf8'),archived);
+    assert.equal(daemon('status').running,false);
     await page.setViewportSize({width:1360,height:900});
     await language('en');
     await button('Deploy and start').click();
@@ -910,8 +900,9 @@ async function verify(page) {
       for (const c of pctl('cluster','list').clusters) {
         if (c.active) pctl('cluster','stop',c.name,'--confirm',c.name);
       }
+      pctl('daemon','stop');
     }
-    for (const worker of workers) worker.web('stop');
+    for (const worker of workers) worker.daemon('stop');
     rmSync(home,{recursive:true,force:true});
   }
   console.log('Browser lifecycle and cleanup passed.');

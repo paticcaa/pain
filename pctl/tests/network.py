@@ -46,11 +46,13 @@ class PrivateNetwork(unittest.TestCase):
         def remote_machine():
             worker = machine(agent=True)
             self.assertIsNone(worker("version")["core"])
-            addr = urllib.parse.urlsplit(worker("web", "start", "--manager", manager.netloc)["url"])
-            self.addCleanup(worker, "web", "stop")
+            addr = urllib.parse.urlsplit(worker("daemon", "start", "--manager-id", manager_id)["url"])
+            self.addCleanup(worker, "daemon", "stop")
             return {"host": addr.hostname, "pctl_port": addr.port}
 
         pctl = machine()
+        manager_id = pctl("daemon", "start")["manager_id"]
+        self.addCleanup(pctl, "daemon", "stop")
         info = pctl("web", "start")
         self.addCleanup(pctl, "web", "stop")
         url = info["url"]
