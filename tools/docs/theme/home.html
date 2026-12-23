@@ -1,50 +1,52 @@
-<div class="hero">
-  <div class="wrap hero-layout">
-    <div class="intro">
-      {{ page.content }}
-      <div class="actions">
-        <a href="{{ (prefix ~ 'quickstart/') | url }}">{{ tr('快速开始','Quickstart') }}</a>
-        <a href="{{ (prefix ~ 'sdk/cpp/api/') | url }}">{{ tr('C++ API 参考','C++ API reference') }}</a>
-      </div>
-    </div>
-    <img src="{{ 'cluster.svg' | url }}" width="680" height="420" alt="{{ tr('Pain 集群中的存储节点','Storage nodes in a Pain cluster') }}">
-  </div>
+{% macro guide(entry) %}
+  <a href="{{ entry.url | url }}">
+    {% if entry.meta.illustration %}
+    <img src="{{ entry.meta.illustration | url }}" width="180" height="112" alt="">
+    {% else %}
+    <span class="glyph">{{ icon(entry.meta.icon) }}</span>
+    {% endif %}
+    <strong>{{ entry.title }}</strong>
+    {{ icon('right') }}
+    <span class="summary">{{ entry.meta.description | e }}</span>
+  </a>
+{% endmacro %}
+{% macro sample(language, label, checked=false) %}
+  <input type="radio" id="{{ language }}" name="example"{% if checked %} checked{% endif %}>
+  <label for="{{ language }}">{{ label }}</label>
+  <pre><code class="language-{{ language }}">{{ caller().strip() | e }}</code></pre>
+{% endmacro %}
+<div class="wrap hero">
+  {{ page.content }}
+  <search id="search" aria-label="{{ tr('搜索文档','Search documentation') }}">{{ search_fields() }}</search>
 </div>
-<div class="wrap library">
-  {% for section in sections %}
-  <section class="guides">
-    <h2>{{ tr('应用接入','C++ SDK') if section.title == 'SDK' else section.title }}</h2>
-    {% for entry in section.children %}
-    <a href="{{ entry.url | url }}" title="{{ entry.meta.description | e }}">
-      <span class="glyph">{{ icon(entry.meta.icon) }}</span>
-      <strong>{{ entry.title }}</strong>{{ icon('right') }}
-    </a>
-    {% endfor %}
-  </section>
-  {% endfor %}
-  {% macro sample(language, label, checked=false) %}
-    <input type="radio" id="{{ language }}" name="example"{% if checked %} checked{% endif %}>
-    <label for="{{ language }}">{{ label }}</label>
-    <pre><code class="language-{{ language }}">{{ caller().strip() | e }}</code></pre>
-  {% endmacro %}
-  <div class="examples" role="group" aria-label="{{ tr('代码示例','Code examples') }}">
-    {% call sample('cpp', 'C++', true) %}
+<nav class="wrap featured" aria-label="{{ tr('常用入口','Get started') }}">
+  {% for entry in entries if entry.meta.illustration %}{{ guide(entry) }}{% endfor %}
+</nav>
+<section class="wrap library">
+  <h2>{{ tr('接入指南与示例','Guides and examples') }}</h2>
+  <div class="resources">
+    <div class="guides">
+      {% for entry in entries if not entry.meta.illustration %}{{ guide(entry) }}{% endfor %}
+    </div>
+    <div class="examples" role="group" aria-label="{{ tr('代码示例','Code examples') }}">
+      {% call sample('cpp', 'C++', true) %}
 using pain::FileSystem;
 FileSystem* raw = nullptr;
 auto status = FileSystem::create(
     "127.0.0.1:8201", &raw);
 if (!status.ok()) return 1;
 std::unique_ptr<FileSystem> fs(raw);
-    {% endcall %}
-    {% call sample('bash', 'Bash') %}
+      {% endcall %}
+      {% call sample('bash', 'Bash') %}
 ./z.py install
 ./z.py build pain_demo
 export PATH="$PWD/output/bin:$PATH"
 pctl version
-    {% endcall %}
-    {% call sample('cmake', 'CMake') %}
+      {% endcall %}
+      {% call sample('cmake', 'CMake') %}
 find_package(pain CONFIG REQUIRED)
 target_link_libraries(client PRIVATE pain::pain)
-    {% endcall %}
+      {% endcall %}
+    </div>
   </div>
-</div>
+</section>

@@ -42,7 +42,7 @@ nav:
           - 部署与运维: cn/deployment.md
           - 管理 Pool: cn/pools.md
       - SDK:
-          - SDK 概览: cn/sdk/index.md
+          - C++ SDK: cn/sdk/index.md
           - C++ 接入示例: cn/sdk/cpp/index.md
           - C++ API 参考: cn/sdk/cpp/api.md
   - English:
@@ -52,6 +52,6 @@ nav:
           - Deployment: en/deployment.md
           - Manage pools: en/pools.md
       - SDK:
-          - SDK overview: en/sdk/index.md
+          - C++ SDK: en/sdk/index.md
           - C++ example: en/sdk/cpp/index.md
           - C++ API reference: en/sdk/cpp/api.md

@@ -1,6 +1,6 @@
 ---
-icon: play
-description: Start a local cluster and create your first stream.
+illustration: quickstart.svg
+description: Start a local cluster and create a stream.
 ---
 
 # Quickstart

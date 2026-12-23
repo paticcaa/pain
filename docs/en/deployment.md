@@ -1,6 +1,6 @@
 ---
-icon: server
-description: Manage clusters with Rinne or pctl.
+illustration: deployment.svg
+description: Deploy and scale with Rinne or pctl.
 ---
 
 # Deploy and manage Pain
