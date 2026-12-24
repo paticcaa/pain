@@ -1,7 +1,6 @@
 import { t } from './i18n.js';
-import { $, button, icon, request, uploadPackage } from './ui.js';
+import { $, button, dialogs, input, request, submitButton, tabs as tabBar, uploadPackage } from './ui.js';
 import { select, setValue } from './select.js';
-import { subdialog } from './forms.js';
 
 export function packageField() {
   return `<section class="package-picker">
@@ -41,34 +40,30 @@ export function setupPackages(form, info, packages, selected) {
 
 // Keep the cluster form and its selection intact until the manager verifies the archive.
 function importDialog(accept) {
-  const dialog = subdialog('import-package');
   const sources = {file:t.localFile,url:'URL',remote:t.remoteHost};
-  dialog.innerHTML = `<form novalidate>
-    <div class="dialog-head"><h2 id="import-package-title">${t.importPackage}</h2>${button('close',t.close,'close','icon-only ghost')}</div>
+  const form = dialogs.show('import-package',t.importPackage,t.close,`
     <div class="dialog-body">
-      <div class="tabs" role="tablist" aria-label="${t.importPackage}">
-        ${Object.entries(sources).map(([key,label]) => `<button type="button" role="tab" class="tab"
-          id="tab-${key}" aria-controls="source-${key}" data-source="${key}">${label}</button>`).join('')}
-      </div>
+      ${tabBar(t.importPackage,'file',Object.entries(sources),'source')}
       <fieldset role="tabpanel" id="source-file" aria-labelledby="tab-file">
         <input type="file" id="archive" accept=".tar.gz,.tgz" hidden>
-        <button class="dropzone" type="button">${icon('upload')}<span>${t.dropArchive}</span><strong>${t.chooseFile}</strong></button>
+        <div class="dropzone"><span>${t.dropArchive}</span>
+          ${button('file',t.chooseFile,'upload')}</div>
       </fieldset>
       <fieldset role="tabpanel" id="source-url" aria-labelledby="tab-url">
-        <label>${t.downloadUrl}<input name="url" autocomplete="off" type="url" placeholder="https://example.com/pain-core.tar.gz"></label>
+        <label>${t.downloadUrl}${input({name:'url',autocomplete:'off',type:'url',placeholder:'https://example.com/pain-core.tar.gz'})}</label>
         <small>${t.urlHint}</small>
       </fieldset>
       <fieldset role="tabpanel" id="source-remote" aria-labelledby="tab-remote">
-        <div class="line"><label>${t.host}<input name="host" autocomplete="off" placeholder="build-host"></label>
-          <label>${t.remotePath}<input name="path" autocomplete="off" placeholder="/srv/releases/pain-core.tar.gz"></label></div>
+        <div class="line"><label>${t.host}${input({name:'host',autocomplete:'off',placeholder:'build-host'})}</label>
+          <label>${t.remotePath}${input({name:'path',autocomplete:'off',placeholder:'/srv/releases/pain-core.tar.gz'})}</label></div>
         <small>${t.sshHint}</small>
       </fieldset>
       <small>${t.importHint}</small>
       <p class="import-status" role="status" hidden></p>
     </div>
-    <div class="dialog-foot">${button('close',t.cancel)}<button type="submit" class="primary">${t.import}</button></div>
-  </form>`;
-  const form = $('form',dialog);
+    <div class="dialog-foot">${button('close',t.cancel)}${submitButton(t.import)}</div>
+  `);
+  form.noValidate = true;
   const fields = form.elements;
   const commit = $('[type=submit]',form);
   const status = $('.import-status',form);
@@ -87,14 +82,11 @@ function importDialog(accept) {
   function switchTo(key) {
     source = key;
     for (const tab of tabs) {
-      const active = tab.dataset.source === source;
-      tab.setAttribute('aria-selected',String(active));
-      tab.tabIndex = active ? 0 : -1;
-      $('#' + tab.getAttribute('aria-controls'),form).hidden = !active;
+      $('#' + tab.getAttribute('aria-controls'),form).hidden = tab.value !== source;
     }
     update();
   }
-  for (const tab of tabs) tab.onclick = () => switchTo(tab.dataset.source);
+  form.addEventListener('tabchange', event => switchTo(event.detail));
   switchTo('file');
   form.oninput = update;
   function choose(item) {
@@ -103,7 +95,7 @@ function importDialog(accept) {
     $('span',zone).textContent = item.name;
     update();
   }
-  zone.onclick = () => fields.archive.click();
+  $('button',zone).onclick = () => fields.archive.click();
   fields.archive.onchange = () => choose(fields.archive.files[0]);
   zone.ondragover = event => { event.preventDefault(); zone.classList.add('dragging'); };
   zone.ondragleave = () => zone.classList.remove('dragging');
@@ -112,8 +104,7 @@ function importDialog(accept) {
     zone.classList.remove('dragging');
     choose(event.dataTransfer.files[0]);
   };
-  for (const el of form.querySelectorAll('[data-action=close]')) el.onclick = () => dialog.close();
-  dialog.onclose = () => controller.abort();
+  form.addEventListener('close',() => controller.abort(),{once:true});
   form.onsubmit = async event => {
     event.preventDefault();
     if (commit.disabled) return;
@@ -133,12 +124,12 @@ function importDialog(accept) {
         status.textContent = t.fetchingPackage;
         pkg = await request('/packages/import',data,controller.signal);
       }
-      if (dialog.open) {
+      if (form.isConnected) {
         accept(pkg);
-        dialog.close();
+        dialogs.close(form);
       }
     } catch (error) {
-      if (!dialog.open) return;
+      if (!form.isConnected) return;
       busy = false;
       update();
       status.hidden = false;
@@ -147,5 +138,4 @@ function importDialog(accept) {
       status.scrollIntoView({block:'nearest'});
     }
   };
-  dialog.showModal();
 }

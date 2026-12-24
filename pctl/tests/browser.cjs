@@ -11,7 +11,8 @@ const http = require('node:http');
 const selected = field => field.evaluate(el => el.value);
 async function choose(field, value) {
   await field.click();
-  await field.page().locator(`#options [data-value="${value}"]`).click();
+  const list = await field.getAttribute('aria-controls');
+  await field.page().locator(`#${list} [role=option]:has([data-value="${value}"])`).click();
   assert.equal(await selected(field),value);
 }
 
@@ -134,18 +135,30 @@ async function verify(page) {
     requests.delete(req);
     if (req.failure()?.errorText !== 'net::ERR_ABORTED') console.error(req.url(),req.failure());
   });
+  page.on('console', message => {
+    if (/Content Security Policy|securitypolicyviolation/i.test(message.text())) errors.push(message.text());
+  });
   page.on('pageerror', e => { errors.push(e.message); console.error(e); });
   page.on('response', async response => {
     if (response.status() >= 400) failures.push([response.status(),response.url(),await response.text().catch(() => '')]);
   });
   page.setDefaultTimeout(20000);
+  const settle = () => page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.allSettled(document.getAnimations()
+      .filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+  });
   const shot = async name => {
     if (!shots) return;
     if (['draft','running','logs','list'].includes(name)) {
       await page.locator('#toast').waitFor({state:'hidden'});
     }
-    await page.screenshot({path:join(shots, name + '.png'), fullPage:await page.locator('dialog[open]').count() === 0 && await page.locator('#drawer').isHidden()});
+    await settle();
+    await page.screenshot({path:join(shots, name + '.png'), fullPage:await page.locator('.snowui-dialog[data-open=true]').count() === 0 && await page.locator('#drawer').isHidden()});
   };
+  const height = selector => page.locator(selector).first().evaluate(n => n.offsetHeight);
+  const option = name => page.getByRole('option', {name,exact:true});
   const button = (name, root = page) => root.getByRole('button', {name,exact:true});
   // Query and measure in one browser task so refresh cannot detach the panel in between.
   const panelTop = () => page.evaluate(() => document.querySelector('.instances').getBoundingClientRect().top + scrollY);
@@ -160,21 +173,24 @@ async function verify(page) {
   const checkMobile = async () => {
     for (const width of [1024,768,320,390]) {
       await page.setViewportSize({width,height:844});
+      await settle();
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, nav, .table-wrap, td .actions, .role-dot, .role-tabs, dialog[open] .dialog-body, .log-panel, .detail-body')].filter(el =>
+        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .snowui-dialog[data-open=true] .dialog-body, .log-panel, .detail-body')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
+      const rows = await page.locator('.process-table tbody tr:visible').evaluateAll(rs => rs.map(r => r.offsetHeight));
+      assert(rows.every(h => h === (width <= 740 ? 64 : 40)), `Process rows at ${width}px: ${rows}`);
     }
   };
   const modal = page.locator('#modal');
   const roleTab = role => modal.locator('#tab-' + role);
-  const roleCounts = () => modal.locator('.role-tabs .count').allTextContents();
+  const roleCounts = () => modal.locator('.role-tabs .count span').allTextContents();
   const roleField = (role,flag) => modal.locator(`#flag-${role}-${flag}`);
   const row = id => page.locator('tr[data-key]').filter({hasText:id});
   async function processAction(action, id) {
-    await row(id).locator('summary').click();
-    await button(action,row(id)).click();
+    await row(id).locator('.menu button').click();
+    await option(action).click();
   }
   async function confirm(name) {
     await modal.waitFor();
@@ -203,7 +219,7 @@ async function verify(page) {
     appendFileSync(program,'previous build');
     const {manager_id} = pctl('daemon','status');
     await button('部署并启动').click();
-    await modal.getByText(/升级远程 pctl/).waitFor();
+    await page.getByRole('dialog',{name:/升级远程 pctl/}).waitFor();
     await modal.getByText(new RegExp(manager_id)).waitFor();
     assert(await button('取消',modal).evaluate(el => el === document.activeElement));
     await shot('upgrade');
@@ -233,12 +249,25 @@ async function verify(page) {
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
+    const ports = await Promise.all(['yama-1','asura-1','asura-2','asura-3','oni-1','oni-2','oni-3']
+      .map(async id => ['--port', id + '=' + await port()]));
     pctl('cluster','create','staging','--machine',first.host,'--machine',second.host + ':' + second.port,
-      '--place','yama-1=' + second.host,'--asuras','3','--onis','3','--package',pkg.id);
+      '--place','yama-1=' + second.host,'--asuras','3','--onis','3','--package',pkg.id,...ports.flat());
     await page.setViewportSize({width:1440,height:960});
     await page.goto(url + '/#/staging');
     await status('待部署');
     const top = await panelTop();
+    const agent = second.host + ':' + second.port;
+    const error = {code:'conflict',message:`Cannot verify pctl ownership on ${agent}.`};
+    await page.route('**/clusters/staging/deploy', route =>
+      route.fulfill({status:409,json:{api_version:1,ok:false,error}}),{times:1});
+    await button('部署并启动').click();
+    const toast = page.locator('#toast .snowui-toast');
+    await toast.getByText(`staging · 部署失败 · 请核对 ${agent} 上 pctl 的归属和版本`,{exact:true}).waitFor();
+    await page.setViewportSize({width:320,height:844});
+    await settle();
+    assert(await toast.evaluate(el => el.clientHeight > 36 && el.scrollHeight === el.clientHeight));
+    await page.setViewportSize({width:1440,height:960});
     await button('部署并启动').click();
     await status('部署失败');
     const failure = await clusters('/staging');
@@ -251,11 +280,12 @@ async function verify(page) {
     await shot('failed');
     await button('查看详情').click();
     assert.equal(await page.locator('#drawer #output').textContent(),op.output);
-    const original = page.locator('#drawer .failure details');
-    assert(await original.locator('p').isHidden());
-    await original.locator('summary').click();
-    assert.equal(await original.locator('p').textContent(),op.error);
-    await original.locator('summary').click();
+    const original = page.locator('#drawer .failure .snowui-accordion');
+    const toggle = original.getByRole('button');
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    await toggle.click();
+    assert.equal(await original.getByRole('region').locator('code').textContent(),op.error);
+    await toggle.click();
     await shot('failed-details');
     await checkMobile();
     await shot('mobile-failed-details');
@@ -281,8 +311,8 @@ async function verify(page) {
     assert.equal(await page.locator('#drawer #output').textContent(),op.output);
     await page.keyboard.press('Escape');
     await page.setViewportSize({width:1440,height:960});
-    await page.locator('.page-title summary').click();
-    await button('删除集群').click();
+    await page.locator('.page-title .menu button').click();
+    await option('删除集群').click();
     await confirm('staging');
     await page.getByText('还没有集群').waitFor();
   }
@@ -292,14 +322,16 @@ async function verify(page) {
     await page.getByText('还没有集群').waitFor();
     assert.equal(await page.title(), '集群管理 · Pain');
     assert.equal(await page.locator('.brand').innerText(), 'Pain');
-    assert.equal(await selected(page.getByRole('combobox', {name:'语言'})), 'zh-CN');
+    assert.equal(await selected(page.getByRole('button', {name:'语言'})), 'zh-CN');
     assert(await page.locator('.brand img').evaluate(async img => { await img.decode(); return img.naturalWidth > 0; }));
+    assert(await page.evaluate(async () => (await document.fonts.load('600 24px Inter', 'Pain')).length > 0));
     const [en, zh] = await page.evaluate(async () => {
       const schema = obj => Object.fromEntries(Object.entries(obj).map(([key, value]) =>
         [key, typeof value === 'object' ? schema(value) : typeof value]));
       return [schema((await import('/en.js')).default), schema((await import('/zh-CN.js')).default)];
     });
     assert.deepEqual(en, zh);
+    assert.equal(await page.locator('.metrics, .charts').count(),0);
     await shot('empty');
     await language('en');
     await page.reload();
@@ -311,6 +343,8 @@ async function verify(page) {
     await button('OK',modal).click();
     await button('Create cluster').click();
     const name = modal.locator('[name=name]');
+    assert.equal(await height('.snowui-dialog .snowui-input'),44);
+    assert.equal(await height('.dialog-foot .snowui-button[type=submit]'),36);
     await name.fill('bad name');
     await button('Next',modal).click();
     assert.match(await name.evaluate(input => input.validationMessage), /Use letters/);
@@ -324,7 +358,15 @@ async function verify(page) {
     await roleTab('oni').click();
     assert.equal(await selected(roleField('oni','pain_oni_store')),'memory://');
     await modal.locator('#role-oni').getByText('Log level',{exact:false}).waitFor();
-    assert.deepEqual(await modal.locator('.role-tabs .role-dot').allTextContents(), ['Yama', 'Asura', 'Oni']);
+    assert.deepEqual(await modal.locator('.role-tabs [role=tab]').evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-label'))), ['Yama', 'Asura', 'Oni']);
+    assert.equal(await height('.snowui-tab.role-tabs'),24);
+    assert.equal(await height('#role-oni .quantity .snowui-input'),44);
+    const steps = modal.locator('#role-oni .quantity .snowui-input-stepper button');
+    await steps.first().click();
+    assert.deepEqual(await roleCounts(),['1','3','2']);
+    assert.equal(await modal.locator('#role-oni .port-fields input').count(),2);
+    await steps.last().click();
+    assert.deepEqual(await roleCounts(),['1','3','1']);
     await shot('roles-en');
     await checkMobile();
     await shot('mobile-roles-en');
@@ -346,6 +388,26 @@ async function verify(page) {
     await button('下一步',modal).click();
     await modal.locator('#roles-step').waitFor();
     assert.equal(await modal.locator('[role=tabpanel]:visible').count(),1);
+    const radios = modal.locator('#role-yama .snowui-radio');
+    async function checkYama(index) {
+      const states = await radios.evaluateAll(items => items.map(item => [
+        item.dataset.checked === 'true', item.querySelector('input').checked,
+        !!item.closest('.assignment').querySelector('[name=yama-1]')
+      ]));
+      assert.deepEqual(states,[0,1].map(i => [i === index,i === index,i === index]));
+    }
+    await checkYama(0);
+    await radios.nth(1).click();
+    await checkYama(1);
+    const yamaPort = modal.locator('[name=yama-1]');
+    await yamaPort.fill('28433');
+    await radios.nth(1).click();
+    await radios.nth(1).locator('input').press('Space');
+    await checkYama(1);
+    assert.equal(await yamaPort.inputValue(),'28433');
+    assert(await yamaPort.evaluate(el => el.scrollWidth === el.clientWidth));
+    await radios.nth(1).locator('input').press('ArrowUp');
+    await checkYama(0);
     await roleTab('yama').press('ArrowRight');
     assert.equal(await roleTab('asura').getAttribute('aria-selected'),'true');
     assert(await modal.locator('#role-yama').isHidden());
@@ -470,7 +532,8 @@ async function verify(page) {
     await modal.locator('#template').click();
     assert(await page.getByRole('option',{name:/双机部署/}).isDisabled());
     await page.keyboard.press('End');
-    assert.equal(await modal.locator('#template').getAttribute('aria-activedescendant'),'option-2');
+    const lastEnabled = page.getByRole('option',{disabled:false}).last();
+    assert.equal(await modal.locator('#template').getAttribute('aria-activedescendant'),await lastEnabled.getAttribute('id'));
     await page.keyboard.press('Escape');
     assert.equal(await selected(modal.locator('#template')),'0');
     assert(await modal.isVisible());
@@ -486,15 +549,26 @@ async function verify(page) {
     await roleTab('oni').click();
     await modal.locator('input[name="oni-hosts"][value="0"]').uncheck();
     assert.deepEqual(await roleCounts(),['1','3','1']);
+    // Loopback workers share the developer's port space.
+    if (workers.length) {
+      for (const role of ['yama','asura','oni']) {
+        await roleTab(role).click();
+        for (const field of await modal.locator('#role-' + role + ' .port-fields input').all()) {
+          await field.fill(String(await port()));
+        }
+      }
+    }
     await shot('placement');
     await button('保存配置',modal).click();
     await status('待部署');
     assert.equal((await clusters('/dev')).active,0);
+    assert.equal(await row('asura-2').locator('td').count(),3);
+    assert.equal(await height('.process-table tbody tr'),40);
     await button('启动参数', row('asura-2')).click();
     await modal.getByText(/--pain_common_cluster_yama_address=file:/).waitFor();
     await button('知道了', modal).click();
-    await page.locator('.page-title summary').click();
-    await button('编辑配置').click();
+    await page.locator('.page-title .menu button').click();
+    await option('编辑配置').click();
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
     await button('下一步',modal).click();
     await roleTab('asura').click();
@@ -594,7 +668,17 @@ async function verify(page) {
     await modal.waitFor({state:'hidden'});
     assert.equal((await clusters(flags)).flags.find(f => f.name === 'pain_asura_log_level').startup,'info');
     await page.getByText(/集群已初始化/).waitFor();
-    assert.equal(await page.locator('small.heartbeat').count(), 4);
+    assert.equal(await page.locator('.process-table .health[title*="心跳正常"]').count(),4);
+    assert.deepEqual(await page.locator('.process-table tbody tr').evaluateAll(rs => rs.map(r => r.offsetHeight)),
+      deployed.instances.map(() => 40));
+    assert.doesNotMatch(await page.locator('.process-table tbody').innerText(), /心跳正常|日志|Leader|Asura|Oni|Yama/);
+    await button('asura-1',row('asura-1')).click();
+    const details = page.locator('.log-info');
+    await details.getByText(/心跳正常.*副本.*Leader/).waitFor();
+    await details.getByText(/上次心跳时间/).waitFor();
+    await details.getByRole('button').press('Enter');
+    await details.getByRole('region').getByText(/--pain_/).waitFor();
+    await page.keyboard.press('Escape');
     await button('创建 Pool').click();
     await modal.locator('input[name=name]').fill('streams');
     await modal.getByText('12 个分片 · 36 个副本').waitFor();
@@ -608,14 +692,22 @@ async function verify(page) {
     await shot('partitions');
     await button('知道了',modal).click();
     assert.equal(await panelTop(),draftTop);
+    assert.equal(await height('.toolbar .search .snowui-input'),28);
+    assert.equal(await height('.toolbar'),44);
+    assert.equal(await height('.toolbar .picker .snowui-button'),24);
+    assert.equal(await height('.progress .snowui-chip'),20);
+    assert.equal(await height('.process-table .menu button'),24);
+    assert.equal(await row('asura-1').locator('.menu button').getAttribute('aria-label'),'更多操作 · asura-1');
+    assert.equal(await height('.metadata button'),24);
     await shot('running');
     const health = page.locator('#health');
+    assert.equal(await health.innerText(),'全部状态');
     await health.focus();
     await page.keyboard.press('Enter');
     await page.keyboard.press('ArrowDown');
     await page.waitForResponse(response => response.url().endsWith('/api/v1/clusters/dev'));
     assert.equal(await health.getAttribute('aria-expanded'),'true');
-    assert.equal(await page.locator('[role=option][aria-selected=true]').innerText(),'全部状态');
+    assert.equal(await page.getByRole('option',{selected:true}).innerText(),'全部状态');
     await shot('select');
     await page.keyboard.press('Escape');
     assert.equal(await selected(health),'');
@@ -627,6 +719,23 @@ async function verify(page) {
     await shot('empty-filter');
     await button('查看全部进程').click();
     assert.equal(await selected(health),'');
+    // A live PID with a missing heartbeat must stay visible under the error filter.
+    const clusterPath = '**/api/v1/clusters/dev';
+    await page.route(clusterPath,async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.data.instances.find(i => i.id === 'asura-1').membership.online = false;
+      await route.fulfill({response,json});
+    });
+    await choose(health,'error');
+    await row('asura-1').getByText('心跳离线').waitFor();
+    assert.equal(await height('.process-table tbody tr:visible'),40);
+    await button('asura-1',row('asura-1')).click();
+    await page.locator('#drawer-title').getByText('心跳离线').waitFor();
+    await page.keyboard.press('Escape');
+    await page.unroute(clusterPath);
+    await button('清除筛选').click();
+    await row('asura-1').getByText('运行中').waitFor();
     await button('查看详情').click();
     await page.locator('#drawer').getByText('执行步骤').waitFor();
     await shot('operation');
@@ -665,6 +774,40 @@ async function verify(page) {
     ]);
     assert.equal(await selected(page.locator('#object')),'asura-1');
     assert.equal(await selected(page.locator('#level')),'success');
+    await page.locator('#events-tab').press('ArrowRight');
+    const samples = page.locator('#results .charts figcaption small');
+    assert.deepEqual(await samples.allInnerTexts(), ['示例数据','示例数据']);
+    assert.equal(await page.getByRole('tabpanel').getAttribute('aria-labelledby'),'monitoring-tab');
+    assert.equal(await page.locator('#query, .instances .refresh').count(),0);
+    await shot('monitoring');
+    const donut = page.locator('.donut > svg');
+    assert.deepEqual(await donut.locator('use').evaluateAll(nodes => nodes.map(n => n.getAttribute('href'))),
+      ['/donut-2b.svg#Frame','/donut-2a.svg#Frame']);
+    assert.equal(await height('.storage .donut'),120);
+    assert.equal(await height('.throughput'),277);
+    await donut.hover({position:{x:16,y:55}});
+    await page.getByText('40.2%',{exact:true}).waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.snowui-tooltip-foreground')).opacity === '1');
+    await shot('capacity');
+    await page.mouse.move(0,0);
+    await page.locator('.slice.used').focus();
+    await page.getByText('59.8%',{exact:true}).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByText('59.8%',{exact:true}).waitFor({state:'hidden'});
+    await checkMobile();
+    assert.equal(await height('.throughput'),261);
+    assert.equal(await height('.storage'),180);
+    await shot('mobile-monitoring');
+    await language('en');
+    await checkMobile();
+    await shot('mobile-monitoring-en');
+    await page.setViewportSize({width:1440,height:960});
+    await page.waitForResponse(r => r.url().endsWith('/clusters/dev'));
+    assert.deepEqual(await samples.allInnerTexts(), ['Sample data','Sample data']);
+    await shot('monitoring-en');
+    await language('zh-CN');
+    await page.locator('#monitoring-tab').press('ArrowLeft');
+    assert.equal(await selected(page.locator('#level')),'success');
     await button('清除筛选').click();
     await page.route(events, route => route.fulfill({status:503}));
     await button('立即刷新').click();
@@ -678,13 +821,13 @@ async function verify(page) {
     await modal.getByText(/暂时中断 Pool 路由查询/).waitFor();
     assert(await button('确认操作',modal).isDisabled());
     await button('取消',modal).click();
-    await button('日志',row('yama-1')).click();
+    await button('yama-1',row('yama-1')).click();
     await page.waitForFunction(() => document.querySelector('#output')?.textContent.includes('registered node'));
     await button('暂停刷新').click();
     await page.locator('#filter').fill('registered node');
     assert.equal((await page.locator('#output').textContent()).split('\n').length, 4);
     await shot('logs');
-    await button('标准输出').click();
+    await page.getByRole('tab',{name:'标准输出'}).click();
     await page.keyboard.press('Escape');
     await page.locator('#drawer').waitFor({state:'hidden'});
     await choose(page.locator('#role'),'asura');
@@ -696,6 +839,9 @@ async function verify(page) {
     assert.equal(await selected(page.getByRole('combobox', {name:'Filter by role'})), 'asura');
     assert.equal(await page.locator('tr[data-key]:visible').count(),1);
     assert.doesNotMatch(await page.locator('main').innerText(), /\p{Script=Han}/u);
+    await checkMobile();
+    await shot('mobile-filter-en');
+    await page.setViewportSize({width:1440,height:960});
     await button('View partitions').click();
     await modal.getByText('12 partitions · 3 replicas per partition').waitFor();
     await shot('partitions-en');
@@ -709,7 +855,7 @@ async function verify(page) {
       await new Promise(resolve => setTimeout(resolve,3300));
       await route.fulfill({response});
     });
-    await button('Logs',row('asura-3')).click();
+    await processAction('Logs','asura-3');
     await page.waitForFunction(() => document.querySelector('.log-meta')?.textContent.length > 0);
     assert.equal(reads,1);
     await page.unroute(logs);
@@ -747,6 +893,10 @@ async function verify(page) {
     await modal.getByText(/内存数据/).waitFor();
     await confirm('oni-1');
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent.includes('重启完成'));
+    assert.equal(await page.locator('#toast svg[aria-hidden=true]').count(),1);
+    assert.equal(await height('#toast .snowui-toast'),36);
+    assert.equal(await page.locator('.progress svg').count(),0);
+    await shot('notification');
     const before = await clusters('/dev');
     assert.equal(before.endpoint.split(':')[0],first.host);
     assert.equal(before.instances.find(i => i.id === 'asura-3').endpoint.split(':')[0],second.host);
@@ -754,12 +904,21 @@ async function verify(page) {
     await button('扩容').click();
     assert.equal(await modal.locator('input[name=host]:disabled').count(),2);
     await machine(third,true);
+    assert(await page.locator('#toast').isHidden());
     await shot('scale-machines');
+    await checkMobile();
+    await shot('mobile-machines');
+    await page.setViewportSize({width:1440,height:960});
     await button('下一步',modal).click();
     await button('添加并启动',modal).click();
     await modal.getByText(/请至少新增/).waitFor();
     const local = modal.locator('input[name="asura-hosts"][value="0"]');
     await local.check();
+    const add = modal.locator('#role-asura .quantity .snowui-input-stepper button').first();
+    assert(await add.isEnabled());
+    await add.click();
+    assert.equal(await modal.locator('#summary').textContent(),'1 Yama · 5 Asura · 1 Oni');
+    await modal.locator('[name="asura-count-0"]').fill('1');
     await modal.locator('[name="asura-4"]').fill(String(before.instances[0].port));
     await button('添加并启动',modal).click();
     await modal.getByText(/不能使用同一个端口/).waitFor();
@@ -770,7 +929,12 @@ async function verify(page) {
     }
     await roleTab('asura').click();
     assert.equal(await modal.locator('#summary').textContent(),'1 Yama · 4 Asura · 2 Oni');
-    const asuraPort = 18501;
+    if (workers.length) {
+      await roleTab('oni').click();
+      await modal.locator('[name="oni-2"]').fill(String(await port()));
+      await roleTab('asura').click();
+    }
+    const asuraPort = workers.length ? await port() : 18501;
     await modal.locator('[name="asura-4"]').fill(String(asuraPort));
     await shot('scale-roles');
     await button('添加并启动',modal).click();
@@ -788,8 +952,8 @@ async function verify(page) {
     }
     await modal.waitFor({state:'hidden', timeout:120000});
     await page.locator('h1 .badge').filter({hasText:/扩容中|运行中/}).waitFor();
-    await row('asura-4').getByText(/心跳正常/).waitFor({timeout:120000});
-    await row('oni-2').getByText(/心跳正常/).waitFor();
+    await row('asura-4').locator('.health[title*="心跳正常"]').waitFor({timeout:120000});
+    await row('oni-2').locator('.health[title*="心跳正常"]').waitFor();
     const after = await clusters('/dev');
     assert.equal(after.cluster_id,before.cluster_id);
     assert.equal(after.pools[0].id,before.pools[0].id);
@@ -804,8 +968,8 @@ async function verify(page) {
     console.log('Verified',after.cluster_id,after.core.version,after.instances.map(i => i.id + '@' + i.endpoint).join(', '));
     await page.locator('.brand').click();
     await page.locator('.cluster-name').waitFor();
-    await page.locator('summary[aria-label=更多操作]').click();
-    await button('复制配置').click();
+    await page.locator('.menu button[aria-label=更多操作]').click();
+    await option('复制配置').click();
     const copyName = 'payments-staging-east-1-replication-drill-202612'; // 48 characters
     await modal.locator('input[name=name]').fill(copyName);
     await button('创建副本',modal).click();
@@ -813,8 +977,8 @@ async function verify(page) {
     await language('en');
     await checkMobile();
     await shot('mobile-draft-en');
-    await page.locator('.page-title summary').click();
-    await button('Delete cluster').click();
+    await page.locator('.page-title .menu button').click();
+    await option('Delete cluster').click();
     await modal.getByText(/permanently delete all configuration, data and logs/).waitFor();
     assert(await button('Confirm',modal).isDisabled());
     await button('Cancel',modal).click();
@@ -822,10 +986,19 @@ async function verify(page) {
     await language('zh-CN');
     await page.locator('.brand').click();
     await page.locator('.cluster-name').nth(1).waitFor();
+    const metrics = page.locator('.metrics dd');
+    assert.equal(await page.locator('.charts').count(),0);
+    assert.deepEqual(await metrics.allTextContents(), ['2','1','1','7']);
+    assert.equal(await height('.metrics .snowui-card'),108);
+    assert.equal(await page.locator('.metrics .snowui-card').first().evaluate(n => getComputedStyle(n).borderRadius),'20px');
     await shot('list');
     await language('en');
+    assert.deepEqual(await page.locator('.metrics dt').allTextContents(),
+      ['Total clusters','Running clusters','Draft clusters','Running processes']);
+    assert.deepEqual(await metrics.allTextContents(), ['2','1','1','7']);
     await shot('list-en');
     await checkMobile();
+    assert.equal(await page.getByRole('link',{name:copyName}).getAttribute('title'),copyName);
     await shot('mobile-list-en');
     await language('zh-CN');
     await checkMobile();
@@ -834,10 +1007,12 @@ async function verify(page) {
     await status('运行中');
     await checkMobile();
     await shot('mobile');
-    await page.locator('.page-title summary').click();
-    assert(await button('扩容').isVisible());
+    assert.equal(await height('.toolbar'),88);
+    assert.equal(await height('.process-table .menu button'),36);
+    await page.locator('.page-title .menu button').click();
+    assert(await option('扩容').isVisible());
     await page.keyboard.press('Escape');
-    assert(await page.locator('.page-title summary').evaluate(el => el === document.activeElement));
+    assert(await page.locator('.page-title .menu button').evaluate(el => el === document.activeElement));
     await language('en');
     await checkMobile();
     await shot('mobile-en');
@@ -849,15 +1024,16 @@ async function verify(page) {
     await button('停止集群').click();
     await confirm('dev');
     await status('已停止');
-    await page.locator('.page-title summary').click();
-    await button('删除集群').click();
+    await page.locator('.page-title .menu button').click();
+    await option('删除集群').click();
     await confirm('dev');
     await page.getByText('集群列表',{exact:false}).first().waitFor();
+    assert.deepEqual(await metrics.allTextContents(), ['1','0','1','0']);
     assert.deepEqual((await clusters()).clusters.map(c => c.name),[copyName]);
     await page.locator('.cluster-name').filter({hasText:copyName}).click();
     await status('待部署');
-    await page.locator('.page-title summary').click();
-    await button('编辑配置').click();
+    await page.locator('.page-title .menu button').click();
+    await option('编辑配置').click();
     await button('下一步',modal).click();
     await choose(modal.locator('#template'),'2');
     await button('删除模板',modal).click();
@@ -867,8 +1043,8 @@ async function verify(page) {
     await button('确认操作',page.locator('#confirmation')).click();
     await modal.getByText(/模板已删除/).waitFor();
     await button('取消',modal).click();
-    await page.locator('.page-title summary').click();
-    await button('删除集群').click();
+    await page.locator('.page-title .menu button').click();
+    await option('删除集群').click();
     await confirm(copyName);
     await page.getByText('还没有集群').waitFor();
     assert.deepEqual((await clusters()).clusters,[]);

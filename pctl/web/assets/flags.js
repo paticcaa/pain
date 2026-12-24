@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { $, button, esc, icon, request, toast } from './ui.js';
+import { $, button, esc, icon, input, request, snow, toast } from './ui.js';
 import { open } from './forms.js';
 import { select, setValue } from './select.js';
 
@@ -26,8 +26,8 @@ export function roleFlags(config, specs) {
 
   function render(panel,role) {
     panel.innerHTML = `<div class="line"><h3>${t.roleFlags}</h3>
-        <label class="search">${icon('search')}<input type="search" placeholder="${t.findFlag}"
-          aria-label="${t.findFlag}" value="${esc(filters[role])}"></label>
+        <label class="search">${icon('search')}${input({type:'search',placeholder:t.findFlag,
+          'aria-label':t.findFlag,value:filters[role]})}</label>
       </div>
       <small class="flag-hint">${t.flagHint}</small>
       <small class="no-flags" hidden>${t.noFlags}</small>`;
@@ -40,13 +40,14 @@ export function roleFlags(config, specs) {
       const row = document.createElement('div');
       row.className = 'flag-row';
       row.dataset.flag = name;
-      row.innerHTML = `<label for="${id}">${esc(label(name))}${runtime ? `<span class="tag">${t.liveFlag}</span>` : ''}
+      row.innerHTML = `<label for="${id}">${esc(label(name))}${runtime ? snow('tag',{class:'tag',text:t.liveFlag}) : ''}
           <code>${esc(name)}</code></label>
         ${spec.choices.length ? select(id,name,choices(spec.choices),value) :
-          `<input type="number" id="${id}" required min="${min}" max="2147483647" value="${esc(value)}" aria-label="${esc(name)}">`}
+          input({type:'number',id,required:true,min,max:2147483647,value,'aria-label':name})}
         <div class="flag-source"><small>${preset == null ? t.flagDefault : t.templateValue} ${esc(base)}</small>
           ${button('reset-flag',t.resetFlag,'refresh','link')}</div>`;
-      const field = $('.select,input',row);
+      panel.append(row);
+      const field = $(spec.choices.length ? '.select' : 'input',row);
       const reset = $('[data-action=reset-flag]',row);
       function update() {
         const next = field.type === 'number' && field.validity.valid ? String(field.valueAsNumber) : field.value;
@@ -66,7 +67,6 @@ export function roleFlags(config, specs) {
         field.focus({preventScroll:true});
       };
       update();
-      panel.append(row);
     }
     const search = $('input[type=search]',panel);
     search.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
@@ -99,7 +99,7 @@ export function runtimeFlags(path, id, refresh) {
       </div>
       <div class="line"><label for="flag-value">${t.newFlag}</label>${button('use-role',t.useRole,'refresh','link')}</div>
       ${select('flag-value',t.newFlag)}
-      <label class="check"><input type="checkbox" name="persist">${t.persistFlag}</label>
+      ${snow('checkbox',{class:'check',name:'persist',text:t.persistFlag})}
       <small id="flag-effect" role="status"></small>
     </fieldset>`, t.applyFlag, async () => {
     if (controls.hidden || controls.disabled) return false;

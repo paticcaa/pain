@@ -49,9 +49,9 @@ When `dev` shows **Draft**, select **Deploy and start**. Deployment continues ev
 
 [draft-head]: ../images/rinne/en/draft-head.png
 
-Wait for all five processes to show **Running**. Look for **Online** under each Asura and Oni address. Select **Logs** on a row to investigate a problem.
+Wait for all five processes to show **Running**. Select an instance name to view its logs and startup arguments. For Asura and Oni, the details also show membership and the last heartbeat time. The process table marks members that go offline.
 
-[![Deployment complete with five running processes, four online members and a Create pool button below][running]][running]
+[![Five running processes in dev with a Create pool button below the table][running]][running]
 
 [running]: ../images/rinne/en/running.png
 
@@ -72,6 +72,8 @@ Use matching pctl and core packages (management API 7). Upgrade Yama, Asura, Oni
 Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values match the executable names and the `--role` choices for `sad yama register-node`. Pass the Yama endpoint to Asura and Oni with `--pain_common_cluster_yama_address`.
 
 The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
+
+Building pctl or Rinne from source requires Node.js and npm. Use Node.js 20 or later. The first build installs the locked frontend dependencies automatically. The manager embeds the console, so deployed hosts do not need Node.js.
 
 Run `./z.py install pctl` to build just the manager. Use `./z.py install core` followed by `scripts/package_core.sh` to package Yama, Asura, Oni, sad and `pain-core.json`. A [release workflow](../../.github/workflows/release.yml) attaches the Linux x86-64 package and its SHA-256 checksum to published releases.
 

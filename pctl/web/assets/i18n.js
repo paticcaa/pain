@@ -49,6 +49,27 @@ export function errorMessage(error) {
   return `${t.errors[error.code]} · ${error.message}`;
 }
 
+// pctl reports the target in its diagnostic, not as a separate field.
+export function errorAddress(message) {
+  return message.match(/\b(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b/)?.[0];
+}
+
+export function errorSummary({code,message}, action, {name,config} = {}) {
+  if (!code) return message;
+  const address = errorAddress(message);
+  const failure = t.failed[action];
+  const parts = [name,failure];
+  if (code === 'conflict' && config?.machines.some(m => `${m.host}:${m.pctl_port}` === address)) {
+    parts.push(t.agentConflict(address));
+  } else {
+    if (!failure || code !== 'operation_failed') {
+      parts.push(Object.hasOwn(t.errors,code) ? t.errors[code] : t.errors.request_failed);
+    }
+    parts.push(address);
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 // Reuse the formatters when the console polls a large cluster.
 const dates = new Map();
 export function when(milliseconds, timeStyle = 'short') {

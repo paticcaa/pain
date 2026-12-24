@@ -1,0 +1,16 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="60" height="89.2998" viewBox="0 0 60 89.2998" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Frame">
+<mask id="mask0_0_64" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="60" height="88">
+<path id="Subtract" d="M60 4C60 1.79086 58.2036 -0.0138507 55.9992 0.131271C24.7274 2.19001 0 28.2073 0 60C0 69.1975 2.0695 77.9117 5.76824 85.7022C6.72418 87.7157 9.20594 88.3888 11.1362 87.2744L30.2434 76.2429C32.1212 75.1587 32.7647 72.7828 31.9869 70.7587C30.7034 67.419 30 63.7917 30 60C30 44.7844 41.3275 32.2145 56.0095 30.2631C58.1994 29.972 60 28.2091 60 26V4Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint0_linear_0_64)"/>
+</mask>
+<g mask="url(#mask0_0_64)">
+<path id="Subtract_2" d="M60 4C60 1.79086 58.2036 -0.0138507 55.9992 0.131271C24.7274 2.19001 0 28.2073 0 60C0 69.1975 2.0695 77.9117 5.76824 85.7022C6.72418 87.7157 9.20594 88.3888 11.1362 87.2744L30.2434 76.2429C32.1212 75.1587 32.7647 72.7828 31.9869 70.7587C30.7034 67.419 30 63.7917 30 60C30 44.7844 41.3275 32.2145 56.0095 30.2631C58.1994 29.972 60 28.2091 60 26V4Z" fill-rule="evenodd" clip-rule="evenodd" fill="#33D1FF"/>
+</g>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_64" x1="60" y1="0" x2="30" y2="34.5" gradientUnits="userSpaceOnUse">
+<stop/>
+<stop offset="1"/>
+</linearGradient>
+</defs>
+</svg>

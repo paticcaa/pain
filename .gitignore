@@ -7,6 +7,7 @@ output
 *.lock
 !pctl/Cargo.lock
 /pctl/target/
+/pctl/web/node_modules/
 __pycache__/
 test_rocksdb
 test_rocksdb_cpt

@@ -99,7 +99,7 @@ For the best development experience, we recommend:
 
 ## Maintain the official documentation
 
-The [official docs](https://paticcaa.github.io/pain/en/) cover the product, deployment, operation and SDK integration. Keep architecture notes and contribution instructions in the repository. For home or article layout changes, update the [Figma designs](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57) for desktop and mobile, then implement them using the shared Rinne logo and icons.
+The [official docs](https://paticcaa.github.io/pain/en/) cover the product, deployment, operation and SDK integration. Keep architecture notes and contribution instructions in the repository. For home or article layout changes, update the [Figma designs](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57) for desktop and mobile before implementation. The site shares the Pain logo with Rinne and keeps its own icons in [icons.json](../../tools/docs/theme/icons.json).
 
 - Keep guides in `docs/cn/` and `docs/en/` in sync. The Chinese home page lives at `docs/index.md`. Register matching paths in `mkdocs.yml`. Home links use navigation titles and each page’s `description`. Guides with an `illustration` appear in the header and below the search box in navigation order. Other guides use an `icon` beside the code examples.
 - Group SDK docs by language. Native C++ lives under `sdk/cpp/`. Add C, Python and Rust to the site when usable interfaces and examples are available.

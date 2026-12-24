@@ -3,6 +3,7 @@
 from collections import defaultdict
 from functools import cache
 from html import escape, unescape
+import json
 from pathlib import Path
 import re
 from textwrap import dedent
@@ -124,9 +125,7 @@ def on_files(files, config):
 
 
 def on_env(env, config, files):
-    # Reuse the logo and 24 x 24 icon paths from the Rinne console.
-    source = (ASSETS / "ui.js").read_text()
-    env.globals["icons"] = dict(re.findall(r"^  (\w+): '([^']+)',", source, re.MULTILINE))
+    env.globals["icons"] = json.loads((Path(__file__).parent / "theme/icons.json").read_text())
 
 
 def on_page_markdown(markdown, page, config, files):

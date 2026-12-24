@@ -94,7 +94,7 @@ Pain 的 C++ 类型、函数和接口命名参考 [Rust API 指南](https://rust
 
 ## 维护官方文档
 
-[官方文档](https://paticcaa.github.io/pain/)面向用户，介绍产品、部署、操作和 SDK 接入。架构设计和贡献流程保留在仓库中。修改首页或阅读页时，先更新 [Figma 文档设计](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57)，再同步桌面与手机布局。网站复用 Rinne 的标志和图标。
+[官方文档](https://paticcaa.github.io/pain/)面向用户，介绍产品、部署、操作和 SDK 接入。架构设计和贡献流程保留在仓库中。修改首页或阅读页时，先更新 [Figma 文档设计](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=31-57)，再同步桌面与手机布局。网站与 Rinne 共用 Pain 标志，文档图标在 [icons.json](../../tools/docs/theme/icons.json) 中维护。
 
 - 在 `docs/cn/` 和 `docs/en/` 同步维护指南。中文首页在 `docs/index.md`。在 `mkdocs.yml` 登记相同的页面路径。首页使用导航标题和各页的 `description`。带 `illustration` 的指南按顺序显示在顶部导航和搜索框下方，其余指南使用 `icon` 显示在代码示例旁。
 - SDK 按语言组织。原生 C++ 对应 `sdk/cpp/`。C、Python 和 Rust 在有可用接口和示例后再加入官网。

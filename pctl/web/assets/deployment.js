@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { $, button, esc, icon, request, roleLabels } from './ui.js';
+import { $, button, esc, icon, input, request, roleLabels, snow, tabs } from './ui.js';
 import { confirmAction, nameField, open } from './forms.js';
 import { select, setValue } from './select.js';
 import { packageField, setupPackages } from './packages.js';
@@ -17,19 +17,20 @@ function machineList(form, config, scale, defaultHost) {
   const update = () => {
     addButton.disabled = machines.length >= 96;
     machines.forEach(({row,locked},index) => {
-      $('b',row).textContent = index + 1;
+      $('rinne-ui',row).control.setText(index + 1);
       $('[data-action=remove-machine]',row).disabled = locked || machines.length === 1;
     });
   };
   function add(host,port,locked) {
     const row = document.createElement('div');
     row.className = 'machine';
-    row.innerHTML = `<b></b><label><span>${t.machineType}</span>
+    row.innerHTML = `${snow('number')}<label><span>${t.machineType}</span>
         ${select('',t.machineType,[['local',t.local],['remote',t.remote]],port?'remote':'local','mode')}</label>
-      <label><span>${t.machineAddress}</span><input name="host" required autocomplete="off"
-        maxlength="253" placeholder="node02" value="${esc(host)}"></label>
-      <label><span>${t.pctlPort}</span><input name="pctl_port" type="number" required min="1024" max="65535"
-        value="${port || 8080}"></label>${button('remove-machine',t.removeMachine,'trash','ghost icon-only')}`;
+      <label><span>${t.machineAddress}</span>${input({name:'host', required:true,
+        autocomplete:'off', maxlength:253, placeholder:'node02', value:host})}</label>
+      <label><span>${t.pctlPort}</span>${input({name:'pctl_port',type:'number',required:true,min:1024,
+        max:65535,value:port || 8080})}</label>${button('remove-machine',t.removeMachine,'trash','ghost icon-only')}`;
+    list.append(row);
     const machine = {row,locked,slots:{yama:[],asura:[],oni:[]}};
     const mode = $('.mode',row);
     const portField = $('[name=pctl_port]',row);
@@ -45,7 +46,6 @@ function machineList(form, config, scale, defaultHost) {
       update();
     };
     machines.push(machine);
-    list.append(row);
     update();
   }
   for (const m of config?.machines || [{host:defaultHost}]) add(m.host,m.pctl_port,scale);
@@ -190,11 +190,9 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
     const previous = panel.dataset.active;
     if (previous) positions[previous] = body.scrollTop;
     panel.dataset.active = role;
-    for (const tab of panel.querySelectorAll('[role=tab]')) {
-      const active = tab.dataset.role === role;
-      tab.setAttribute('aria-selected',active);
-      tab.tabIndex = active ? 0 : -1;
-      $('#' + tab.getAttribute('aria-controls'),panel).hidden = !active;
+    $('.role-tabs',panel).closest('rinne-ui').control.setActive(role);
+    for (const group of panel.querySelectorAll('[data-group]')) {
+      group.hidden = group.dataset.group !== role;
     }
     body.scrollTop = positions[role] ?? 0;
   }
@@ -225,24 +223,20 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
       for (const {slot,area,host} of slots) {
         const id = role + '-' + (++totals[role]);
         const label = document.createElement('label');
-        label.innerHTML = `${id}<input type="number" name="${id}" min="1024" max="65535"
-          placeholder="${t.automatic}" value="${esc(slot.port)}">`;
+        label.innerHTML = id + input({type:'number',name:id,min:1024,max:65535,
+          placeholder:t.automatic,value:slot.port});
+        area.append(label);
         const field = $('input',label);
         field.oninput = () => { slot.port = field.value; };
-        area.append(label);
         assignments.push({id,host,field});
       }
-      $(`[data-role="${role}"] .count`,panel).textContent = scale ? '+' + slots.length : slots.length;
+      $(`[data-role="${role}"] .count span`,panel).textContent = scale ? '+' + slots.length : slots.length;
     }
     if (scale) $('#summary',form).textContent = roles.map(r => `${totals[r]} ${roleLabels[r]}`).join(' · ');
   }
 
   function draw() {
-    panel.innerHTML = `<div class="tabs role-tabs" role="tablist" aria-label="${t.configureRoles}">
-      ${editable.map(role => `<button type="button" class="tab" role="tab" data-role="${role}"
-        id="tab-${role}" aria-controls="role-${role}" aria-label="${roleLabels[role]}">
-        <span class="role-dot ${role}">${roleLabels[role]}</span>
-        <span class="count"></span></button>`).join('')}</div>` +
+    panel.innerHTML = tabs(t.configureRoles,editable[0],editable.map(r => [r,roleLabels[r]]),'role') +
       editable.map(role => `<section data-group="${role}" id="role-${role}" role="tabpanel" aria-labelledby="tab-${role}">
         <div class="role-group">
       ${machines.map((m,i) => {
@@ -251,31 +245,32 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
         const max = limits[role] - base[role];
         const isYama = role === 'yama';
         return `<div class="assignment" data-index="${i}">
-          <label class="check"><input type="${isYama?'radio':'checkbox'}" name="${role}-hosts"
-            value="${i}" ${n ? 'checked' : ''} ${max ? '' : 'disabled'}>
-            <span>${esc(m.host)}${scale ? `<small>${t.currentCount(old)}</small>` : ''}</span></label>
-          ${isYama ? '' : `<label class="quantity">${scale?t.addCount:t.quantity}
-            <input type="number" class="amount" min="1" max="${max}" value="${n || 1}"
-              name="${role}-count-${i}" required ${n ? '' : 'disabled'}></label>`}
+          ${snow(isYama?'radio':'checkbox', {class:'check',name:role+'-hosts',value:String(i),
+            checked:Boolean(n),disabled:!max,text:m.host,hint:scale?t.currentCount(old):''})}
+          ${isYama ? '' : `<fieldset class="quantity" ${n ? '' : 'disabled'}><label>${scale?t.addCount:t.quantity}
+            ${input({type:'number', min:1, max, value:n || 1,name:role+'-count-'+i, required:true})}</label></fieldset>`}
           <div class="port-fields"></div>
         </div>`;
       }).join('')}</div>${scale ? '' : '<div class="role-flags"></div>'}</section>`).join('');
-    for (const tab of panel.querySelectorAll('[role=tab]')) {
-      tab.onclick = () => show(tab.dataset.role);
-    }
     for (const group of panel.querySelectorAll('[data-group]')) {
       const role = group.dataset.group;
       if (!scale) flags.render($('.role-flags',group),role);
       for (const row of group.querySelectorAll('.assignment')) {
         const index = Number(row.dataset.index);
         const check = $('.check input',row);
-        const amount = $('.amount',row);
+        const amount = $('.quantity input',row);
         function update() {
           if (role === 'yama') {
+            // A native radio only emits change on the new choice. Keep the
+            // separately mounted SnowUI indicators in sync with the group.
+            for (const radio of group.querySelectorAll('[name=yama-hosts]')) {
+              radio.closest('rinne-ui').control.setChecked(radio === check);
+            }
+            if (machines[index].slots.yama.length) return;
             for (const m of machines) m.slots.yama = [];
             machines[index].slots.yama = blanks(1);
           } else {
-            amount.disabled = !check.checked;
+            amount.closest('fieldset').disabled = !check.checked;
             if (check.checked && !amount.validity.valid) return;
             const size = check.checked ? Number(amount.value) : 0;
             const slots = machines[index].slots[role];
@@ -295,7 +290,7 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
 
   function validate(template = false) {
     // Reveal a hidden role or filtered-out flag before showing the native error.
-    const bad = $(template ? '.amount:invalid,.flag-row input:invalid' : 'input:invalid',panel);
+    const bad = $(template ? '.quantity input:invalid,.flag-row input:invalid' : 'input:invalid',panel);
     if (bad) {
       reveal(bad);
       return bad.reportValidity();
@@ -316,6 +311,7 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
     }
     return true;
   }
+  panel.addEventListener('tabchange', event => show(event.detail));
   draw();
   if (!scale) custom = templatesPanel(form,machines,templates,flags,draw,validate,first);
   return () => {
@@ -351,7 +347,7 @@ function templateField() {
     </div>
     <small>${t.templateHint}</small>
     <div class="line" hidden id="template-editor">
-      <input id="template-name" autocomplete="off" maxlength="48" placeholder="${t.templateName}" aria-label="${t.templateName}">
+      ${input({id:'template-name',autocomplete:'off',maxlength:48,placeholder:t.templateName,'aria-label':t.templateName})}
       ${button('store-template',t.storeTemplate)}
     </div>
     <small id="template-status" role="status" hidden></small>
@@ -364,8 +360,8 @@ export async function configure(cluster, info, submit, scale = false) {
   const flags = scale ? null : roleFlags(config,flag_specs);
   const title = scale ? t.scale : config ? t.editCluster : t.createCluster;
   const form = open(title + (config ? ' · ' + config.name : ''), `
-    <div class="deployment-steps"><span aria-current="step"><b>1</b>${t.machines}</span>
-      ${icon('right',16)}<span><b>2</b>${t.configureRoles}</span></div>
+    <div class="deployment-steps"><span aria-current="step">${snow('number',{text:1})}${t.machines}</span>
+      ${icon('right',16)}<span>${snow('number',{text:2})}${t.configureRoles}</span></div>
     <fieldset id="machines-step">
       ${config ? '' : nameField()}
       <div class="line machine-head"><strong>${t.machines}</strong>
@@ -380,8 +376,8 @@ export async function configure(cluster, info, submit, scale = false) {
         <div class="plan-summary"><strong>${t.scalePlan}</strong><span id="summary"></span></div>` : templateField()}
       <small>${t.roleHint}</small>
       <div id="roles"></div>
-      ${scale ? '' : `<label class="check tracing"><input type="checkbox" name="tracing"
-        ${(config?.tracing ?? info.monitoring) ? 'checked' : ''}>${t.tracing}</label><small>${t.deployHint}</small>`}
+      ${scale ? '' : `${snow('checkbox', {class:'check tracing',name:'tracing',
+        checked:config?.tracing ?? info.monitoring,text:t.tracing})}<small>${t.deployHint}</small>`}
     </fieldset>`, t.next, async () => {
     if (!stepOne.hidden) {
       const machines = readMachines();
@@ -398,17 +394,17 @@ export async function configure(cluster, info, submit, scale = false) {
       data.tracing = form.elements.tracing.checked;
     }
     stepTwo.disabled = back.disabled = true;
-    if (scale) commit.textContent = t.preparing;
+    if (scale) commit.closest('rinne-ui').control.setText(t.preparing);
     try { return await submit(data); }
     finally {
       stepTwo.disabled = back.disabled = false;
-      if (scale) commit.textContent = t.startAdded;
+      if (scale) commit.closest('rinne-ui').control.setText(t.startAdded);
     }
   });
   const stepOne = $('#machines-step',form);
   const stepTwo = $('#roles-step',form);
   const commit = $('button[type=submit]',form);
-  commit.insertAdjacentHTML('beforebegin',button('previous',t.previous,'back'));
+  commit.closest('rinne-ui').insertAdjacentHTML('beforebegin',button('previous',t.previous,'back'));
   const back = $('[data-action=previous]',form);
   const readMachines = machineList(form,config,scale,info.default_host);
   let readRoles;
@@ -422,7 +418,7 @@ export async function configure(cluster, info, submit, scale = false) {
     const steps = $('.deployment-steps',form).children;
     steps[second ? 0 : 2].removeAttribute('aria-current');
     steps[second ? 2 : 0].setAttribute('aria-current','step');
-    commit.textContent = second ? (scale ? t.startAdded : t.save) : t.next;
+    commit.closest('rinne-ui').control.setText(second ? (scale ? t.startAdded : t.save) : t.next);
   }
   back.hidden = true;
   back.onclick = () => step(false);

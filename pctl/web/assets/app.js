@@ -1,11 +1,11 @@
-import { impactMessage, setLocale, t } from './i18n.js';
-import { $, copyText, esc, request, toast } from './ui.js';
+import { errorSummary, impactMessage, setLocale, t } from './i18n.js';
+import { $, button, copyText, dialogs, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
 import { runtimeFlags } from './flags.js';
 import { approveUpgrade, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
 import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
-import { closeSelect, setValue } from './select.js';
+import { setValue } from './select.js';
 
 const main = $('#main');
 const base = '/clusters';
@@ -48,10 +48,10 @@ function applyFilters() {
 }
 
 function draw() {
-  if (current?.state === 'scaling' && $('#modal[open] .scale-plan')) $('#modal').close();
+  if (current?.state === 'scaling' && $('#modal .scale-plan')) dialogs.close($('#modal'));
   if (current) updateDrawer(current);
-  if (main.inert || main.querySelector('.menu[open], .select[aria-expanded=true]')) return;
-  const content = current ? detail(current,tab === 'events',timeline) : overview(list);
+  if (main.inert || main.querySelector('button[aria-expanded=true]')) return;
+  const content = current ? detail(current,tab,timeline) : overview(list);
   if (previous !== content) {
     const active = document.activeElement;
     const focus = main.contains(active) ? active : null;
@@ -116,7 +116,7 @@ async function refresh(manual = false) {
       previous = null;
       main.setAttribute('aria-busy','false');
       main.innerHTML = `<section class="panel empty"><h2>${t.loadFailed}</h2>
-        <p>${esc(error.message)}</p><button data-action="refresh">${t.retry}</button></section>`;
+        <p>${esc(error.message)}</p>${button('refresh',t.retry)}</section>`;
     }
   } finally {
     if (token === revision) schedule();
@@ -148,8 +148,8 @@ async function operate(path, body, name, action, id) {
   pending.add(name);
   if (action === 'deploy') location.hash = '#/' + name;
   const dialog = $('#modal');
-  const scaleForm = action === 'scale' && $('.scale-plan',dialog);
-  if (dialog.open && !scaleForm) dialog.close();
+  const scaleForm = action === 'scale' && dialog && $('.scale-plan',dialog);
+  if (dialog && !scaleForm) dialogs.close(dialog);
   try {
     schedule();
     const data = await requestOperation(path,body,name,action);
@@ -158,13 +158,13 @@ async function operate(path, body, name, action, id) {
     toast(`${name}${id ? ' / ' + id : ''} · ${t.completed[action]}`);
     return data;
   } catch (error) {
-    if (scaleForm && dialog.open && dialog.contains(scaleForm)) throw error;
+    if (scaleForm && dialog.isConnected && dialog.contains(scaleForm)) throw error;
     if (error.code === 'confirmation_required') {
       confirmAction(actionTitle(action,name,id), impactMessage(error.impact,error.reason), error.confirm,
         form => operate(path,form,name,action,id));
-    } else if (error.code === 'operation_failed' && t.failed[action]) {
-      toast(name + ' · ' + t.failed[action],true);
-    } else toast(error.message,true);
+    } else {
+      toast(errorSummary(error,action,current?.name === name ? current : {name}),true);
+    }
   } finally {
     pending.delete(name);
     await refresh();
@@ -186,19 +186,8 @@ function destructive(c, action, id, run) {
   confirmAction(label, t.confirmInstance(t[action],id), '', run);
 }
 
-async function handleClick(event) {
-  const el = event.target.closest('[data-action]');
-  if (!el) return;
-  const {action, name, id} = el.dataset;
-  el.closest('.menu')?.removeAttribute('open');
+async function handleAction(el, {action, name, id}) {
   if (action === 'refresh') return refresh(true);
-  if (action === 'events' || action === 'processes') {
-    if (action === tab) return;
-    tab = action;
-    draw();
-    $('#' + tab + '-tab').focus({preventScroll:true});
-    return refresh();
-  }
   if (action === 'clear') {
     filters[tab] = emptyFilters()[tab];
     previous = null;
@@ -241,13 +230,18 @@ async function handleClick(event) {
 }
 
 for (const root of [main,$('#header')]) {
-  root.addEventListener('click',event => handleClick(event).catch(e => toast(e.message,true)));
+  root.addEventListener('click', event => {
+    const target = event.target.closest('[data-action]');
+    if (target) handleAction(target,target.dataset).catch(e => toast(errorSummary(e),true));
+  });
 }
+main.addEventListener('command', event => {
+  handleAction($('button',event.target),event.detail).catch(e => toast(errorSummary(e),true));
+});
 $('#header').addEventListener('change', event => {
   if (event.target.id !== 'language') return;
   setLocale(event.target.value);
   $('#toast').hidden = true;
-  main.querySelectorAll('.menu[open]').forEach(menu => { menu.open = false; });
   drawHeader();
   $('#language').focus({preventScroll:true});
   if (previous) draw();
@@ -256,41 +250,24 @@ $('#header').addEventListener('change', event => {
     refresh();
   }
 });
+main.addEventListener('tabchange', event => {
+  tab = event.detail;
+  draw();
+  $('#' + tab + '-tab').focus({preventScroll:true});
+  refresh();
+});
 main.addEventListener('input', event => {
-  if (Object.hasOwn(filters[tab],event.target.id)) {
+  if (filters[tab] && Object.hasOwn(filters[tab],event.target.id)) {
     filters[tab][event.target.id] = event.target.value;
     applyFilters();
   }
 });
-document.addEventListener('keydown',event => {
-  const menu = main.querySelector('.menu[open]');
-  if (menu && event.key === 'Escape') {
-    menu.open = false;
-    $('summary',menu).focus();
-  }
-  if (!event.target.matches('[role=tab]')) return;
-  const tabs = [...event.target.closest('[role=tablist]').querySelectorAll('[role=tab]')];
-  const i = tabs.indexOf(event.target), n = tabs.length;
-  const next = {ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
-  if (next != null) {
-    event.preventDefault();
-    tabs[next].focus();
-    tabs[next].click();
-  }
-});
-document.addEventListener('click',event => {
-  for (const menu of main.querySelectorAll('.menu[open]')) {
-    if (!menu.contains(event.target)) menu.open = false;
-  }
-});
 window.addEventListener('hashchange', () => {
   closeDrawer();
-  closeSelect();
-  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  for (const form of [...document.querySelectorAll('.forms form')].reverse()) dialogs.close(form);
   tab = 'processes';
   timeline = {};
   filters = emptyFilters();
-  main.querySelectorAll('.menu').forEach(menu => { menu.open = false; });
   window.scrollTo(0,0);
   drawHeader();
   refresh();

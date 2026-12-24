@@ -49,9 +49,9 @@ Pain Console  http://127.0.0.1:8080
 
 [draft-head]: ../images/rinne/cn/draft-head.png
 
-等 5 个进程都显示 **运行中**，核对 Asura 和 Oni 地址下方的 **心跳正常**。遇到异常，点击对应行的 **日志**。
+等 5 个进程都显示 **运行中**。点击实例名查看日志和启动参数。Asura 和 Oni 的详情还会显示成员状态和上次心跳时间。心跳离线时，进程表会直接标出异常。
 
-[![部署完成后 5 个进程都在运行，4 个成员心跳正常，页面下方可以创建 Pool][running]][running]
+[![dev 的 5 个进程都在运行，进程表下方可以创建 Pool][running]][running]
 
 [running]: ../images/rinne/cn/running.png
 
@@ -499,6 +499,8 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 | CLI | [pctl/Cargo.toml](../../pctl/Cargo.toml) | `./z.py install pctl` |
 | Web 服务和静态资源（rinne） | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
+
+从源码构建 pctl 或 Rinne 需要 Node.js 和 npm，建议使用 Node.js 20 或更高版本。首次构建自动按锁文件安装前端依赖。管理包内嵌控制台，部署机器无需安装 Node.js。
 
 `./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
