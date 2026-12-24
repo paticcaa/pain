@@ -82,18 +82,41 @@ async fn local_origin(State(app): State<Console>, request: Request, next: Next) 
     response
 }
 
-fn asset(content_type: &'static str, source: &'static str) -> MethodRouter<Console> {
+fn asset(
+    content_type: &'static str,
+    source: &'static (impl AsRef<[u8]> + ?Sized),
+) -> MethodRouter<Console> {
+    let source = source.as_ref();
     get(move || async move { ([("content-type", content_type)], source) })
 }
 
 fn web_routes() -> Router<Console> {
     let js = |source| asset("text/javascript; charset=utf-8", source);
+    let svg = |source| asset("image/svg+xml", source);
     Router::new()
         .route(
             "/",
             get(|| async { Html(include_str!("../assets/index.html")) }),
         )
         .route("/app.js", js(include_str!("../assets/app.js")))
+        .route(
+            "/snow.js",
+            js(include_str!(concat!(env!("OUT_DIR"), "/snow.js"))),
+        )
+        .route(
+            "/snow.css",
+            asset(
+                "text/css; charset=utf-8",
+                include_str!(concat!(env!("OUT_DIR"), "/snow.css")),
+            ),
+        )
+        .route(
+            "/snow.txt",
+            asset(
+                "text/plain; charset=utf-8",
+                include_str!(concat!(env!("OUT_DIR"), "/snow.txt")),
+            ),
+        )
         .route("/i18n.js", js(include_str!("../assets/i18n.js")))
         .route("/en.js", js(include_str!("../assets/en.js")))
         .route("/zh-CN.js", js(include_str!("../assets/zh-CN.js")))
@@ -105,9 +128,21 @@ fn web_routes() -> Router<Console> {
         .route("/forms.js", js(include_str!("../assets/forms.js")))
         .route("/flags.js", js(include_str!("../assets/flags.js")))
         .route("/logs.js", js(include_str!("../assets/logs.js")))
+        .route("/logo.svg", svg(include_str!("../assets/logo.svg")))
+        .route("/donut-2a.svg", svg(include_str!("../assets/donut-2a.svg")))
+        .route("/donut-2b.svg", svg(include_str!("../assets/donut-2b.svg")))
+        .route("/line-01.svg", svg(include_str!("../assets/line-01.svg")))
+        .route("/line-02.svg", svg(include_str!("../assets/line-02.svg")))
         .route(
-            "/logo.svg",
-            asset("image/svg+xml", include_str!("../assets/logo.svg")),
+            "/inter-latin.woff2",
+            asset("font/woff2", include_bytes!("../assets/inter-latin.woff2")),
+        )
+        .route(
+            "/inter-OFL.txt",
+            asset(
+                "text/plain; charset=utf-8",
+                include_str!("../assets/inter-OFL.txt"),
+            ),
         )
         .route(
             "/style.css",

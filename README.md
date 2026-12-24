@@ -11,6 +11,8 @@ A high-performance distributed storage system designed for scalability and relia
 
 Use Linux x86-64 with AVX2, Python 3, a C++23 compiler and Rust 1.89 or later
 with Cargo. Local process management requires `/proc` and pidfd support.
+Building pctl or Rinne from source also requires Node.js and npm. Use
+Node.js 20 or later for the frontend dependencies.
 Docker Compose is only needed for the optional monitoring stack.
 
 On Ubuntu 24.04, install a Rust toolchain and the following build tools.
@@ -120,8 +122,10 @@ hardware examples and deployment package with the default static settings.
 ### Management package
 
 Cargo embeds Rinne into the pctl executable and generates the Rust error
-enum from [errno.proto](protocols/pain/proto/errno.proto). The following
-commands work without a C++ toolchain, vcpkg or a system `protoc`.
+enum from [errno.proto](protocols/pain/proto/errno.proto). The first build
+runs `npm ci` using [the frontend lockfile](pctl/web/package-lock.json).
+The installed manager serves the UI locally without Node.js or a CDN.
+The following commands work without a C++ toolchain, vcpkg or a system `protoc`.
 
 ```bash
 ./z.py build pctl              # pctl/target/debug/pctl

@@ -1,6 +1,6 @@
-import { t } from './i18n.js';
+import { duration, t } from './i18n.js';
 import { eventDetails, operationDetails } from './events.js';
-import { $, badge, button, copyText, esc, request, toast } from './ui.js';
+import { $, button, copyText, esc, input, lastHeartbeat, memberStatus, processStatus, request, snow, tabs, toast } from './ui.js';
 
 const tail = 200;
 const drawer = $('#drawer');
@@ -49,6 +49,14 @@ export function showDetails(trigger, cluster, event) {
   };
 }
 
+function processInfo(cluster, row) {
+  const member = memberStatus(row.membership);
+  return `<dt>${t.cluster}</dt><dd>${esc(cluster)}</dd><dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
+    <dt>${t.pid}</dt><dd>${row.pid || '—'}</dd><dt>${t.uptime}</dt><dd>${duration(row.uptime_seconds)}</dd>
+    ${member ? `<dt>${t.membership}</dt><dd>${esc(member)}<br><small>${esc(lastHeartbeat(row.membership))}</small></dd>` : ''}
+    <dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd>`;
+}
+
 export function updateDrawer(cluster) {
   if (session?.started != null && cluster.deployment.started_at_ms === session.started) {
     const body = $('.detail-body',drawer);
@@ -58,31 +66,27 @@ export function updateDrawer(cluster) {
   if (!session || session.cluster !== cluster.name) return;
   const row = cluster.instances.find(i => i.id === session.id);
   if (!row) return closeDrawer();
-  $('.log-panel h2',drawer).innerHTML = esc(row.id) + ' ' + badge(row.transition || row.health);
-  $('#log-pid',drawer).textContent = row.pid || '—';
-  const code = $('.log-info details code',drawer);
-  const args = row.args.map(esc).join('<br>');
-  if (code.innerHTML !== args) code.innerHTML = args;
+  $('.log-panel h2',drawer).innerHTML = esc(row.id) + ' ' + processStatus(row).chip;
+  $('.log-info dl',drawer).innerHTML = processInfo(cluster.name,row);
+  $('.log-info .snowui-accordion',drawer).closest('rinne-ui').control.setText(row.args.join('\n'));
   const error = $('.log-info .alert',drawer);
   error.textContent = row.error || '';
   error.hidden = !row.error;
 }
 
 export function showLogs(trigger, cluster, row) {
-  const current = openDrawer(trigger,esc(row.id) + ' ' + badge(row.health),`
+  const current = openDrawer(trigger,esc(row.id) + ' ' + processStatus(row).chip,`
       <div class="log-info">
-        <dl><dt>${t.cluster}</dt><dd>${esc(cluster)}</dd><dt>${t.listenAddress}</dt><dd>${esc(row.endpoint)}</dd>
-        <dt>${t.pid}</dt><dd id="log-pid">${row.pid || '—'}</dd><dt>${t.workDir}</dt><dd>${esc(row.directory)}</dd></dl>
-        <details><summary>${t.nextArguments}</summary><code>${row.args.map(esc).join('<br>')}</code></details>
+        <dl>${processInfo(cluster,row)}</dl>
+        ${snow('disclosure',{label:t.nextArguments,text:row.args.join('\n')})}
         <p class="alert" ${row.error?'':'hidden'}>${esc(row.error)}</p>
       </div>
       <div class="log-switch">
-        <button class="tab selected" data-source="service">${t.serviceLog}</button>
-        <button class="tab" data-source="stdout">${t.stdout}</button>
+        ${tabs(t.logs,'service',[['service',t.serviceLog],['stdout',t.stdout]],'logs')}
       </div>
-      <div class="log-actions"><input id="filter" type="search" placeholder="${t.filterLogs}" aria-label="${t.filterLogs}">
+      <div class="log-actions">${input({id:'filter',type:'search',placeholder:t.filterLogs,'aria-label':t.filterLogs})}
         ${button('toggle',t.pause,'pause') }${button('copy',t.copyLogs,'copy','icon-only')}</div>
-      <p class="log-meta"></p><pre id="output" tabindex="0">${t.loadingLogs}</pre>
+      <p class="log-meta"></p><pre id="output" tabindex="0" role="tabpanel" aria-labelledby="tab-service">${t.loadingLogs}</pre>
     `,'instance-panel');
   Object.assign(current,{cluster, id:row.id, source:'service', paused:false, text:'', sequence:0});
   const output = $('#output');
@@ -113,22 +117,22 @@ export function showLogs(trigger, cluster, row) {
     }
   }
   $('#filter').oninput = render;
-  drawer.onclick = async event => {
+  $('.log-switch',drawer).addEventListener('tabchange', event => {
+    current.source = event.detail;
+    current.text = '';
+    output.textContent = t.loadingLogs;
+    output.setAttribute('aria-labelledby','tab-' + current.source);
+    refresh();
+  });
+  drawer.onclick = event => {
     const el = event.target.closest('button, .shade');
     if (!el) return;
-    if (el.dataset.source) {
-      drawer.querySelectorAll('.tab').forEach(tab => tab.classList.toggle('selected', tab === el));
-      current.source = el.dataset.source;
-      current.text = '';
-      output.textContent = t.loadingLogs;
-      await refresh();
-    }
     if (el.dataset.action === 'dismiss') closeDrawer();
     if (el.dataset.action === 'copy') copyText(output.textContent).catch(e => toast(e.message, true));
     if (el.dataset.action === 'toggle') {
       current.paused = !current.paused;
       current.sequence++;
-      el.outerHTML = current.paused ? button('toggle',t.resume,'play') : button('toggle',t.pause,'pause');
+      el.closest('rinne-ui').outerHTML = current.paused ? button('toggle',t.resume,'play') : button('toggle',t.pause,'pause');
       $('[data-action="toggle"]',drawer).focus({preventScroll:true});
       if (!current.paused) refresh();
       render();
@@ -145,7 +149,7 @@ document.addEventListener('keydown', event => {
   if (!session) return;
   if (event.key === 'Escape') return closeDrawer();
   if (event.key !== 'Tab') return;
-  const items = [...drawer.querySelectorAll('button,input,summary,[tabindex="0"]')];
+  const items = [...drawer.querySelectorAll('button,input,[tabindex="0"]')];
   const first = items[0], last = items.at(-1);
   if (document.activeElement === (event.shiftKey ? first : last)) {
     event.preventDefault();

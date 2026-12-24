@@ -1,0 +1,25 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="111.365" height="119.967" viewBox="0 0 111.365 119.967" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="Frame">
+<mask id="mask0_0_57" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="1" y="0" width="111" height="120">
+<path id="Subtract" d="M53.3648 27.2239C53.3648 28.8042 54.5954 30.0973 56.1558 30.3478C70.447 32.6415 81.3648 45.0294 81.3648 59.9673C81.3648 76.5358 67.9333 89.9673 51.3648 89.9673C41.7199 89.9673 33.138 85.4158 27.6499 78.3436C26.6632 77.072 24.8944 76.6222 23.5005 77.427L2.65257 89.4636C1.19658 90.3042 0.709697 92.182 1.65254 93.574C12.4402 109.5 30.6801 119.967 51.3648 119.967C84.5019 119.967 111.365 93.1044 111.365 59.9673C111.365 28.5463 87.2122 2.7665 56.4598 0.180577C54.7704 0.0385196 53.3648 1.40452 53.3648 3.09986L53.3648 27.2239Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint0_linear_0_57)"/>
+</mask>
+<g mask="url(#mask0_0_57)">
+<g id="Subtract_2">
+<use xlink:href="#stroke0_0_57" fill="url(#paint1_linear_0_57)"/>
+<use xlink:href="#stroke0_0_57" fill="black"/>
+</g>
+</g>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_57" x1="56" y1="8" x2="67.7791" y2="44.1633" gradientUnits="userSpaceOnUse">
+<stop/>
+<stop offset="1"/>
+</linearGradient>
+<linearGradient id="paint1_linear_0_57" x1="55.6824" y1="0" x2="55.6824" y2="119.967" gradientUnits="userSpaceOnUse">
+<stop/>
+<stop offset="1" stop-color="#1C1C1C" stop-opacity="0.6"/>
+<stop offset="1" stop-opacity="0.6"/>
+</linearGradient>
+<path id="stroke0_0_57" d="M53.3648 27.2239C53.3648 28.8042 54.5954 30.0973 56.1558 30.3478C70.447 32.6415 81.3648 45.0294 81.3648 59.9673C81.3648 76.5358 67.9333 89.9673 51.3648 89.9673C41.7199 89.9673 33.138 85.4158 27.6499 78.3436C26.6632 77.072 24.8944 76.6222 23.5005 77.427L2.65257 89.4636C1.19658 90.3042 0.709697 92.182 1.65254 93.574C12.4402 109.5 30.6801 119.967 51.3648 119.967C84.5019 119.967 111.365 93.1044 111.365 59.9673C111.365 28.5463 87.2122 2.7665 56.4598 0.180577C54.7704 0.0385196 53.3648 1.40452 53.3648 3.09986L53.3648 27.2239Z" fill-rule="evenodd" clip-rule="evenodd"/>
+</defs>
+</svg>

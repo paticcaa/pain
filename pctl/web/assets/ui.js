@@ -1,4 +1,4 @@
-import { errorMessage, t } from './i18n.js';
+import { errorMessage, t, when } from './i18n.js';
 
 // Small shared view primitives. Treat names, CLI errors and logs as plain text.
 export const $ = (query, parent = document) => parent.querySelector(query);
@@ -7,49 +7,58 @@ export const esc = value => String(value ?? '').replace(/[&<>"']/g,
 
 export const roleLabels = { yama: 'Yama', asura: 'Asura', oni: 'Oni' };
 
-const paths = {
-  globe: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5c-5 5-5 14 0 19 5-5 5-14 0-19z',
-  cluster: 'M12 2 2 7l10 5 10-5z M2 12l10 5 10-5 M2 17l10 5 10-5',
-  box: 'm12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10',
-  server: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1',
-  check: 'm5 12 4 4L19 6',
-  circle: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6',
-  stop: 'M5 5h14v14H5z',
-  play: 'M6 4l14 8-14 8z',
-  plus: 'M5 12h14M12 5v14',
-  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
-  back: 'm11 5-7 7 7 7M4 12h16',
-  down: 'm6 9 6 6 6-6',
-  right: 'm9 6 6 6-6 6',
-  external: 'M14 4h6v6M20 4 9 15M10 5H4v15h15v-6',
-  close: 'M6 6l12 12M6 18 18 6',
-  edit: 'M14 5l5 5M4 20l5-1L21 7l-4-4L5 15z',
-  refresh: 'M20 10a8 8 0 1 0-1.6 7M20 4v6h-6',
-  copy: 'M9 9h11v12H9zM5 15H3V3h11v2',
-  more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
-  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
-  trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14m-8 4v6m4-6v6',
-  alert: 'M12 3 2 21h20zM12 9v5m0 3v.1',
-  info: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5m0-9v.1',
-  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
-  pause: 'M9 5v14m6-14v14',
-};
+export function memberStatus(member) {
+  if (!member) return '';
+  const parts = [member.online ? t.online : t.offline];
+  if (member.node.role === 'asura') parts.push(t.memberCounts(member.replica_count, member.leader_count));
+  return parts.join(' · ');
+}
 
-export function icon(name, size = 16) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width="${name === 'more' ? 3.8 : 1.8}"
-    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+export function lastHeartbeat(member) {
+  return member.last_heartbeat_ms ? t.lastHeartbeat(when(member.last_heartbeat_ms,'medium')) : t.noHeartbeat;
+}
+
+export { dialogs, icon } from './snow.js';
+
+export function snow(component, props) {
+  return `<rinne-ui data-props="${esc(JSON.stringify({component,...props}))}"></rinne-ui>`;
+}
+
+export const input = props => snow('input', props);
+
+export function submitButton(text) {
+  return snow('button', {text, type:'submit', variant:'filled', size:'md', class:'primary'});
+}
+
+export function tabs(label, active, entries, group) {
+  return snow('tabs', {label, active, roles:group === 'role',
+    items:entries.map(([value, label]) => ({
+      value, label, role:group === 'role' ? value : undefined,
+      id:group === 'action' ? value + '-tab' : 'tab-' + value,
+      controls:group === 'action' ? 'results' : group === 'logs' ? 'output' : group + '-' + value,
+    }))});
 }
 
 export function button(action, text, glyph, kind = '', name = '', id = '') {
-  const label = kind.includes('icon-only') ? '' : esc(text);
-  return `<button type="button" class="${kind}" data-action="${action}" data-name="${esc(name)}"
-    data-id="${esc(id)}" title="${esc(text)}" aria-label="${esc(text)}">${glyph ? icon(glyph) : ''}${label}</button>`;
+  const variant = kind.includes('primary') ? 'filled' : kind.includes('secondary') ? 'gray'
+    : /ghost|link/.test(kind) ? 'borderless' : 'outline';
+  const size = /link|ghost/.test(kind) ? 'sm' : 'md';
+  return snow('button', {text, glyph, variant, class:kind, type:'button', size,
+    iconOnly:kind.includes('icon-only'), compact:kind.includes('compact'), 'data-action':action, 'data-name':name,
+    'data-id':id, title:text, 'aria-label':text});
 }
 
-export function badge(state) {
-  if (!Object.hasOwn(t.states, state)) state = 'unknown';
-  return `<span class="badge ${state}"><i></i>${t.states[state]}</span>`;
+export function badge(state, label, background = false) {
+  if (!label && !Object.hasOwn(t.states, state)) state = 'unknown';
+  return snow('chip', {class:'badge ' + state, text:label || t.states[state],
+    variant:background ? 'background' : 'default'});
+}
+
+export function processStatus(row) {
+  if (!row.transition && row.health === 'running' && row.membership?.online === false) {
+    return {state:'unhealthy', chip:badge('unhealthy',t.offline)};
+  }
+  return {state:row.health, chip:badge(row.transition || row.health)};
 }
 
 export async function request(path, body, signal) {
@@ -93,8 +102,7 @@ let toastTimer;
 export function toast(message, failed = false) {
   const el = $('#toast');
   el.hidden = false;
-  el.className = failed ? 'error' : '';
-  el.textContent = message;
+  el.innerHTML = snow('toast', {text:message, positive:!failed});
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, failed ? 6500 : 2800);
 }

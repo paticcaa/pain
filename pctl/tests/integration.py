@@ -555,12 +555,20 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.env["PATH"] = f"{local}:{self.env['PATH']}"
         self.start_console("--open")
         self.assertIsNone(self.get("/version")["core"])
-        types = {".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".css": "text/css"}
+        types = {
+            ".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml",
+            ".css": "text/css", ".woff2": "font/woff2", ".txt": "text/plain",
+        }
         for asset in Path("pctl/web/assets").iterdir():
             route = "/" if asset.name == "index.html" else "/" + asset.name
             with urllib.request.urlopen(self.url + route, timeout=10) as response:
                 self.assertEqual(response.headers.get_content_type(), types[asset.suffix], route)
                 self.assertEqual(response.read(), asset.read_bytes(), route)
+        for suffix, marker in [(".js", b"snowui-button"), (".css", b"snowui-card"), (".txt", b"SnowUI")]:
+            with urllib.request.urlopen(self.url + "/snow" + suffix, timeout=10) as response:
+                self.assertEqual(response.headers.get_content_type(), types[suffix])
+                self.assertIn(marker, response.read())
+                self.assertNotIn("unsafe-inline", response.headers["Content-Security-Policy"])
         for _ in range(50):
             if (self.root / "opened").is_file():
                 break

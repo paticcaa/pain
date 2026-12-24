@@ -1,31 +1,18 @@
 import { errorMessage, t } from './i18n.js';
-import { $, button, esc, icon } from './ui.js';
+import { $, button, dialogs, esc, icon, input, snow, submitButton } from './ui.js';
 
-export function subdialog(id) {
-  const dialog = document.createElement('dialog');
-  dialog.id = id;
-  dialog.setAttribute('aria-labelledby',id + '-title');
-  dialog.addEventListener('close',() => dialog.remove(),{once:true});
-  document.body.append(dialog);
-  return dialog;
-}
-
-export const nameField = (label = t.clusterName, example = t.nameExample) => `<label>${label}<input name="name" autofocus required autocomplete="off" maxlength="48"
-    pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" placeholder="${example}"></label>
+export const nameField = (label = t.clusterName, example = t.nameExample) => `<label>${label}${input({
+    name:'name', autofocus:true, required:true, autocomplete:'off', maxlength:48,
+    pattern:'[a-zA-Z0-9][a-zA-Z0-9_\\-]*', placeholder:example})}</label>
     <small>${t.nameHint}</small>`;
 
-export function open(title, content, submit, fn, danger = false) {
-  const dialog = $('#modal').open ? subdialog('confirmation') : $('#modal');
-  dialog.innerHTML = `<form>
-    <div class="dialog-head"><h2 id="${dialog.getAttribute('aria-labelledby')}">${esc(title)}</h2>${button('close',t.close,'close','icon-only ghost')}</div>
+export function open(title, content, submit, fn) {
+  const form = dialogs.show($('#modal') ? 'confirmation' : 'modal',title,t.close,`
     <div class="dialog-body">${content}<p class="alert" role="alert" hidden></p></div>
-    <div class="dialog-foot">${button('close',t.cancel)}<button class="${danger?'danger':'primary'}" type="submit">${submit}</button></div>
-  </form>`;
-  const form = $('form', dialog);
+    <div class="dialog-foot">${button('close',t.cancel)}${submitButton(submit)}</div>
+  `);
   // Browser validation messages otherwise follow the browser, even after a language switch.
   form.addEventListener('invalid', ({target}) => {
-    const section = target.closest('details');
-    if (section) section.open = true;
     const message = target.validity.valueMissing ? t.required
       : target.type === 'number' ? t.numberRange(target.min, target.max) : t.nameHint;
     target.setCustomValidity(message);
@@ -34,7 +21,6 @@ export function open(title, content, submit, fn, danger = false) {
     target.setCustomValidity('');
     $('.alert',form).hidden = true;
   }, true);
-  for (const control of form.querySelectorAll('[data-action="close"]')) control.onclick = () => dialog.close();
   form.onsubmit = async event => {
     event.preventDefault();
     const alert = $('.alert', form);
@@ -46,7 +32,7 @@ export function open(title, content, submit, fn, danger = false) {
         commit.disabled = false;
         return;
       }
-      if (dialog.contains(form)) dialog.close();
+      dialogs.close(form);
     } catch (error) {
       alert.textContent = error.message;
       alert.hidden = false;
@@ -54,7 +40,7 @@ export function open(title, content, submit, fn, danger = false) {
       commit.disabled = false;
     }
   };
-  dialog.showModal();
+  $('#toast').hidden = true;
   return form;
 }
 
@@ -65,11 +51,11 @@ export function copyCluster(name, submit) {
 
 export function confirmAction(title, reason, target, submit) {
   const form = open(title, `<p class="warning">${icon('alert',20)}<span>${esc(reason)}</span></p>
-    ${target ? `<label>${t.typeToConfirm(`<b>${esc(target)}</b>`)}<input autofocus required autocomplete="off" name="confirm"></label>` : ''}`,
+    ${target ? `<label>${t.typeToConfirm(`<b>${esc(target)}</b>`)}${input({autofocus:true,required:true,autocomplete:'off',name:'confirm'})}</label>` : ''}`,
     t.confirm, async data => {
       if (target && data.confirm !== target) throw new Error(t.mismatch);
       await submit(data);
-    }, true);
+    });
   if (target) {
     const input = form.elements.confirm;
     const control = $('button[type="submit"]', form);
@@ -93,7 +79,7 @@ export function approveUpgrade(name, action, plan) {
       <p>${t.upgradeEffect(`<code>${esc(manager_id)}</code>`)}</p>
       <small>${t.upgradeBackup}</small>`,
       t.upgradeContinue[action], () => { accepted = true; });
-    form.closest('dialog').addEventListener('close', () => resolve(accepted), {once:true});
+    form.addEventListener('close', () => resolve(accepted), {once:true});
     $('.dialog-foot [data-action=close]',form).focus({preventScroll:true});
   });
 }
@@ -121,13 +107,11 @@ export function createPool(cluster, submit) {
   const available = members.filter(m => m?.online && m.node.role === 'asura').length;
   const form = open(t.createPool + ' · ' + cluster.name, `
     ${nameField(t.poolName,t.poolExample)}
-    <label class="caption">${t.replicas}<input name="replicas" type="number" required min="1" max="${available}" value="3"></label>
+    <label class="caption">${t.replicas}${input({name:'replicas',type:'number',required:true,min:1,max:available,value:3})}</label>
     <small>${available ? t.available(available) : t.noServers}</small>
-    <details><summary>${icon('down')} ${t.customKeys}</summary>
-      <label>${t.splitKeys}<textarea name="keys" rows="4" placeholder="/db/t100/&#10;/db/t200/"></textarea></label>
-      <small>${t.splitHint}</small>
-    </details>
-    <section class="template"><div class="line"><strong id="pool-plan"></strong><span class="tag">Raft</span></div>
+    ${snow('disclosure',{label:t.customKeys,hint:t.splitHint,
+      field:{label:t.splitKeys,name:'keys',placeholder:'/db/t100/\n/db/t200/'}})}
+    <section class="template"><div class="line"><strong id="pool-plan"></strong>${snow('tag',{text:'Raft'})}</div>
     <small>${t.accessHint}</small></section>`,
     t.createPool, data => submit({name:data.name, replicas:Number(data.replicas), split_keys:keys()}));
   $('button[type="submit"]', form).disabled = !available;

@@ -1,5 +1,5 @@
-import { duration, locale, stepMessage, t, when } from './i18n.js';
-import { button, esc, icon } from './ui.js';
+import { duration, errorAddress, locale, stepMessage, t, when } from './i18n.js';
+import { badge, button, esc, icon, snow } from './ui.js';
 
 function operationLabel(op) {
   const labels = op.error ? t.failed : op.finished_at_ms ? t.completed : t.executing;
@@ -23,25 +23,28 @@ export function progress(c) {
   const op = c.deployment;
   const active = op.action && !op.finished_at_ms;
   const level = op.error ? 'error' : !op.action || active ? 'info' : 'success';
-  const glyph = op.error ? 'alert' : !op.action || active ? 'clock' : 'circle';
   const label = op.action ? operationLabel(op) : t.recent;
   const detail = op.action ? summary(op) : c.state === 'draft' ? t.reserved : t.idle;
   return `<section class="panel progress ${level}" aria-label="${t.recent}">
-    <i>${icon(glyph)}</i>
-    <div><h2 role="status">${esc(label)}</h2>${op.action ? `<small>${elapsed(op)}</small>` : ''}</div>
+    <div><h2 role="status">${badge(level,label,true)}</h2>${op.action ? `<small>${elapsed(op)}</small>` : ''}</div>
     <p title="${esc(detail)}">${esc(detail)}</p>
-    ${op.action ? button('operation',t.viewDetails,null,'link') : ''}
+    ${op.action ? button('operation',t.viewDetails,null,'secondary') : ''}
   </section>`;
 }
 
 function failure(op) {
   if (!op.error) return '';
   const step = op.steps.at(-1);
-  if (step?.kind !== 'start') return `<p class="alert">${icon('alert')}${esc(op.error)}</p>`;
+  const bootstrap = step?.kind === 'bootstrap';
+  if (!bootstrap && step?.kind !== 'start') return `<p class="alert">${icon('alert')}${esc(op.error)}</p>`;
+  const title = bootstrap
+    ? [t.bootstrapFailed,errorAddress(op.error)].filter(Boolean).join(' · ')
+    : t.startupFailed(step.instance);
+  const hint = bootstrap ? t.checkAgent : op.output ? t.inspectOutput : t.noOutput;
   return `<div class="failure">
-    <strong>${icon('alert')} ${esc(t.startupFailed(step.instance))}</strong>
-    <p>${op.output ? t.inspectOutput : t.noOutput}</p>
-    <details><summary>${icon('right')} ${t.originalError}</summary><p>${esc(op.error)}</p></details>
+    <strong>${icon('alert')} ${esc(title)}</strong>
+    <p>${hint}</p>
+    ${snow('disclosure',{label:t.originalError,text:op.error})}
   </div>`;
 }
 
@@ -55,7 +58,7 @@ export function operationDetails(cluster, op) {
     return `<li class="step-${glyph}">${icon(glyph)}${esc(stepMessage(step))}<code>${seconds} s</code></li>`;
   }).join('');
   return `<div class="operation-head">
-      <span class="badge ${level}"><i></i>${esc(operationLabel(op))}</span>
+      ${badge(level,operationLabel(op))}
       <code>${esc(cluster)}${op.instance ? ' / ' + esc(op.instance) : ''}</code><small>${elapsed(op)}</small>
     </div>
     <small class="operation-time">${when(op.started_at_ms,'medium')} – ${op.finished_at_ms ? when(op.finished_at_ms,'medium') : t.working}</small>
@@ -89,8 +92,7 @@ function description(event) {
 }
 
 function levelLabel(level) {
-  const glyph = {error:'alert',warning:'alert',info:'info',success:'circle'}[level];
-  return `<span class="level ${level}">${icon(glyph)}${t.eventLevels[level]}</span>`;
+  return badge(level,t.eventLevels[level]);
 }
 
 export function eventDetails(name, event) {
@@ -121,6 +123,6 @@ export function eventTable(name, events) {
           data-key="${esc((target + ' ' + message).toLowerCase())}">
         <td title="${when(event.time_ms,'medium')}"><code>${stamp}</code></td>
         <td>${levelLabel(event.level)}</td><td><code>${esc(target)}</code></td>
-        <td><button data-action="event" data-id="${event.id}">${esc(message)}</button></td><td>${icon('right')}</td></tr>`;
+        <td>${button('event',message,null,'link','',event.id)}</td><td>${icon('right')}</td></tr>`;
     }).join('')}</tbody></table></div>`;
 }

@@ -17,9 +17,9 @@
   <path d="M320 47V63M92 79V71Q92 63 100 63H540Q548 63 548 71V82M244 63V79M396 63V79"
         stroke="#539c9b" stroke-width="2" fill="none"/>
   <rect x="246" y="10" width="148" height="40" rx="9" fill="#142d3a"/>
-  <path d="m268 24 13-6 13 6-13 6z" fill="#62e0be"/>
-  <path d="m268 27 12 6v12l-12-6z" fill="#14a88c"/>
-  <path d="m282 33 12-6v9l-12 6z" fill="#bef8e6"/>
+  <path d="m268 24 13-6 13 6-13 6z" fill="#fff"/>
+  <path d="m268 27 12 6v12l-12-6z" fill="#808080"/>
+  <path d="m282 33 12-6v9l-12 6z" fill="#ccc"/>
   <text x="339" y="31" dominant-baseline="central" fill="white">Yama</text>
   <use xlink:href="#asura" x="92"/>
   <use xlink:href="#asura" x="244"/>
