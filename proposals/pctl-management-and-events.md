@@ -1,117 +1,204 @@
 # pctl 守护进程、管理数据库与控制面事件
 
-> **待评审，尚未实现。** 讨论基线为 Pain `77b6afe`。本文描述目标架构和数据模型。新增命令和配置分批交付，文末列出每个 PR 的验收条件。
+管理员在 Rinne 或 CLI 中批量准备机器，为它们分配角色，再部署集群。每台目标机运行一个 `pctl-daemon`，同一管理端的多个集群可以复用它。只用远程机器时，管理机可以不运行 daemon。
 
-> **实现进展**　[部署文档](../docs/cn/deployment.md#管理-daemon)记录当前管控路径。浏览器只连接 `rinne`。`rinne` 和 `pctl` 在进程内共用 [pctl-control](../pctl/src/management.rs)，分别通过 HTTP 直连目标机的 `pctl-daemon`。本机和远端使用同一套[节点接口](../pctl/daemon/src/server.rs)。纯远程部署允许管理机没有 daemon，后文拟议的事件汇总任务仍需确定由谁持续运行。
+| 进度 | 范围 |
+| --- | --- |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[管理数据库](#管理库的数据模型)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
 
-管理员批量添加机器，完成准备后分配角色，再部署集群。随后即使停掉 Web，Yama 仍能把 `asura-2` 心跳超时和恢复的两次变化交给本机 pctl daemon。管理员可在命令行查询，重新打开 Rinne 也能看到同一段历史。即使事件都丢了，仍能查服务日志、向 Yama 核实当前状态、从 pctl 查询部署操作的结果。
+事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开控制台，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
-建议先确定四件事。
+## 一台机器一个 daemon
 
-- **先准备机器，再配置角色。** 批量输入后一次确认，所有目标机通过检查并运行 daemon 才能继续。Web 独立启停。
-- **只记录控制面变化。** I/O 路径不构造、不入队、不发送事件。控制面保留诊断日志，使用 OpenTelemetry（OTel）后台线程向本机 daemon 发送事件。
-- **Web 与 CLI 共用一个数据库。** 默认 SQLite，可选 MySQL 或 PostgreSQL。事件单独存表，直接用 SQL 筛选、分页和清理。默认保留 7 天，可以改成 3 天、30 天或更久。
-- **允许丢事件。** 配置、操作进度和结果先独立提交。事件写入失败或历史被清理，都不改变管理命令的结果。
+每台机器固定一个普通 Linux 部署账号，安装无需 root。管理机也可以部署 Pain。勾选「使用本机」后，本机和远端通过相同的节点接口执行安装、启停、改参和日志读取。下文的 Agent 指远程机器上的 `pctl-daemon`。
+
+例如 `dev` 和 `test` 都在 `node02` 上运行 `oni-1`，分别监听 8102 和 8103。它们共用 daemon，按 `deployment_id` 在 `nodes/` 下隔离程序、数据和日志。停止或删除 `dev` 时，`test` 和 daemon 继续运行。daemon 不参与存储 I/O，也不自动重启退出的 Pain 实例。
+
+| 标识 | 谁保存 | 生命周期 |
+| --- | --- | --- |
+| `manager_id` | 管理机的 `$PCTL_HOME/catalog-id.json` 和各目标机的登记记录。拟议的 `catalog.catalog_id` 沿用这个值 | 标识管理目录，更换 Web 地址或重启管理程序时保留 |
+| `machine_id` | 目标机首次登记时生成 UUID，管理端保存对应关系 | 重启、升级或加入同一管理端的其他集群时复用 |
+| `deployment_id` | 管理端创建集群配置时分配 UUID，目标机据此定位部署目录 | 编辑、扩容和重启时保留，复制或同名重建时重新分配 |
+
+管理端将[准备结果](../pctl/src/machine.rs)保存在 `$PCTL_HOME/machines/<IPv4>/prepared.json`。每台机器只登记一个服务 IPv4 地址，并固定部署方式和 daemon 端口。另一张网卡返回同一个 `machine_id` 时，管理端拒绝重复登记，提示使用原地址。删除最后一个集群也保留登记。
+
+### 目标机如何防止重复安装和启动
+
+- **停机后核对归属。** [机器登记](../pctl/src/host.rs)保存在部署账号的 `~/deployment/pain/machine/owner.json`，包含机器 ID、管理端 ID、工作目录和监听地址。主目录取自系统账号记录，原账号修改 `HOME` 或 `PCTL_HOME` 仍会核对同一份登记。自动安装的 Agent 使用 `~/deployment/pain/machine/agent/`，换端口不会另建安装目录。机器之间不得共享或复制登记。
+- **运行时跨账号互斥。** daemon 独占绑定 [Linux 抽象 Unix 域套接字](https://man7.org/linux/man-pages/man7/unix.7.html) `@pain.pctl.daemon`。`@` 表示开头的空字节。该套接字只用于互斥，进程退出时释放。范围是一个 [Linux 网络命名空间](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)，共享宿主网络的容器也会竞争同一个名字。停机后依赖原部署账号核对归属，不支持换账号接管。
+
+[启动流程](../pctl/src/service.rs)先核对工作目录、设置和已有进程，匹配的健康进程直接复用。新进程在[绑定互斥套接字和 TCP 监听地址](../pctl/daemon/src/server.rs)后，锁定登记目录、复核身份并原子写入首次登记，再对外提供服务。绑定失败保留原进程和登记。管理端从健康检查中核对两个 ID，节点操作也携带这两个 ID。身份不符时拒绝操作，避免地址复用后操作落到另一台机器。
 
 ## 第一步如何准备机器
 
-保留 Rinne 的[机器、角色两步流程](../pctl/web/assets/deployment.js)。现在「添加机器」每次只加一行，「下一步」只切换表单，[远程安装](../pctl/src/agent.rs)要等到部署或扩容。建议第一步改为批量输入和准备，第二步沿用现有角色配置。用户在分配角色前就能发现 SSH、端口、版本和机器归属问题。
+Rinne 的[创建集群向导](../pctl/web/assets/deployment.js)先准备机器，全部就绪后才进入角色配置。准备会启动 daemon，必要时通过免密 SSH 安装或升级远程 Agent。此步不分配集群号，不启动 Yama、Asura 或 Oni。
 
 ### 批量输入与预览
 
-本机单独勾选。远程机器共用一个输入框，可粘贴多行清单，按换行、逗号或空白分隔。单台也用同一入口。默认 daemon 端口为 8080，行内端口覆盖默认值，范围表达式末尾的端口作用于整段。
+在「远程机器列表」中粘贴内网 IPv4 地址或主机名，用换行、逗号或空格分隔。默认端口为 8080，显式端口覆盖默认值。勾选「使用本机」可把管理机加入部署。
 
-| 示例 | 展开结果 |
+| Rinne 输入 | 展开结果 |
 | --- | --- |
 | `10.0.0.12-14` | 按顺序加入末段 12、13、14，共三台 |
 | `node[01-03]:8181` | `node01` 至 `node03`，保留前导零，均用 8181 端口 |
 | `node07, 10.0.0.25:8081` | 两台，分别使用默认端口和 8081 |
 
-输入时在本地展开预览，显示台数、顺序和异常。完全相同的条目保留首次出现的位置并提示重复。逆序、越界、端口无效或超过[现有 96 台上限](../pctl/src/model.rs)时定位到原输入，先限制展开规模再分配内存。本机也占一个名额。模板按机器顺序分配角色，禁止按地址或完成顺序重排。
+[预览](../pctl/web/assets/machines.js)调用管理端的 `POST /api/v1/machines/preview`，与 CLI 共用[范围解析](../pctl/src/machine_list.rs)。预览不查 DNS、不连接目标机。相同主机和端口只保留首次出现的位置，部署方式或端口冲突时提示修改。含本机和已有机器最多 96 台。模板按预览顺序分配角色，扩容保留已有机器的位置。
 
-沿用 Rinne 的步骤条与主操作样式。一个多行输入框配一份紧凑预览，地址用等宽字体，端口和状态对齐。批量准备时复用这份列表更新进度，异常行显示原因与可执行的下一步，保留滚动位置和键盘焦点。窄屏将原因放在地址下方，状态同时用图标和文字表达。
-
-### 「准备机器并继续」
-
-主按钮旁说明「将在本机启动 pctl daemon，必要时通过 SSH 在远端安装或启动 daemon。此步不会部署 Pain 服务。」编辑、粘贴和预览均不建立 SSH 连接。**所有目标机就绪后自动进入第二步，没有跳过入口。**
-
-1. 管理机先解析整批主机名，固定本次使用的 IPv4 地址，校验网络、地址重复、已有归属记录和端口冲突。不同名称指向同一地址时列出冲突行，用户修正后继续。整批输入合法后再改动目标机。
-2. 确保管理机的 daemon 已运行。远端按机器限并发准备，先探测健康、归属和构建。同一管理端的同构建进程直接复用，缺失时通过免密 SSH 安装，已停止时启动。健康复查通过后逐台登记，包含暂未分配角色的机器。
-3. 机器行原位显示检查、安装、启动和结果，批次显示完成数与总数。失败时保留输入、顺序和成功项，支持只看异常、修正地址、移除误填项和「重试失败项」。修正后只准备新增或变化的目标。已有集群扩容时锁定原有机器。
-4. 返回上一步保留结果。放弃配置时保留已启动的 daemon，其他集群可能复用它。准备阶段不分配集群号、不启动 Yama、Asura 或 Oni。保存配置时核对机器清单，实际部署、启动和扩容前再次检查目标机。
-
-端口被其他程序占用、归属无法核实或属于其他管理端时禁止覆盖。构建不一致时沿用[升级影响确认](../pctl/web/assets/forms.js)，列出管理端 ID、目标构建和涉及的机器，确认后才升级。升级只替换程序和设置，部署目录保留原位。SSH 超时后重试先探测实际状态，避免重复安装。
-
-**系统级配置留在这个步骤扩展。** 首版只准备 daemon。以后可在此读取机器检查项。修改内核参数等整机设置前，逐机列出当前值、目标值、受影响集群、是否需要重启和恢复办法。另行确认、执行并回读验证，必要项未通过时继续阻止进入角色配置。
-
-CLI 与 Web 使用同一套准备逻辑。拟增加 `pctl machine prepare` 供脚本单独准备，`cluster create`、`edit`、`copy` 和 `scale` 自动检查并补齐，不能绕过。CLI 的 `--machine` 沿用无端口表示本机的语义，远端批量表达式带端口并用引号保护。与今天只保存草稿的行为相比，首次创建可能安装 daemon，命令帮助和发布说明需显式告知。
+CLI 可用 `pctl machine prepare` 单独准备机器。`--machine` 可重复，无端口表示本机，远程地址和范围须带端口。为避免 Shell 展开方括号，范围表达式加引号。
 
 ```bash
 pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080' --machine 'node[01-03]:8181'
 ```
 
+### 「准备机器并继续」
+
+1. 管理端解析整批主机名，固定本次使用的 IPv4 地址，检查网络、重复地址、预留端口和已有登记。多个名称指向同一地址时，先修正清单。
+2. 选中本机时启动或复用本机 daemon。对远程目标并发执行[探测和检查](../pctl/src/agent.rs)，按输入顺序核对结果。升级需要确认。
+3. 逐机保存准备结果，包括尚未分配角色的机器。Rinne 可筛选异常，在[浮窗](../pctl/web/snow/MachineIssue.svelte)中查看原因和原始错误，重试失败项时保留成功项。CLI 部分失败时返回非零退出码，`error.machines` 中保留各机结果和可选的 `issue`。
+4. 返回上一步保留结果，放弃向导也保留已启动的 daemon。创建、编辑或复制草稿时仍会准备目标机。部署、启动和扩容前再次核对。
+
+| 远程检查结果 | 处理方式 |
+| --- | --- |
+| 健康、机器 ID 与归属匹配、构建相同 | 直接复用 |
+| 连接被拒绝 | 通过免密 SSH 核对固定目录和登记。首次安装只下发 `pctl-daemon`，已停止的同构建 Agent 从原目录启动 |
+| 构建不同，归属和自动安装目录可核实 | 进入[升级确认](#已登记机器如何升级-daemon)，确认并通过健康检查后继续 |
+| 其他服务占用端口、身份不明、地址或原目录冲突 | 保留原进程和文件。已有登记时核对原地址、端口和部署账号。仅首次安装可另选空闲端口 |
+
+**后续扩展。** 整机检查和内核参数调整留在机器准备阶段另行设计。修改前需列出当前值、目标值、受影响集群、重启要求和恢复方法，确认后执行并回读验证。
+
 ## 进程和数据流
 
 ```text
-Yama 状态变化 → 服务日志
-             → OTel 后台线程 → 本机 daemon → 管理端 daemon → events
-pctl 管理操作 → 保存操作和步骤 → 单独追加操作摘要 → events
-
-Rinne → pctl Web ─┐
-                  ├→ 共享管理逻辑 → 管理库
-本机 pctl CLI ────┘
+浏览器 ──HTTP──▶ rinne ─┐
+                        ├─ pctl-control（进程内）──HTTP──▶ 各机 pctl-daemon ──▶ 本机 Pain 进程
+终端或脚本 ────▶ pctl ──┘
 ```
+
+### 三个独立的可执行文件
+
+[管控工作区](../pctl/Cargo.toml)提供三个程序，`./z.py install management` 将它们装到同一个 `bin/` 目录。只有构建 `rinne` 需要 [Node.js 和 npm](../pctl/web/build.rs)。
+
+| 程序 | 部署位置 | 职责 |
+| --- | --- | --- |
+| [`pctl`](../pctl/cli/src/main.rs) | 管理机 | CLI、JSON 输出、管理本机 daemon 和 Web 服务 |
+| [`rinne`](../pctl/web/src/main.rs) | 需要 Web 的管理机 | 内嵌控制台页面，提供浏览器使用的 HTTP 管理 API |
+| [`pctl-daemon`](../pctl/daemon/src/main.rs) | 各目标机 | 核对节点请求，在本机执行操作。远程机器无需安装 CLI 或 Rinne |
 
 ### daemon 和 Web 独立启停
 
-当前[控制台和远程 Agent 共用 `web serve`](../pctl/src/web.rs)，[机器归属还取决于控制台地址](../pctl/src/node.rs)。建议保留一个 pctl 可执行文件，分开进程、监听地址、状态目录和生命周期。
+[`pctl web start`](../pctl/src/web.rs) 启动同目录的 `rinne`。`pctl daemon start` 单独启动[本机 daemon](../pctl/src/daemon.rs)。两者各有设置、锁、PID 和日志。停止 Web 后 CLI 可继续管理集群。停止某台机器的 daemon 会中断该机的管理操作，已运行的 Pain 进程继续工作。
 
-| 进程 | 何时启动 | 职责 |
-| --- | --- | --- |
-| 管理机 daemon | `pctl daemon start`，或准备机器、部署、启动、扩容时自动确保运行 | 本机后台任务、接收事件、拉取远端事件和清理历史。无需开放 Web 端口 |
-| 远程 daemon（Agent） | 准备远程机器时安装并启动，后续检查时复用 | 管理网上只提供健康检查和本机节点接口。本地接收事件，按 `deployment_id` 隔离实例，不连接数据库 |
-| Rinne Web | 管理机显式执行 `pctl web start` | 面向浏览器提供页面和管理 API。单独停掉 Web 不影响 daemon、Pain 进程或事件采集 |
-
-`pctl daemon status/stop` 和 `pctl web status/stop` 分别检查和停止各自进程。各用独立的锁、PID、日志和设置，启动时校验可执行文件、启动参数及管理目录。重复启动复用健康进程。`web start` 不能给远程 Agent 打开管理控制台。停止 daemon 不停止 Pain，停止 Agent 后对应实例显示为未知。只读查询不自动拉起服务。
-
-管理目录首次初始化分配一个稳定的 `catalog_id`，后续写入管理库。Agent 在本机持久保存这个归属标识，用于健康探测和节点请求核对。更换管理端 Web 地址不需要重装 Agent。归属标识不提供身份认证。Agent 限受信管理网访问，拒绝浏览器跨站请求，Web 保留现有 Host 和 Origin 检查。只有管理机访问数据库，工作节点无需反向连接管理端。
+本机 daemon 默认监听回环地址上的空闲端口，Pain 服务使用机器清单中的地址。仅部署远程节点时，管理机保留管理目录和 `manager_id` 即可，准备远端不会自动启动管理机 daemon。
 
 ### Web 和 CLI 共用管理逻辑
 
-目前 [Rinne 的 HTTP 处理器](../pctl/web/src/api.rs)会为集群管理请求启动 `pctl --json` 子进程。[集群配置](../pctl/src/store.rs)、[最近操作](../pctl/src/lifecycle.rs)和[事件历史](../pctl/src/events.rs)分散在 TOML 和 JSON 文件中。心跳变化要等到查询集群状态时才记录，两次查询之间的短暂故障容易遗漏。
+[Rinne 的 HTTP 处理器](../pctl/web/src/api.rs)和 CLI 直接调用 [`pctl-control`](../pctl/src/management.rs)，共用校验、确认、执行和错误处理。两者通过[同一 HTTP 客户端](../pctl/src/node.rs)访问本机或远程 daemon。浏览器只访问 Rinne，节点请求无需经由管理机 daemon 转发。
 
-目标是把集群、部署、参数和事件逻辑提取为 Rust 库。CLI 解析参数，Rinne 解析 HTTP 请求，两者调用同一组方法，共用校验、风险确认、错误码和事务。调用 `sad`、启停进程等阻塞操作放入有并发上限的后台任务。浏览器断开不取消已接受的操作。
+Rinne 限制并发管理任务数，将阻塞操作交给 `spawn_blocking` 执行。浏览器断开连接后，已开始的任务继续执行。
 
-管理机上每个 `PCTL_HOME` 对应一个独立的库。允许同机 CLI、daemon 和 Web 并发使用，首版不支持多台管理机共管一个库。管理端 daemon 停止后，CLI 仍可读取已保存的历史，期间的运行事件允许缺失。
+`manager_id` 和 `machine_id` 用来核对归属。当前接口未提供身份认证，仅在受信管理网中使用。远程节点无需反向连接管理机，也不持有管理库凭据。
+
+## 版本管理与发布策略
+
+**`pctl` 跟随管控系统发布，`sad` 跟随 Pain 核心发布。** 当前三个管控程序已共用 [Cargo 工作区版本](../pctl/Cargo.toml)，可单独构建和安装。[发布流程](../.github/workflows/release.yml)目前只上传核心部署包和校验文件。下表的标签、管控发布清单和按发布线选择产物属于后续方案。
+
+| 发布线 | 版本来源 | 拟用标签示例 | 发布内容 |
+| --- | --- | --- | --- |
+| Pain 核心 | [`src/pain-core.json`](../src/pain-core.json) 的 `version` | `core-v1.2.0` | [核心部署包](../scripts/package_core.sh)含 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad` |
+| Pain 管控 | `pctl/Cargo.toml` 的 `workspace.package.version` | `control-v0.8.0` | `pctl`、`rinne`、`pctl-daemon` 和 `pain-control.json` |
+
+两条发布线各自递增版本。发布流程按标签前缀选择产物，核对标签与版本来源，只上传对应文件和 SHA-256 校验值。版本不符时终止发布。集群部署只接受核心包。
+
+### 管控发布与单个程序升级
+
+每次管控发布按平台生成一份 `pain-control.json`，记录整包发布版本、支持的 `management_api`，以及每个程序的构建版本和文件 SHA-256。首次发布构建三个程序。之后只重建受影响的程序，共享代码变更时包括使用它的所有程序。其余文件从同平台上次发布中原样复用，核对摘要并保留原构建信息。
+
+例如 `control-v0.8.1` 只修复 Rinne 页面。清单中 `rinne` 来自 0.8.1，`pctl` 和 `pctl-daemon` 沿用 0.8.0 的文件。等进行中的管理操作完成，执行 `pctl web stop`，校验并替换 `rinne`，再执行 `pctl web start`。daemon 摘要未变，远端无需上传或重启。只改 CLI 时只替换 `pctl`。
+
+[`pctl --json version`](../pctl/cli/src/main.rs)、[Web 版本接口](../pctl/web/src/api.rs)和 [daemon 健康接口](../pctl/daemon/src/server.rs)报告各自实际运行文件的版本和摘要。上例中 CLI 仍报告 0.8.0，Web 报告 0.8.1。共享接口或存储格式发生不兼容变更时，配套更新所有受影响的程序。
+
+### 核心与管控如何配套
+
+[核心适配层](../pctl/src/core.rs)通过 `management_api` 校验核心包。每个管控版本只支持一个值，核心启动参数、`sad` 命令或输出发生不兼容变更时递增该值。它独立于两条发布线的版本号和 CLI JSON 的 `api_version`。
+
+首次部署锁定核心包，后续操作使用该部署 `bin/` 下配套的 `sad`，扩容沿用同一份[核心程序副本](../pctl/src/package.rs)。更换默认核心包或更新管控程序不会改变已有集群的核心版本。
+
+拟在管控升级前用目标包支持的 `management_api` 核对受影响集群已锁定的值。冲突时列出集群、所需值和支持值，阻止单独升级并提示配套更新。不保留旧接口。核心升级和历史数据迁移另行设计。
+
+## 已登记机器如何升级 daemon
+
+升级以机器为单位。例如 `dev` 和 `test` 共用 `node02`，只需切换一次 daemon。重启期间两个集群在该机的管理操作短暂不可用，事件可能丢失。保留机器登记、监听地址和部署目录，Yama、Asura、Oni 的进程、程序和数据不动。
+
+### 当前支持的升级路径
+
+- **远程 Agent。** 准备机器、保存草稿、部署、启动或扩容时，管理端将同目录的 `pctl-daemon` 与目标机上的程序按 SHA-256 比较。运行中的 Agent 使用健康接口报告的构建，已停机时通过 SSH 核对安装文件。同版本不同摘要也须[确认升级](../docs/cn/deployment.md#升级远程-pctl-daemon)。只有归属和自动安装目录均能核实的机器才可替换。
+- **管理机上的 daemon。** 直接运行管理包内的 `pctl-daemon`。更新该文件后，用 `pctl daemon stop` 和 `pctl daemon start` 重启已运行的本机 daemon。纯远程部署无需借此启动管理机 daemon。
+
+[升级流程](../pctl/src/agent.rs)按原请求、管理端、升级清单和构建生成确认值。CLI 收到 `confirmation_required` 且 `error.impact.kind` 为 `upgrade_agents` 时，先核对 `error.impact.agents` 和目标构建，再给原命令追加 `--confirm` 和 `error.confirm` 的值。Rinne 在[确认窗口](../pctl/web/assets/forms.js)展示影响范围。清单或构建变化后须重新确认。
+
+远程安装目录下的 `backups/upgrade-*/` 保留旧程序和 `settings.json`。切换失败时尝试恢复该机原程序、配置和启停状态，保留其他机器已经完成的升级。`machine prepare` 在逐机结果中返回 `backup` 路径。准备成功要求 daemon 已启动并通过健康检查。
+
+### 选择机器和确认影响
+
+**以下为拟议接口。** 目标是允许直接升级已登记的机器，包括尚未分配给集群的机器。无需借助部署或启停集群触发升级。
+
+```bash
+pctl --json machine list
+pctl --json machine upgrade node01 node02
+pctl --json machine upgrade --all
+pctl --json daemon upgrade
+```
+
+- Rinne 和 `machine list` 展示部署方式、在线状态、当前与目标构建、关联集群。只读查询使用健康接口，无法核实时显示未知，不发起 SSH 或重启。
+- `machine upgrade` 按主机名或 IP 匹配已登记的远程机器，按 `machine_id` 去重。`--all` 包含全部已登记的远程 Agent。管理机 daemon 由 `daemon upgrade` 单独升级。
+- 复用准备时的确认流程。按机器列出当前和目标版本、摘要、是否重启以及所有受影响的集群。跳过相同构建。确认后重新核对机器身份、启停状态和清单。无法验证归属时保留原进程和文件。
+- 单独升级保留原启停状态。已停止的 daemon 只替换和校验文件，下一次准备机器时再启动。本机升级也要在切换前保留旧程序，目标构建与运行副本分开存放。
+
+### 逐机执行和恢复
+
+1. **复查。** 按 `machine_id` 加锁，与所有关联集群的部署、扩容、启停和改参互斥。冲突时报告机器忙和涉及的集群。锁定目标机目录，核对登记、进程和原构建。远程机器通过固定部署账号免密 SSH 执行，本机省去 SSH。
+2. **暂存。** 在原目录暂存新文件，核对确认过的摘要，验证它能读取本机配置。备份旧程序和设置。这些步骤失败时保持旧进程运行。
+3. **切换。** 只停止已核实的 daemon，原子替换程序。对原先运行的 daemon，在同一把目录锁下按原设置重启，核验健康、机器 ID、管理端 ID 和新构建。
+4. **恢复。** 切换失败时恢复备份和原启停状态，分别报告升级和恢复结果。恢复失败时保留备份并给出路径和原始错误。SSH 中断或超时后先核实实际状态，无法核实时标为未知，禁止盲目重装或回滚。
+
+批量执行限制并发，逐机返回进度、实际构建、结果和备份路径。重试只重新检查失败或未知的机器。每个关联部署各记一条结果事件。未加入集群的机器直接返回结果，无需创建部署。
 
 ## 哪些数据进库
 
+目前[集群配置](../pctl/src/store.rs)、[最近操作](../pctl/src/lifecycle.rs)和[事件历史](../pctl/src/events.rs)保存在 TOML 和 JSON 文件中。`events.json` 每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
+
+**以下为管理库和事件管道的设计，尚未接入产品。** 每个 `PCTL_HOME` 对应一个管理库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。该机上的 Rinne、CLI 和事件汇总进程可并发访问。
+
+管理操作先提交结果，再尝试追加事件。事件写入失败或历史过期不改变操作结果。
+
 | 数据 | 负责方 | 保存和读取方式 |
 | --- | --- | --- |
-| 已准备的机器、集群号分配进度、配置、机器顺序、实例端口、模板和参数覆盖 | pctl 管理库 | Web 与 CLI 读写同一份数据。Agent 只接收已提交的配置版本 |
+| 已准备的机器、集群号分配进度、配置、机器顺序、实例端口、模板和参数覆盖 | pctl 管理库 | Rinne 和 CLI 读写同一份数据。各机 daemon 只接收已提交的配置版本 |
 | 部署包、已选核心版本 | pctl 管理库和管理机 | 库内保存包摘要、版本和引用关系。程序文件留在本机，分发前核对内容 |
 | 部署、扩容、启停等操作及步骤 | pctl 管理库 | 先保存操作和目标，再执行。详情直接查操作记录 |
 | 成员、心跳、Pool、分片、Leader、登记盘号 | Yama | 通过 `sad` 查询。查询失败时标为未知，不从事件推断 |
-| 实际进程、运行参数、日志 | 实例所在机器 | 由本机执行器或 Agent 核验和读取。保留 `pid.json`、服务日志和 `stdout.log` |
+| 实际进程、运行参数、日志 | 实例所在机器 | 由目标机的 daemon 核验和读取。保留 `pid.json`、服务日志和 `stdout.log` |
 | 控制面事件、管理操作摘要 | pctl 管理库 | 按部署查询，按接收时间清理。摘要可引用操作 ID，详细步骤独立保存 |
 
-Web 监听设置、数据库连接配置、Agent 归属和本地程序目录仍随机器保存。`yama.servers` 和 Prometheus 的 `targets.json` 从已提交的配置生成。Yama 的目录、Asura 的 Raft 数据和 Oni 的副本继续由各服务维护。
+Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 设置和程序目录仍随目标机保存。`yama.servers` 和 Prometheus 的 `targets.json` 从已提交的配置生成。Yama 的目录、Asura 的 Raft 数据和 Oni 的副本继续由各服务维护。
 
 ## 管理库的数据模型
 
-沿用 [Cluster](../pctl/src/model.rs) 的两个编号。`cluster_id` 是进入 Pain 对象 ID 的非零 32 位集群号。`deployment_id` 是 pctl 创建的 UUID，也是管理表的关联键和远程工作目录的标识。编辑、扩容和重启保留两者，复制配置与同名重建都分配新值。
+沿用 [Cluster](../pctl/src/model.rs) 的两个编号。`cluster_id` 是进入 Pain 对象 ID 的非零 32 位集群号。`deployment_id` 是 pctl 创建的 UUID，也是管理表的关联键和各机部署目录的标识。编辑、扩容和重启保留两者，复制配置与同名重建都分配新值。
 
-管理库共十张表。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
+拟建十张表。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
 
 | 表 | 主要字段 | 约束和用途 |
 | --- | --- | --- |
-| `catalog` | `slot, catalog_id, last_cluster_id` | 主键 `slot` 固定为 1。管理目录持有匹配的库标识，避免误连空库后重新编号 |
-| `packages` | `sha256, name, version, management_api` | 压缩包摘要为主键，同内容只导入一次 |
+| `catalog` | `slot, catalog_id, last_cluster_id` | 主键 `slot` 固定为 1。`catalog_id` 必须与管理目录的 `manager_id` 一致，避免误连空库后重新编号 |
+| `packages` | `sha256, name, version, management_api` | 只记录核心部署包。压缩包摘要为主键，同内容只导入一次 |
 | `templates` | `name, roles_json, flags_json` | 名称为主键，角色数量按机器顺序保存 |
 | `clusters` | `deployment_id, cluster_id, name, revision, phase, created_ms, tracing`，包引用、锁定版本及角色参数 | 部署 ID 为主键，集群号和名称分别唯一。可选的 `package_sha256` 引用 `packages` |
-| `machines` | `host, pctl_port, prepared_ms` | 管理库内以固定 IPv4 地址为主键。端口为空表示本机。最近一次准备成功的时间只作记录，不代表当前在线 |
-| `cluster_machines` | `deployment_id, host, position` | 主键为部署和地址，部署内位置唯一。`host` 引用 `machines`，不同集群可复用同一机器 |
-| `instances` | `deployment_id, instance_id, role, host, port, overrides_json` | 主键为部署和实例名，组合外键指向本部署的机器。`(host, port)` 全库唯一 |
+| `machines` | `machine_id, host, pctl_port, prepared_ms` | 以目标机返回的 `machine_id` 为主键，固定 IPv4 地址 `host` 唯一。端口为空表示本机。最近一次准备成功的时间不代表当前在线 |
+| `cluster_machines` | `deployment_id, machine_id, position` | 主键为部署和机器 ID，部署内位置唯一。`machine_id` 引用 `machines`，不同集群可复用同一机器 |
+| `instances` | `deployment_id, instance_id, role, machine_id, port, overrides_json` | 主键为部署和实例名，组合外键指向本部署的机器。`(machine_id, port)` 全库唯一 |
 | `operations` | `operation_id, deployment_id, revision, action, instance_id, error_code, output_tail` 及执行结果 | 操作 UUID 为主键。按 `(deployment_id, started_ms, operation_id)` 建索引 |
 | `operation_steps` | `operation_id, step_no, kind, instance_id` 及执行结果 | 主键为操作和步骤序号，外键指向操作 |
 | `events` | `deployment_id, event_id, received_ms, time_ms, level, kind, source, instance_id, object, operation_id, trace_id, span_id, attributes_json, error` | 主键为 `(deployment_id, event_id)`，时间索引为 `(deployment_id, received_ms, event_id)` |
@@ -123,30 +210,30 @@ Web 监听设置、数据库连接配置、Agent 归属和本地程序目录仍�
 ### 配置与编号
 
 1. 创建或复制前，用独立短事务原子递增 `last_cluster_id`，提交后才使用该号。超过 `4294967295` 拒绝创建。保存草稿失败可以留下空号，删除集群也不回收。禁止从当前最大集群号重建计数器。
-2. 准备成功即登记机器，同地址再次准备要核对端口与归属。单台失败不回滚其他机器。保存集群、机器关联、实例和端口预留使用同一事务。删除集群仅解除关联，保留机器及 daemon。实例停机仍占用端口。分配时排除 pctl 监听端口和 Yama 已登记的外部节点地址，启动前由目标机器重新检查端口。
+2. 准备成功即登记机器。再次准备时核对机器 ID、管理端 ID、地址和端口，匹配才更新准备时间。单台失败不回滚其他机器。保存集群、机器关联、实例和端口预留使用同一事务。删除集群仅解除关联，保留机器及 daemon。实例停机仍占用端口。分配时排除 pctl 监听端口和 Yama 已登记的外部节点地址，启动前由目标机器重新检查端口。
 3. 编辑使用 `WHERE deployment_id = ? AND revision = ?` 更新并递增版本。更新行数为零时返回冲突，整个事务回滚。远程预检在事务外进行，提交时重新检查版本和端口。
 4. 模板应用时展开机器布局并复制角色参数。参数按默认值、模板快照、集群角色覆盖、实例持久覆盖的顺序合并。临时改值只影响运行进程。
 
-持久改参时，先核对进程和原值，更新并回读运行值，再提交 `overrides_json` 和新版本。确认提交失败时，在进程和运行值仍匹配的前提下尝试恢复原值。提交结果不明时先查库核对。Agent 只缓存提交后的快照，取消独立写入 `flags.json`。快照同步失败要报告，下一次启动前必须先同步到目标版本。
+持久改参时，先核对进程和原值，更新并回读运行值，再提交 `overrides_json` 和新版本。确认提交失败时，在进程和运行值仍匹配的前提下尝试恢复原值。提交结果不明时先查库核对。各机 daemon 只缓存提交后的快照，取消独立写入 `flags.json`。快照同步失败要报告，下一次启动前必须先同步到目标版本。
 
-删除 `dev` 后新建同名集群，旧 Agent 的事件仍带旧部署 ID。管理端按部署 ID 丢弃旧记录，新部署不能复用旧游标。删除部署时清理其事件、操作和步骤。
+删除 `dev` 后新建同名集群，daemon 队列中尚未拉取的事件仍带旧部署 ID。管理端按部署 ID 丢弃旧记录，新部署不能复用旧游标。删除部署时清理其事件、操作和步骤。
 
 ### 操作和外部副作用
 
 部署阶段为 `draft → pinned → installed`。第一次部署锁定核心版本后进入 `pinned`，待心跳和健康检查通过后进入 `installed`。启动失败保留已锁定的程序和失败记录。删除前核实全部进程已停止并确认风险，进入 `deleting` 后再清理各机目录，全部成功才释放名称与端口。
 
-沿用每个部署一把本机操作锁，覆盖 CLI 和 Web。数据库事务只覆盖短暂的状态变更。一次扩容分为四步。
+管理机为每个部署保留一把操作锁，CLI 和 Rinne 共用。数据库事务只覆盖短暂的状态变更。一次扩容分为四步。
 
 1. 在操作锁内核对 Yama 和远端机器。需要用户确认时先返回影响范围，确认后重新检查。预览不产生失败操作。
 2. 在一个事务里保存新布局、版本和 `running` 操作。提交失败不下发任何配置。
-3. 先记录步骤，再在事务外分发配置、注册并启动新增实例、等待心跳。每步完成后记录结果。Agent 按部署和版本拒绝旧配置，相同版本只接受相同内容。
+3. 先记录步骤，再在事务外分发配置、注册并启动新增实例、等待心跳。每步完成后记录结果。各机 daemon 按部署和版本拒绝旧配置，相同版本只接受相同内容。
 4. 成功或失败写入 `operations`，再尝试记录事件摘要。扩容失败仍保留目标布局，方便补齐缺失实例。
 
-进程退出会释放操作锁。下一次持锁发现遗留的 `running` 操作或步骤时，将它们标为 `interrupted`，再查询 Agent 和 Yama 核实实际结果。超时或缺少事件都不能证明远程操作没有生效。操作中途无法记录进度时，停止下发后续步骤。数据库不可用时拒绝新的管理变更，已经运行的存储服务继续工作。
+进程退出会释放操作锁。下一次持锁发现遗留的 `running` 操作或步骤时，将它们标为 `interrupted`，再查询目标机 daemon 和 Yama 核实实际结果。超时或缺少事件都不能证明远程操作没有生效。操作中途无法记录进度时，停止下发后续步骤。数据库不可用时拒绝新的管理变更，已经运行的存储服务继续工作。
 
 ## 三种数据库如何共用实现
 
-默认在本机 `$PCTL_HOME/pctl.sqlite3` 建库，首次使用无需启动数据库服务。选用外部库时，在管理机的 `$PCTL_HOME/pctl.toml` 中指定连接文件。Web 和 CLI 按同一路径读取。示意配置如下。
+默认在本机 `$PCTL_HOME/pctl.sqlite3` 建库，首次使用无需启动数据库服务。选用外部库时，在管理机的 `$PCTL_HOME/pctl.toml` 中指定连接文件。Rinne 和 CLI 按同一路径读取配置。
 
 ```toml
 [database]
@@ -171,12 +258,12 @@ SQLite 随包提供，选用包含 [WAL-reset 修复](https://www.sqlite.org/wal
 
 ## 哪些变化产生事件
 
-首版只覆盖两类来源。事件量取决于控制面发生了多少变化，与 IOPS 无关。
+首版按控制面状态变化和管理操作结果产生事件，事件量与 IOPS 无关。
 
 | 来源 | 何时发 | 何时不发 |
 | --- | --- | --- |
 | Yama | 成员心跳超时与恢复、Pool 失去就绪与恢复、Oni 上报的未登记盘号集合发生变化 | 正常心跳、相同状态反复上报、查询集群状态 |
-| pctl | 配置变更、部署、扩容、启停、改参、建池和 Agent 升级等操作结果 | 浏览器刷新、步骤轮询、同一次操作的内部重试 |
+| 管理端（CLI 或 Rinne） | 配置变更、部署、扩容、启停、改参、建池和 daemon 升级等操作结果 | 浏览器刷新、步骤轮询、同一次操作的内部重试 |
 
 **I/O 路径不调用事件接口。** Asura 处理文件元数据请求、Oni 读写 Chunk、SDK 发起或重试 RPC 时，即使单次操作失败也不产生事件。请求级诊断沿用日志、指标和 Trace。只有控制面确认成员、Pool 等状态改变时才记录变化。
 
@@ -184,20 +271,31 @@ SQLite 随包提供，选用包含 [WAL-reset 修复](https://www.sqlite.org/wal
 
 ## 事件怎样到达数据库
 
-1. **控制面入队。** 复用已有 [OTel 上下文](../src/base/tracer.cc)，只为控制面事件配置 `LoggerProvider`、`BatchLogRecordProcessor` 和 `OtlpHttpLogRecordExporter`。事件使用带 `EventName` 的 [LogRecord](https://opentelemetry.io/docs/specs/semconv/general/events/)。有活动 Span 时附带追踪标识。关闭 Trace 导出或未部署 Jaeger 时仍能发事件。
-2. **OTel 后台线程发往本机。** pctl [启动受管实例](../pctl/src/core.rs)时注入本机接收地址和部署身份。SDK 后台线程通过 [OTLP/HTTP Protobuf `POST /v1/logs`](https://opentelemetry.io/docs/specs/otlp/) 发往 `127.0.0.1`。本机 pctl 使用稳定的独立回环端口，直接解码。普通日志仍写本机文件。控制面线程无需等待网络或数据库，也无需逐条刷新 OTel 队列。
-3. **管理端汇总。** 管理机上的 pctl 直接调用写库方法。远程 Agent 用有界内存队列暂存，管理端沿用[主动访问 Agent 的方向](../pctl/src/node.rs)，通过新增的 `POST /api/v1/nodes/events/drain` 定期取一批。首版只轮询部署了 Yama 的远程 Agent，同一 Agent 上多个部署共用一次请求。取出即移除，响应丢失不重发。
-4. **单独入库。** Web 和独立 CLI 都在管理操作提交后才写事件摘要。每批按部署拆分。对仍存在且未进入 `deleting` 的部署，在短事务里将 `clusters.last_event_id` 增加本批条数，再用分到的连续编号插入 `events`。没有匹配的部署就丢弃。写入失败时，记录和编号一起回滚。同一部署的写入按批串行，避免小编号晚提交被增量查询漏掉。
+```text
+Yama 状态变化 ─┬→ 本机服务日志
+               └→ OTel 后台线程 ──OTLP/HTTP──▶ 同机 pctl-daemon
 
-低频事件也要及时可见。建议 OTel 批处理定时器先用 250 毫秒，管理端每秒拉取一次，单条事件无需等到攒满一批。这两个值用于首轮验证，端到端延迟还取决于心跳检测、网络、写库和页面刷新。
+管理机上的 daemon → 直接调用批量写入方法 → events
+远程 Agent 的有界队列 → 管理机定期拉取 → 按部署分批写入 events
+CLI 或 Rinne → 提交管理操作和步骤 → 单独追加操作摘要到 events
+```
+
+1. **控制面入队。** 复用已有 [OTel 上下文](../src/base/tracer.cc)，为控制面事件配置 `LoggerProvider`、`BatchLogRecordProcessor` 和 `OtlpHttpLogRecordExporter`。事件使用带 `EventName` 的 [LogRecord](https://opentelemetry.io/docs/specs/semconv/general/events/)。有活动 Span 时附带追踪标识。关闭 Trace 导出或未部署 Jaeger 时仍能发事件。
+2. **后台发送。** daemon 在[启动受管实例](../pctl/src/lifecycle.rs)时注入本机接收地址和部署身份。OTel 后台线程通过 [OTLP/HTTP Protobuf `POST /v1/logs`](https://opentelemetry.io/docs/specs/otlp/) 发送到本机 daemon 独立的回环端口。多个部署共用接收端，按 `deployment_id` 区分。普通日志仍写本机文件。控制面线程无需等待网络或数据库。
+3. **管理端汇总。** Yama 位于管理机时，本机 daemon 直接调用写库方法。远程 Agent 将事件暂存在有界内存队列中。管理端沿用[主动访问节点的方向](../pctl/src/node.rs)，首版只轮询部署了 Yama 的远程机器。拟通过 `POST /api/v1/nodes/events/drain` 每次从一台机器取一批，包含该机多个部署的事件。取出即移除，响应丢失不补发。
+4. **按部署提交。** 管理端将每批事件按部署拆分。对仍存在且未进入 `deleting` 的部署，在短事务里将 `clusters.last_event_id` 增加本批条数，再用分到的连续编号插入 `events`。没有匹配的部署就丢弃。写入失败时，记录和编号一起回滚。同一部署的写入按批串行，避免小编号晚提交被增量查询漏掉。管理操作摘要也使用这个写入方法。
+
+**待定事项**　管理机不运行 daemon 时，由哪个进程负责拉取远程事件和清理历史？实现前需明确该任务的启动和停止方式。纯远程部署仍可省去本机 daemon，关闭 Web 后应能继续采集，同一管理库只运行一个拉取任务。即使采集暂停，CLI 和 Rinne 也能读取已入库的历史。
+
+低频事件也要及时可见。建议首轮验证将 OTel 批处理定时器设为 250 毫秒，管理端每秒拉取一次。端到端延迟还取决于心跳检测、网络、写库和页面刷新。
 
 接收端只接受受管部署和实例，管理端再按来源机器核对。限制请求大小、属性和队列容量，部分拒收按 OTLP 返回拒绝条数。事件只供展示与分析，不能触发管理操作。
 
-**日志兜底，传输尽力而为。** 没有本机接收端时仅保留日志。队列满、导出超时、数据库繁忙时允许丢弃，计数并限频记录。首版不做重试、磁盘补发、共享内存或额外的 Collector。OTLP 接收成功也不保证事件最终入库。
+**日志兜底，传输尽力而为。** 本机接收端不可用、队列满、导出超时或数据库繁忙时允许丢弃，计数并限频记录。首版不做额外重试、磁盘补发、共享内存或独立 Collector。OTLP 接收成功也不保证事件最终入库。
 
 ## 事件历史如何保留
 
-管理机在 `$PCTL_HOME/pctl.toml` 中设置保留天数，与管理库选型无关。
+拟在管理机的 `$PCTL_HOME/pctl.toml` 中设置保留天数，三个数据库后端使用同一配置。
 
 ```toml
 [events]
@@ -206,14 +304,16 @@ retention_days = 7
 
 - 默认 7 天，接受 3、30、90 等正整数，按滚动的 N × 24 小时计算。无效配置报错并禁止清理。服务日志按自己的策略轮转。
 - 用管理端入库时的 `received_ms` 计算保留期。保留节点的 `time_ms` 供排障，迟到记录和节点时钟偏差不影响保留期。
-- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。管理端定期按部署推进 `events_from_ms`，按时间索引分批删除早于下界的行，缩短占用写锁的时间。该下界只前进，延长保留期不会找回已清理的数据。
+- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。汇总任务定期按部署推进 `events_from_ms`，按时间索引分批删除早于下界的行，缩短占用写锁的时间。该下界只前进，延长保留期不会找回已清理的数据。
 - 首版只配置天数。表、索引、事务日志和其他管理数据共用空间，实际容量按数据库监控，无法用事件内容大小准确限制数据库文件大小。
 
 ## 通过 pctl 和 Rinne 查询事件
 
 ### 供自动化工具使用的只读接口
 
-扩展现有的 [`pctl --json cluster events dev`](../pctl/cli/src/main.rs)。分析 agent 在管理机上运行，CLI 按部署 ID 查管理库，无需启动 Web 或联系集群。以下命令分别用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。
+现在可用 [`pctl --json cluster events dev`](../pctl/cli/src/main.rs) 读取最近事件，CLI 的 [`api_version`](../pctl/src/model.rs) 为 1。接入管理库后，分析工具可在管理机上按部署查询，无需启动 Web、连接各机 daemon 或联系 Yama。
+
+**拟议的查询参数**用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。
 
 ```bash
 pctl --json cluster events dev --since 7d --instance asura-2 --level warning --limit 100
@@ -261,7 +361,7 @@ pctl --json cluster events dev --after "$checkpoint"
 
 ### 分页和增量读取
 
-只查一次近 3 天的事件，用 `--since 3d` 即可。需要定期分析时，agent 自己保存一段表示读取进度的字符串，称为检查点（`checkpoint`）。pctl 无需为每个读取者在数据库里记录进度。
+只查一次近 3 天的事件，用 `--since 3d` 即可。需要定期分析时，分析工具在本地保存表示读取进度的字符串，称为检查点（`checkpoint`）。pctl 无需为每个读取者在数据库里记录进度。
 
 例如，开始查询时最新事件是 100 号，符合条件的最新一条是 98 号。翻页期间又写入 101 和 102。用 `--cursor` 翻完本轮，检查点代表已查到 100 号。下次用 `--after` 传回这个检查点，从 101 号开始筛选。查询和保存检查点都不会删除事件，也不影响其他读取者。
 
@@ -270,47 +370,57 @@ pctl --json cluster events dev --after "$checkpoint"
 3. 最后一页返回 `checkpoint`，记录本轮开始时刻和编号上界，即使没有命中记录也推进。空库从 0 开始。处理完全部页面后再保存检查点。下次 `--after` 只取旧上界之后、新上界以内的事件，包括上轮翻页时新写入的记录。指定 `--until` 的历史查询不生成检查点。
 4. 两种令牌都绑定部署 ID 和筛选条件，互斥使用。令牌格式错误返回 `invalid_argument`。同名重建或本轮开始时刻已早于当前保留下界时，续读返回非零退出码和 `error.code = "cursor_expired"`。调用方记录缺口后按时间重新查询，按 `(deployment_id, id)` 去重。
 
-`from_ms` 和 `until_ms` 表示实际查询的时间范围，`null` 表示未指定时间上界。请求超出保留期或翻页时历史被截短，返回 `history_limited = true`。即使为 `false`，也可能有未送达的事件。分析 agent 可用 `cluster show` 核实当前状态，用 `instance logs` 查看诊断信息。
+`from_ms` 和 `until_ms` 表示实际查询的时间范围，`null` 表示未指定时间上界。请求超出保留期或翻页时历史被截短，返回 `history_limited = true`。即使为 `false`，也可能有未送达的事件。分析工具可用 `cluster show` 核实当前状态，用 `instance logs` 查看诊断信息。
 
 ### 字段和 Web 展示
 
-OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` 和 `service.instance.id`。pctl 用它们核对部署、集群号、角色和实例。`EventName` 对应稳定的 `kind`，分片号等动态值放在 `attributes`。按约定接收对象编号、错误码、可选的 `trace_id`、`span_id` 和脱敏错误摘要。排除参数值、凭据和业务数据。只有 pctl 可关联 `operation_id`。
+OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` 和 `service.instance.id`。接收事件的 daemon 用它们核对部署、集群号、角色和实例。`EventName` 对应稳定的 `kind`，分片号等动态值放在 `attributes`。按约定接收对象编号、错误码、可选的 `trace_id`、`span_id` 和脱敏错误摘要。排除参数值、凭据和业务数据。只有管理端可关联 `operation_id`。
 
 `source` 表示报告组件，`object` 表示受影响对象，`instance` 是受影响的受管实例。Yama 在成员事件中附上目标角色和登记地址，管理端据此关联实例，无法匹配时留空。Yama 的成员编号和 pctl 实例名后缀各自分配，不能互相推算。错误与警告映射到 `error` 和 `warning`，恢复和操作成功映射到 `success`，其余为 `info`。
 
-Rinne 通过 `GET /api/v1/clusters/{name}/events` 调用同一查询，复用[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)和[现有筛选](../pctl/web/assets/events.js)。只在事件页可见时[增量刷新](../pctl/web/assets/app.js)，可向前翻页，历史受限时提示用户。按字符串匹配事件 ID，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。
+Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/main.rs)，与 CLI 共用查询逻辑，复用[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)和[现有筛选](../pctl/web/assets/events.js)。只在事件页可见时[增量刷新](../pctl/web/assets/app.js)，可向前翻页，历史受限时提示用户。按字符串匹配事件 ID，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。
 
-进度面板直接查询最近一次操作。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
+拟为操作历史增加两个只读接口。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
 
 ## 已验证的设计假设
 
-在 SQLite 3.45.1、MySQL 8.0.46 和 PostgreSQL 16.16 上用临时库建立上述十张表，三个后端均通过以下用例。
+在两个独立网络命名空间内，用普通账号验证了抽象套接字互斥。同一命名空间内两个账号并发绑定，4 轮均只有一个成功。另一个命名空间可同时绑定同名套接字。持有进程正常退出或被 `SIGKILL` 终止后，另一个账号都能重新绑定。[daemon 启动流程](../pctl/daemon/src/server.rs)已接入互斥检查，[跨账号测试](../pctl/tests/network.py)验证了同一网络命名空间只能启动一个 daemon。
+
+在 SQLite 3.45.1、MySQL 8.0.46 和 PostgreSQL 16.16 上用临时库建立以 `machine_id` 关联的十张表，三个后端均通过以下用例。
 
 | 场景 | 结果 |
 | --- | --- |
+| 同一机器 ID 使用另一个地址、同一地址登记另一机器 ID | 两种写入都被拒绝，按原 ID、地址和端口可以更新准备时间 |
 | 先准备机器，再创建两个集群 | 未登记的机器不能关联，两个集群可以复用同一台机器，删除集群保留机器记录 |
 | 并发创建、编辑、预留端口 | 集群号不重复，同一配置版本或端口只有一个竞争者成功，冲突时回滚 |
 | 6 个写入者同时写入 48 条同毫秒事件，翻页期间追加 3 条 | 历史页包含原有记录，增量查询取到新增的 3 条，配置版本不变 |
 | 出现跨部署的操作引用 | 事件写入与分配编号一起回滚，原操作及步骤仍可查询 |
 | 查询 3、7、30、90 天的边界，清空一个部署的历史后再写 | 各窗口只包含有效记录，事件号不复用，其他部署和管理操作不受影响 |
 
-在临时 C++ 测试中，使用仓库的 OTel C++ 1.30.0 和回环 HTTP 接收进程，验证后台导出、Protobuf 解码和有无 Span 时的关联行为。以上是独立的 SQL 与发送端实验，尚未接入实际的 pctl、SQLx 和 Rinne。
+在临时 C++ 测试中，使用仓库的 OTel C++ 1.30.0 和回环 HTTP 接收进程，验证后台导出、Protobuf 解码和有无 Span 时的关联行为。这些 SQL 和 OTel 实验独立于产品代码，尚未验证从 Yama 到管理库、CLI 和 Rinne 的完整链路。
 
 ## 实施顺序与验收
 
-本 PR 只评审方案。下表每行一个独立实现 PR，各自包含相关测试、调用方、[pctl 技能](../.agents/skills/pain-pctl/SKILL.md)和中英文文档。未接入的依赖先用最小接口验证，编号仅用于本文讨论。
+编号沿用原提案。下表按已合入的 PR 归纳实际进度。
 
-| 任务 | 依赖 | 交付和验收 |
+| 任务 | 已交付 | 验证依据 |
 | --- | --- | --- |
-| 1. daemon 与 Web 解耦 | 无 | 沿用文件存储和现有部署时机。CLI 可独立管理 daemon，工作节点无需 Web。停掉 Web、修改 Web 端口后节点操作仍可用，跨管理目录请求被拒绝 |
-| 2. 机器准备 | 1 | 单台和列表共用准备逻辑，Rinne 第一步与 CLI 都要通过。验证安装、复用、冲突、部分失败、重试和升级确认，准备阶段不启动核心进程 |
-| 3. 批量添加交互 | 2 | 共用范围解析与顺序规则。复用 [Rinne 组件](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=22-2)，验证 1 台和 96 台、重复和越界、异常筛选、键盘操作、窄屏和中英文 |
-| 4. 共享管理逻辑 | 1 | 提取管理库接口，Web 不再按请求启动 CLI。相同输入在 Web 和 CLI 得到一致的校验、确认和错误结果 |
-| 5. 管理数据库 | 2、4 | 用同一套用例核对三种后端的机器、配置、编号、模板和端口。拒绝向旧格式目录写入，禁止误建空库或复用集群号 |
+| 1. daemon 与 Web 解耦 | [#45](https://github.com/paticcaa/pain/pull/45) 支持独立启停，停止 Web 不影响节点操作 | [服务生命周期测试](../pctl/tests/integration.py) |
+| 2. 机器准备 | [#46](https://github.com/paticcaa/pain/pull/46) 在分配角色前准备全部机器，包含远程安装、复用、升级确认和部分失败处理 | [准备与回滚测试](../pctl/tests/integration.py) |
+| 2a、2b、4、4a. 机器归属与管控程序拆分 | [#49](https://github.com/paticcaa/pain/pull/49) 实现一机一个 daemon、三个可执行文件和共享管理逻辑。Rinne 和 CLI 直接调用各机 daemon | [跨账号和跨机测试](../pctl/tests/network.py)、[独立构建检查](../.github/workflows/ubuntu.yml) |
+| 3. 批量添加 | [#50](https://github.com/paticcaa/pain/pull/50) 统一范围解析和顺序，支持异常筛选、错误浮窗与失败重试 | [解析用例](../pctl/src/machine_list.rs)、[浏览器回归](../pctl/tests/browser.cjs) |
+
+后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
+
+| 待实现任务 | 依赖 | 验收重点 |
+| --- | --- | --- |
+| 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
+| 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
+| 5. 管理数据库 | 2a、4 | 用同一套用例核对三种后端的机器 ID、地址唯一性、配置、编号、模板和端口。拒绝向旧格式目录写入，禁止误建空库或复用集群号 |
 | 6. 操作与步骤 | 5 | 保存操作进度和详情，验证中断恢复、重试和远端状态核实 |
 | 7. 事件存储与 CLI 查询 | 6 | 用管理操作摘要验证短事务、按天清理、分页、增量查询和同名重建。写事件失败不影响操作结果 |
-| 8. 本机 OTLP 与远程汇总 | 7 | 模拟发送端，验证回环接收、Agent 拉取、部署隔离、超时丢弃、限频日志及关闭 Web 后继续采集 |
+| 8. 本机 OTLP 与事件汇总 | 7 | 先确定由哪个进程持续拉取和清理。模拟发送端，覆盖纯远程集群、管理机也部署 Pain、关闭 Web、部署隔离、超时丢弃和限频日志 |
 | 9. Yama 心跳事件 | 8 | 本机和远端各验证一次离线与恢复。接收端停止时诊断日志仍在。正常心跳及大量成功或失败的 I/O 均不增加事件数 |
 | 10. Rinne 事件历史 | 7 | 与 CLI 对照筛选和翻页结果，核对操作详情、增量刷新、历史缺口及中英文展示 |
 
-Pool 与磁盘状态事件在心跳事件验证后按来源单独评审。整机参数修改需要独立设计，不随机器准备上线。
+Pool 与磁盘状态事件在心跳事件验证后按来源单独评审。整机参数修改另行设计。
