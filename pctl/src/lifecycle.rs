@@ -250,6 +250,21 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
         }
         let mut command = Command::new(&binary);
         command.args(core::args(entry, i));
+        if i.role == Role::Yama
+            && let Some(endpoint) = events::otlp::endpoint(entry.home())
+        {
+            let config = &entry.config;
+            command
+                .env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint)
+                .env("OTEL_SERVICE_NAME", i.role.binary())
+                .env(
+                    "OTEL_RESOURCE_ATTRIBUTES",
+                    format!(
+                        "pain.deployment.id={},pain.cluster.id={},service.instance.id={}",
+                        config.deployment_id, config.cluster_id, i.id
+                    ),
+                );
+        }
         if i.role == Role::Yama && bootstrap {
             command.arg("--pain_yama_create_if_missing");
         }

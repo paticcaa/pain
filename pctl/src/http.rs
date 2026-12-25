@@ -80,14 +80,19 @@ pub async fn receive(home: &Path, headers: HeaderMap, mut body: Body) -> Result<
     Ok(file.into_std().await)
 }
 
-pub fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
-    listener.set_nonblocking(true)?;
+pub fn serve(servers: impl IntoIterator<Item = (TcpListener, Router)>) -> std::io::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(async {
-            let listener = tokio::net::TcpListener::from_std(listener)?;
-            axum::serve(listener, router).await
+            let mut tasks = tokio::task::JoinSet::new();
+            for (listener, router) in servers {
+                listener.set_nonblocking(true)?;
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                tasks.spawn(async move { axum::serve(listener, router).await });
+            }
+            // A service must never advertise health after losing one of its listeners.
+            tasks.join_next().await.expect("at least one listener")?
         })
 }

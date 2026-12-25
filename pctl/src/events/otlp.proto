@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package pain.otlp;
+
+// Wire projection of opentelemetry.proto.collector.logs.v1.LogsService.
+// Keep the upstream field numbers. Protobuf skips ordinary log bodies, scope
+// metadata and fields the control plane does not consume.
+message ExportLogsServiceRequest {
+    repeated ResourceLogs resource_logs = 1;
+}
+
+message ResourceLogs {
+    Resource resource = 1;
+    repeated ScopeLogs scope_logs = 2;
+}
+
+message Resource {
+    repeated KeyValue attributes = 1;
+}
+
+message ScopeLogs {
+    repeated LogRecord log_records = 2;
+}
+
+message LogRecord {
+    fixed64 time_unix_nano = 1;
+    repeated KeyValue attributes = 6;
+    uint32 dropped_attributes_count = 7;
+    bytes trace_id = 9;
+    bytes span_id = 10;
+    fixed64 observed_time_unix_nano = 11;
+    string event_name = 12;
+}
+
+message KeyValue {
+    string key = 1;
+    AnyValue value = 2;
+}
+
+message AnyValue {
+    oneof value {
+        string string_value = 1;
+        int64 int_value = 3;
+    }
+}
+
+message ExportLogsServiceResponse {
+    ExportLogsPartialSuccess partial_success = 1;
+}
+
+message ExportLogsPartialSuccess {
+    int64 rejected_log_records = 1;
+    string error_message = 2;
+}
+
+// google.rpc.Status for OTLP/HTTP errors.
+message Status {
+    int32 code = 1;
+    string message = 2;
+}

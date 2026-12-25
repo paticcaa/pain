@@ -216,6 +216,11 @@ pub fn run<T: Start>(store: &Store, cmd: Action<T>) -> Result<Value> {
         options.started(&url);
     }
     let mut data = serde_json::to_value(&config.service)?;
+    if config.service.identity().is_some()
+        && let Some(endpoint) = crate::events::otlp::endpoint(&store.home)
+    {
+        data["otlp_endpoint"] = json!(endpoint);
+    }
     data["running"] = json!(true);
     data["pid"] = json!(task.pid);
     data["url"] = json!(url);

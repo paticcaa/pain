@@ -20,11 +20,14 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+
+import otlp
 
 
 class InstalledManager(unittest.TestCase):
@@ -71,6 +74,15 @@ class InstalledManager(unittest.TestCase):
                            capture_output=True, env=self.env, timeout=120)
         for service in ("web", "daemon"):
             subprocess.run([self.bin / "pctl", service, "stop"], capture_output=True, env=self.env, timeout=30)
+
+    def member_events(self, count, name="dev"):
+        for _ in range(60):
+            rows = self.call("cluster", "events", name, "--source", "yama")["events"]
+            if len(rows) >= count:
+                self.assertEqual(len(rows), count)
+                return rows
+            time.sleep(0.1)
+        self.fail(f"Rinne did not collect {count} member events for {name}: {rows}")
 
     def node_dir(self, name):
         config = self.call("cluster", "show", name)["config"]
@@ -251,6 +263,121 @@ class ManagementPackage(InstalledManager):
         self.call(*create)
         reject("after=" + more["checkpoint"], 410, "cursor_expired")
         reject("cursor=" + page["next_cursor"], 410, "cursor_expired")
+
+    def test_otlp_receiver_and_bounded_drain(self):
+        config = self.call("cluster", "create", "dev", "--machine", "127.0.0.1")["config"]
+        daemon = self.call("daemon", "status")
+        target = daemon["otlp_endpoint"]
+        self.assertTrue(target.startswith("http://127.0.0.1:"))
+        self.assertNotEqual(target, daemon["url"] + "/v1/logs")
+        event = otlp.record("127.0.0.1:8002")
+        # A draft has no assignment on the worker yet. Supply its local snapshot
+        # without requiring a Pain core in the standalone management-package job.
+        otlp.send(target, otlp.batch(config, event), rejected=1)
+        node = self.root / "nodes" / config["deployment_id"]
+        node.mkdir(parents=True)
+        (node / "cluster.json").write_text(json.dumps(config))
+        otlp.send(target, b"")
+        otlp.send(target, b"\xff", 400)
+        otlp.send(target, bytes(65537), 413)
+        otlp.send(target, b"", 415, **{"Content-Type": "application/json"})
+        otlp.send(target, b"", 403, Origin="http://localhost")
+        otlp.send(target, b"", 403, Host="other.invalid")
+        otlp.send(target, b"", 415, **{"Content-Encoding": "gzip"})
+        otlp.send(target, otlp.batch(config, event) * 33, 400)
+        otlp.send(target, otlp.batch(config, event, service="oni")
+                  + otlp.batch(config, event, instance="yama-2")
+                  + otlp.batch(dict(config, cluster_id=9), event)
+                  + otlp.batch(config, event + otlp.record("127.0.0.1:8002", kind="")
+                               + otlp.record("127.0.0.1:8002", extra=otlp.attribute(6, "key", "private"))),
+                  rejected=5)
+
+        def drain(status=200, **headers):
+            with closing(http.client.HTTPConnection(daemon["url"].split("//")[1], timeout=5)) as conn:
+                conn.request("POST", "/api/v1/nodes/events/drain", b"", {
+                    "X-Pctl-Manager-Id": daemon["manager_id"], "X-Pctl-Machine-Id": daemon["machine_id"],
+                    "X-Pctl": "1", **headers})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                if status == 200:
+                    return json.load(response)["data"]["events"]
+
+        for field in ("X-Pctl-Machine-Id", "X-Pctl-Manager-Id"):
+            drain(403, **{field: str(uuid.uuid4())})
+        drain(403, Origin="http://localhost")
+        rows = drain()
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("private", json.dumps(rows))
+        self.assertEqual(drain(), [])
+        otlp.send(target, otlp.batch(config, event * 257), rejected=1)
+        for _ in range(3):
+            otlp.send(target, otlp.batch(config, event * 256))
+        otlp.send(target, otlp.batch(config, event * 2), rejected=2)
+        self.assertEqual([len(drain()) for _ in range(5)], [256, 256, 256, 256, 0])
+        self.assertEqual((self.root / "daemon/stdout.log").read_text().count("Events:"), 1)
+        otlp.send(target, otlp.batch(config, event))
+        self.call("daemon", "stop")
+        self.assertEqual(self.call("daemon", "start")["otlp_endpoint"], target)
+        self.assertEqual(drain(), [])
+        self.call("daemon", "stop")
+        with socket.socket() as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            occupied.bind(("127.0.0.1", urllib.parse.urlsplit(target).port))
+            occupied.listen()
+            self.assertNotEqual(self.call("daemon", "start")["otlp_endpoint"], target)
+            self.assertEqual(drain(), [])
+
+    def test_rinne_expires_idle_events_without_page_requests(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
+        self.assertEqual(self.sql("SELECT count(*) FROM events"), [(1,)])
+        self.sql("UPDATE events SET received_ms=received_ms-4*86400000")
+        (self.root / "pctl.toml").write_text("[events]\nretention_days = 3\n")
+        self.start_console()
+        for _ in range(50):
+            if not self.sql("SELECT 1 FROM events"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.sql("SELECT count(*) FROM events"), [(0,)])
+        self.assertEqual(self.sql("SELECT last_event_id FROM clusters"), [(1,)])
+
+    def test_rinne_bounds_drains_and_rechecks_the_responder(self):
+        config = self.call("cluster", "create", "dev", "--machine", "127.0.0.1")["config"]
+        daemon = self.call("daemon", "status")
+        self.call("daemon", "stop")
+        # Pin without a core and replace the daemon with a slow responder.
+        self.sql("UPDATE clusters SET phase='pinned', pinned_version='test', management_api=7")
+        event = dict(name="dev", deployment_id=config["deployment_id"], cluster_id=config["cluster_id"],
+                     role="oni", endpoint="127.0.0.1:8102", online=True, time_ms=1000)
+        calls = []
+        released = threading.Event()
+
+        class Agent(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                calls.append(self.path)
+                n = len(calls)
+                if n == 1:
+                    released.wait(10)
+                    return
+                machine = str(uuid.uuid4()) if n == 2 else daemon["machine_id"]
+                rows = [dict(event, node_id=n)] if n <= 3 else []
+                data = dict(machine_id=machine, manager_id=daemon["manager_id"], events=rows)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(api_version=2, ok=True, data=data)).encode())
+
+        port = int(daemon["url"].rsplit(":", 1)[1])
+        with http.server.ThreadingHTTPServer(("127.0.0.1", port), Agent) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                self.start_console()
+                self.assertEqual(self.member_events(1)[0]["object"], "oni:3")
+                self.assertEqual(calls[:3], ["/api/v1/nodes/events/drain"] * 3)
+                self.assertEqual((self.root / "web/stdout.log").read_text().count("drain failed"), 1)
+            finally:
+                released.set()
+                server.shutdown()
+                thread.join()
 
     def test_daemon_and_web_have_independent_lifecycles(self):
         self.call("web", "start", "--manager", "127.0.0.1:8888", error="invalid_argument")
@@ -1368,6 +1495,51 @@ class LocalClusters(InstalledManager):
         self.assertEqual(self.get(path), interrupted)
         self.assertTrue(worker("status")["healthy"])
 
+    def test_rinne_drains_shared_remote_daemon_without_a_local_worker(self):
+        self.ssh_home(with_core=True, console=False)
+        host = "127.0.0.2"
+        agent = self.agent_root(host)
+        with socket.socket() as sock:
+            sock.bind((host, 0))
+            addr = f"{host}:{sock.getsockname()[1]}"
+        self.addCleanup(lambda: self.agent_daemon(agent, "stop") if (agent / "pctl-daemon").exists() else None)
+        self.addCleanup(self.shutdown)
+        args = ["--machine", addr, "--asuras", "1"]
+        payload = b""
+        for name in ("dev", "test"):
+            self.call("cluster", "create", name, *args)
+            cluster = self.deploy(name)
+            payload += otlp.batch(cluster["config"], otlp.record(cluster["instances"][1]["endpoint"]))
+        target = self.agent_daemon(agent, "status")["otlp_endpoint"]
+        otlp.send(target, payload)
+        self.member_events(0)
+        self.start_console()
+        for name in ("dev", "test"):
+            self.assertEqual(self.member_events(1, name)[0]["instance"], "asura-1")
+        self.assertFalse(self.call("daemon", "status")["running"])
+
+        # A failed write for one deployment must not roll back another.
+        self.sql("""CREATE TRIGGER reject_dev BEFORE INSERT ON events WHEN NEW.source='yama'
+                    AND NEW.deployment_id=(SELECT deployment_id FROM clusters WHERE name='dev')
+                    BEGIN SELECT RAISE(ABORT, 'events disabled'); END""")
+        otlp.send(target, payload)
+        self.member_events(2, "test")
+        self.call("web", "stop")
+        self.member_events(1)
+        self.sql("DROP TRIGGER reject_dev")
+
+        # Old queued records cannot follow a reused name into a new deployment.
+        otlp.send(target, payload)
+        self.member_events(2, "test")
+        self.call("cluster", "stop", "dev", "--confirm", "dev")
+        self.call("cluster", "delete", "dev", "--confirm", "dev")
+        self.call("cluster", "create", "dev", *args)
+        self.deploy("dev")
+        self.start_console()
+        self.member_events(3, "test")
+        self.member_events(0)
+        self.assertFalse(self.call("daemon", "status")["running"])
+
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.
         manager = self.ssh_home(with_core=True)
@@ -1391,6 +1563,8 @@ class LocalClusters(InstalledManager):
         daemon_pid = self.call("daemon", "status")["pid"]
         worker_pid = worker("status")["pid"]
         self.call("web", "stop")
+        otlp.send(self.call("daemon", "status")["otlp_endpoint"],
+                  otlp.batch(before["config"], otlp.record(before["instances"][1]["endpoint"])), rejected=1)
         self.assertEqual(self.call("cluster", "show", "dev")["state"], "running")
         self.start_console()
         self.assertEqual(self.get("/clusters/dev")["state"], "running")
@@ -1870,6 +2044,32 @@ class LocalClusters(InstalledManager):
             self.assertEqual(error.exception.code, code, action)
         self.assertEqual(self.get("/clusters")["clusters"], [])
 
+    def check_local_events(self, dev):
+        target = self.call("daemon", "status")["otlp_endpoint"]
+        config = dev["config"]
+        env = Path(f"/proc/{dev['instances'][0]['pid']}/environ").read_bytes().split(b"\0")
+        # Never print the process environment on assertion failure.
+        for expected in (f"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT={target}", "OTEL_SERVICE_NAME=yama",
+                         f"OTEL_RESOURCE_ATTRIBUTES=pain.deployment.id={config['deployment_id']},"
+                         f"pain.cluster.id={config['cluster_id']},service.instance.id=yama-1"):
+            self.assertTrue(expected.encode() in env, expected)
+        peer = dev["instances"][1]["endpoint"]
+        context = otlp.field(9, b"\x01" * 16) + otlp.field(10, b"\x02" * 8)
+        otlp.send(target, otlp.batch(config, otlp.record(peer, extra=context)
+                                    + otlp.record("127.0.0.1:1", kind="pain.member.online", node_id=48)))
+        newest, first = self.member_events(2)
+        self.assertEqual((newest["kind"], newest["level"]), ("pain.member.online", "success"))
+        self.assertNotIn("instance", newest)  # Unmanaged member
+        self.assertEqual((first["kind"], first["level"]), ("pain.member.offline", "warning"))
+        self.assertEqual(first["object"], "asura:47")
+        self.assertEqual(first["instance"], "asura-1")
+        self.assertEqual(first["attributes"], {"role": "asura", "node_id": 47, "endpoint": peer})
+        self.assertEqual((first["trace_id"], first["span_id"]), ("01" * 16, "02" * 8))
+        self.assertEqual(first["time_ms"], 1234567890)
+        self.assertGreater(first["received_ms"], first["time_ms"])
+        self.assertNotIn("operation_id", first)
+        self.assertEqual(self.get("/clusters/dev/events?source=yama&instance=asura-1")["events"], [first])
+
     def test_full_lifecycle(self):
         url_file = os.environ.get("PCTL_TEST_LIFECYCLE_URL_FILE")
         if url_file:
@@ -1897,6 +2097,7 @@ class LocalClusters(InstalledManager):
             self.call("cluster", "deploy", "dev", error="conflict")
             self.assertEqual(self.get("/clusters/dev")["state"], "failed")
         dev = self.deploy("dev")
+        self.check_local_events(dev)
         self.assertFalse((Path(dev["directory"]) / "deployment.json").exists())
         path = "/clusters/dev/operations"
         page = self.get(path + "?limit=1")

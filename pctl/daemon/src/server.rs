@@ -11,6 +11,7 @@ use axum::{
 use pctl_control::{
     command,
     error::Result,
+    events::otlp,
     host,
     http::{self, Reply, fail, invalid},
     model::validate_name,
@@ -26,6 +27,7 @@ struct Server {
     store: Store,
     listen: SocketAddrV4,
     id: Identity,
+    receiver: Arc<otlp::Receiver>,
     build: String,
     clients: Arc<Semaphore>,
     uploads: Semaphore,
@@ -83,6 +85,12 @@ async fn call(app: Arc<Server>, key: String, op: Operation) -> Reply {
     }
 }
 
+async fn drain(State(app): State<Arc<Server>>) -> Reply {
+    let mut data = serde_json::to_value(&app.id).expect("serializable identity");
+    data["events"] = app.receiver.drain();
+    http::reply(command::envelope(Ok(data)))
+}
+
 async fn action(
     State(app): State<Arc<Server>>,
     Path(key): Path<String>,
@@ -119,14 +127,16 @@ pub fn serve(store: Store) -> Result<()> {
     let _claim = host::claim()?;
     let (listener, settings) = service::listen(&store, "daemon")?;
     let build = super::build()?;
-    host::publish(&store.home, &settings)?;
-    let Service::Daemon(id) = settings.service else {
+    let Service::Daemon(id) = &settings.service else {
         unreachable!()
     };
+    let (loopback, receiver) = otlp::Receiver::bind(&store.home, &id.machine_id)?;
+    host::publish(&store.home, &settings)?;
     let app = Arc::new(Server {
         store,
         listen: settings.listen,
-        id,
+        id: id.clone(),
+        receiver: receiver.clone(),
         build,
         clients: Arc::new(Semaphore::new(12)),
         uploads: Semaphore::new(1),
@@ -134,10 +144,11 @@ pub fn serve(store: Store) -> Result<()> {
     let router = Router::new()
         .route("/api/v1/nodes/:key/action", post(action))
         .route("/api/v1/nodes/:key/core", post(install))
+        .route("/api/v1/nodes/events/drain", post(drain))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), check))
         .with_state(app);
-    http::serve(listener, router)?;
+    http::serve([(listener, router), (loopback, receiver.router())])?;
     Ok(())
 }

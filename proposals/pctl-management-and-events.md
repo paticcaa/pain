@@ -4,10 +4,10 @@
 
 | 进度 | 范围 |
 | --- | --- |
-| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)、[操作持久化](#操作和外部副作用)和[管理事件查询](#通过-pctl-和-rinne-查询事件)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
-| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[Pain 控制面事件采集](#事件怎样到达数据库)和[Rinne 历史翻页](#字段和-web-展示) |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)、[操作持久化](#操作和外部副作用)、[事件查询](#通过-pctl-和-rinne-查询事件)和[本机 OTLP 接收与 Rinne 拉取](#事件怎样到达数据库)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[Yama 心跳变化检测与发送](#哪些变化产生事件)和[Rinne 历史翻页](#字段和-web-展示) |
 
-事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开控制台，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
+事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开浏览器，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
 ## 一台机器一个 daemon
 
@@ -83,12 +83,12 @@ pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080' --
 | 程序 | 部署位置 | 职责 |
 | --- | --- | --- |
 | [`pctl`](../pctl/cli/src/main.rs) | 管理机 | CLI、JSON 输出、管理本机 daemon 和 Web 服务 |
-| [`rinne`](../pctl/web/src/main.rs) | 需要 Web 的管理机 | 内嵌控制台页面，提供浏览器使用的 HTTP 管理 API |
-| [`pctl-daemon`](../pctl/daemon/src/main.rs) | 各目标机 | 核对节点请求，在本机执行操作。远程机器无需安装 CLI 或 Rinne |
+| [`rinne`](../pctl/web/src/main.rs) | 管理机 | 提供控制台页面和 HTTP 管理 API，后台拉取节点事件并清理过期记录 |
+| [`pctl-daemon`](../pctl/daemon/src/main.rs) | 各目标机 | 执行本机操作，接收本机 OTLP 事件，供 Rinne 按批拉取 |
 
 ### daemon 和 Web 独立启停
 
-[`pctl web start`](../pctl/src/web.rs) 启动同目录的 `rinne`。`pctl daemon start` 单独启动[本机 daemon](../pctl/src/daemon.rs)。两者各有设置、锁、PID 和日志。停止 Web 后 CLI 可继续管理集群。停止某台机器的 daemon 会中断该机的管理操作，已运行的 Pain 进程继续工作。
+[`pctl web start`](../pctl/src/web.rs) 启动同目录的 `rinne`。`pctl daemon start` 单独启动[本机 daemon](../pctl/src/daemon.rs)。两者各有设置、锁、PID 和日志。关闭浏览器不影响采集。停止 Rinne 后暂停拉取和定期清理，CLI 仍可管理集群和读写管理库。停止某台机器的 daemon 会中断该机的管理操作，已运行的 Pain 进程继续工作。
 
 本机 daemon 默认监听回环地址上的空闲端口，Pain 服务使用机器清单中的地址。仅部署远程节点时，管理机保留管理目录和 `manager_id` 即可，准备远端不会自动启动管理机 daemon。
 
@@ -265,33 +265,47 @@ SQLite 随包提供，选用包含 [WAL-reset 修复](https://www.sqlite.org/wal
 
 **I/O 路径不调用事件接口。** Asura 处理文件元数据请求、Oni 读写 Chunk、SDK 发起或重试 RPC 时，即使单次操作失败也不产生事件。请求级诊断沿用日志、指标和 Trace。只有控制面确认成员、Pool 等状态改变时才记录变化。
 
-以 [Yama 的心跳处理](../src/yama/topology.cc)为例，当前 [`Member::online`](../src/yama/topology.h) 按到期时间计算在线状态。要捕获无人查询时的离线和恢复，Yama 主动检查到期成员，并在新心跳覆盖旧记录前核对是否已经超时。两条路径共用同一份状态。新会话首次心跳建立基线，避免重启时误报整群离线。锁内只确定发生了什么变化，释放拓扑锁后记诊断日志、发事件。pctl 不再从状态查询中重复推断心跳变化。
+任务 9 将接入第一类核心事件。以 [Yama 的心跳处理](../src/yama/topology.cc)为例，当前 [`Member::online`](../src/yama/topology.h) 按到期时间计算在线状态。要捕获无人查询时的离线和恢复，Yama 主动检查到期成员，并在新心跳覆盖旧记录前核对是否已经超时。两条路径共用同一份状态。新会话首次心跳建立基线，避免重启时误报整群离线。锁内只确定发生了什么变化，释放拓扑锁后记诊断日志、发事件。pctl 不再从状态查询中重复推断心跳变化。
 
 ## 事件怎样到达数据库
 
 ```text
-Yama 状态变化 ─┬→ 本机服务日志
-               └→ OTel 后台线程 ──OTLP/HTTP──▶ 同机 pctl-daemon
+Yama（任务 9）──┬→ 服务日志
+                └→ OTel 后台线程 ──OTLP/HTTP──▶ 同机 daemon 的有界队列
 
-管理机上的 daemon → 直接调用批量写入方法 → events
-远程 Agent 的有界队列 → 管理机定期拉取 → 按部署分批写入 events
-CLI 或 Rinne → 提交管理操作和步骤 → 单独追加操作摘要到 events
+Rinne 后台任务 ──HTTP POST──▶ 本机或远端 daemon
+              ◀──本次取出的事件──┘
+              └→ 按部署写入管理库 events
+
+CLI 或 Rinne ──▶ 提交管理操作和步骤 ──▶ 单独追加操作摘要到 events
 ```
 
-下面的入队、发送和跨机汇总留给任务 8 和 9。管理端已按第 4 步写入管理事件。
+**Rinne 负责主动拉取。** 启动 `rinne` 时启动[后台任务](../pctl/src/events/relay.rs)，与浏览器访问和页面刷新无关。同一管理机按 `manager_id` 互斥。管理机上有 Yama 时也走同一条路径。纯远程部署无需在管理机启动 daemon，节点无需反向连接 Rinne。`pctl web stop` 暂停拉取，`pctl web start` 重新读取各机队列中还保留的记录。CLI 查询只访问管理库。
 
-1. **控制面入队。** 复用已有 [OTel 上下文](../src/base/tracer.cc)，为控制面事件配置 `LoggerProvider`、`BatchLogRecordProcessor` 和 `OtlpHttpLogRecordExporter`。事件使用带 `EventName` 的 [LogRecord](https://opentelemetry.io/docs/specs/semconv/general/events/)。有活动 Span 时附带追踪标识。关闭 Trace 导出或未部署 Jaeger 时仍能发事件。
-2. **后台发送。** daemon 在[启动受管实例](../pctl/src/lifecycle.rs)时注入本机接收地址和部署身份。OTel 后台线程通过 [OTLP/HTTP Protobuf `POST /v1/logs`](https://opentelemetry.io/docs/specs/otlp/) 发送到本机 daemon 独立的回环端口。多个部署共用接收端，按 `deployment_id` 区分。普通日志仍写本机文件。控制面线程无需等待网络或数据库。
-3. **管理端汇总。** Yama 位于管理机时，本机 daemon 直接调用写库方法。远程 Agent 将事件暂存在有界内存队列中。管理端沿用[主动访问节点的方向](../pctl/src/node.rs)，首版只轮询部署了 Yama 的远程机器。拟通过 `POST /api/v1/nodes/events/drain` 每次从一台机器取一批，包含该机多个部署的事件。取出即移除，响应丢失不补发。
-4. **按部署提交。** 管理端将每批事件按部署拆分。对仍存在且未进入 `deleting` 的部署，在短事务里将 `clusters.last_event_id` 增加本批条数，再用分到的连续编号插入 `events`。没有匹配的部署就丢弃。写入失败时，记录和编号一起回滚。同一部署的写入按批串行，避免小编号晚提交被增量查询漏掉。管理操作摘要也使用这个写入方法。
+### 本机接收
 
-**待定事项**　管理机不运行 daemon 时，由哪个进程负责拉取远程事件和清理历史？实现前需明确该任务的启动和停止方式。纯远程部署仍可省去本机 daemon，关闭 Web 后应能继续采集，同一管理库只运行一个拉取任务。即使采集暂停，CLI 和 Rinne 也能读取已入库的历史。
+daemon 在[启动 Yama](../pctl/src/lifecycle.rs)时设置 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`、`OTEL_SERVICE_NAME` 和 `OTEL_RESOURCE_ATTRIBUTES`。事件接收端单独监听 `127.0.0.1`，与 Trace 导出互相独立。daemon 在 `daemon/otlp-port.json` 记录首次分配的端口，重启时尝试复用。原端口被占用时换用空闲端口并记录日志。已经运行的 Yama 在下次启动时获取新地址。
 
-低频事件也要及时可见。建议首轮验证将 OTel 批处理定时器设为 250 毫秒，管理端每秒拉取一次。端到端延迟还取决于心跳检测、网络、写库和页面刷新。
+[接收端](../pctl/src/events/otlp.rs)接受未压缩的 [OTLP/HTTP Protobuf](https://opentelemetry.io/docs/specs/otlp/#otlphttp) `POST /v1/logs`。只解码[协议所需字段](../pctl/src/events/otlp.proto)，忽略普通日志正文。每次请求最多 64 KiB、32 组资源，最多接收 256 条。单机允许同时处理两次导出，读请求体限时 2 秒。
 
-接收端只接受受管部署和实例，管理端再按来源机器核对。限制请求大小、属性和队列容量，部分拒收按 OTLP 返回拒绝条数。事件只供展示与分析，不能触发管理操作。
+| 字段 | 约束 |
+| --- | --- |
+| 资源 | `service.name=yama`。用 `pain.deployment.id` 加载本机部署快照，核对 `pain.cluster.id`、`service.instance.id` 和分配 Yama 的机器。每组资源最多 32 个属性 |
+| [LogRecord](https://github.com/open-telemetry/opentelemetry-proto/blob/main/opentelemetry/proto/logs/v1/logs.proto) | `event_name` 仅支持 `pain.member.offline` 和 `pain.member.online`，分别记录为 `warning`、`success`。按顺序取发生时间、观察时间或接收端当前时间。保留有效的 `trace_id` 和 `span_id` |
+| 事件属性 | 仅 `role`（`asura`、`oni`）、正整数 `node_id` 和 IPv4 地址加端口 `endpoint`。禁止透传其他字段。`object` 形如 `asura:47`，按角色和地址关联实例 |
 
-**日志兜底，传输尽力而为。** 本机接收端不可用、队列满、导出超时或数据库繁忙时允许丢弃，计数并限频记录。首版不做额外重试、磁盘补发、共享内存或独立 Collector。OTLP 接收成功也不保证事件最终入库。
+每个 daemon 的内存队列由本机所有部署共用，按到达顺序最多保留 1024 条。队满时拒收新记录。可解析的批次保留有效记录，按 OTLP 部分成功响应返回拒收条数。daemon 退出时队列丢失。
+
+任务 9 将复用 [OTel 上下文](../src/base/tracer.cc)，为 Yama 配置 `LoggerProvider`、`BatchLogRecordProcessor` 和 `OtlpHttpLogRecordExporter`，首轮验证的批处理间隔为 250 毫秒。控制面线程只入队，后台线程发送。关闭 Trace 或未部署 Jaeger 时仍能发事件。
+
+### 管理端拉取和写入
+
+1. Rinne 每秒从[管理库](../pctl/src/catalog/events.rs)查询处于 `pinned` 或 `installed` 且分配了 Yama 的机器，按机器去重。当前只有 Yama 是事件源。最多并发访问 8 台机器，一轮结束后再开始下一轮。
+2. Rinne 通过[节点接口](../pctl/src/node.rs)调用 `POST /api/v1/nodes/events/drain`，单次限时 1 秒。daemon 先核对管理端与机器 ID，再取出至多 256 条记录。取出即移除，响应丢失不补发。
+3. Rinne 核对响应中的两个 ID，按部署拆分并复查集群号、部署 ID 与 Yama 所在机器。丢弃身份不符、部署已删除或正在删除的记录。事件只用于展示与分析。
+4. 每个部署独立提交。短事务将 `clusters.last_event_id` 增加本批条数，再用连续编号插入 `events`。写入失败时记录和编号一起回滚，其他部署照常提交。管理操作摘要也使用这个写入方法。
+
+**日志兜底，传输尽力而为。** 接收端拒收、队列满、网络超时或数据库繁忙都可能丢失事件。daemon 和 Rinne 按类累计丢弃条数和失败次数，限频写入各自的 `stdout.log`，每类每分钟最多一条。首版不做磁盘补发、共享内存或独立 Collector。
 
 ## 事件历史如何保留
 
@@ -304,7 +318,7 @@ retention_days = 7
 
 - 默认 7 天，接受 3、30、90 等正整数，按滚动的 N × 24 小时计算。无效配置报错并禁止清理。服务日志按自己的策略轮转。
 - 用管理端入库时的 `received_ms` 计算保留期。保留节点的 `time_ms` 供排障，迟到记录和节点时钟偏差不影响保留期。
-- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。当前随每批写入推进该部署的 `events_from_ms`，按接收时间索引删除至多 256 行。空闲部署的过期行在下次写入时回收。任务 8 确定常驻汇总任务后再接入定期清理。该下界只前进，延长保留期不会找回已清理的数据。
+- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。每批写入随事务清理，Rinne 启动时及运行期间每分钟也会检查所有部署。清理时推进 `events_from_ms`，按接收时间索引为每个部署删除至多 256 行。该下界只前进，延长保留期不会找回已清理的数据。
 - 首版只配置天数。表、索引、事务日志和其他管理数据共用空间，实际容量按数据库监控，无法用事件内容大小准确限制数据库文件大小。
 
 ## 通过 pctl 和 Rinne 查询事件
@@ -377,7 +391,7 @@ pctl --json cluster events dev --after "$checkpoint"
 
 管理端现有事件的 `source` 为 `pctl`。`attributes` 只保存必要的操作信息，不保存运行参数值。错误记录只携带错误码，操作详情和服务日志单独查询。
 
-计划接入的 OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` 和 `service.instance.id`。接收事件的 daemon 用它们核对部署、集群号、角色和实例。`EventName` 对应稳定的 `kind`，分片号等动态值放在 `attributes`。按约定接收对象编号、错误码、可选的 `trace_id`、`span_id` 和脱敏错误摘要。排除参数值、凭据和业务数据。只有管理端可关联 `operation_id`。
+[本机接收端](#本机接收)按 OTel Resource 核对部署与实例。成员事件的 `source` 为 `yama`，`event_name` 对应稳定的 `kind`，角色、成员编号、地址放在 `attributes`。不转发日志正文、运行参数值、凭据或业务数据。只有管理端可关联 `operation_id`。
 
 `source` 表示报告组件，`object` 表示受影响对象，`instance` 是受影响的受管实例。Yama 在成员事件中附上目标角色和登记地址，管理端据此关联实例，无法匹配时留空。Yama 的成员编号和 pctl 实例名后缀各自分配，不能互相推算。错误与警告映射到 `error` 和 `warning`，恢复和操作成功映射到 `success`，其余为 `info`。
 
@@ -400,7 +414,7 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | 出现跨部署的操作引用 | 事件写入与分配编号一起回滚，原操作及步骤仍可查询 |
 | 查询 3、7、30、90 天的边界，清空一个部署的历史后再写 | 各窗口只包含有效记录，事件号不复用，其他部署和管理操作不受影响 |
 
-在临时 C++ 测试中，使用仓库的 OTel C++ 1.30.0 和回环 HTTP 接收进程，验证后台导出、Protobuf 解码和有无 Span 时的关联行为。这些 SQL 和 OTel 实验独立于产品代码，尚未验证从 Yama 到管理库、CLI 和 Rinne 的完整链路。
+在临时 C++ 测试中，使用仓库的 OTel C++ 1.30.0 和回环 HTTP 接收进程，验证后台导出、Protobuf 解码和有无 Span 时的关联行为。任务 8 在本机和三个独立网络命名空间中，用临时 C++ 发送端复用受管 Yama 的环境变量。经 daemon 和 Rinne 写库后，CLI 与 HTTP 查到相同的成员事件。纯远程场景中的管理机没有运行 daemon。真实心跳变化的检测和发送留给任务 9。
 
 ## 实施顺序与验收
 
@@ -414,7 +428,8 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | 3. 批量添加 | [#50](https://github.com/paticcaa/pain/pull/50) 统一范围解析和顺序，支持异常筛选、错误浮窗与失败重试 | [解析用例](../pctl/src/machine_list.rs)、[浏览器回归](../pctl/tests/browser.cjs) |
 | 5. 管理数据库 | [#51](https://github.com/paticcaa/pain/pull/51) 的[统一存储层](../pctl/src/catalog/)保存机器登记、编号、配置、端口、模板、部署包和持久参数。默认 SQLite，支持 MySQL 和 PostgreSQL | [三后端共用测试](../pctl/src/catalog/tests.rs)、[部署回归](../pctl/tests/integration.py) |
 | 6. 操作与步骤 | [#52](https://github.com/paticcaa/pain/pull/52) 的[管理库](../pctl/src/catalog/operations.rs)保存每次部署、扩容和启停的详情，CLI 和 Rinne 可独立翻页查询。中断后核实远端状态再重试 | [三后端共用测试](../pctl/src/catalog/tests.rs)、[扩容中断与恢复](../pctl/tests/integration.py)、[历史详情](../pctl/tests/browser.cjs) |
-| 7. 事件存储与 CLI 查询 | [按部署存储](../pctl/src/catalog/events.rs)，按天保留。CLI 和 HTTP 共用时间、筛选、分页和检查点 | [并发入库与保留边界](../pctl/src/catalog/tests.rs)、[命令行续读](../pctl/cli/tests/cli.rs)、[写入失败与跨接口翻页](../pctl/tests/integration.py) |
+| 7. 事件存储与 CLI 查询 | [#53](https://github.com/paticcaa/pain/pull/53) [按部署存储](../pctl/src/catalog/events.rs)，按天保留。CLI 和 HTTP 共用时间、筛选、分页和检查点 | [并发入库与保留边界](../pctl/src/catalog/tests.rs)、[命令行续读](../pctl/cli/tests/cli.rs)、[写入失败与跨接口翻页](../pctl/tests/integration.py) |
+| 8. 本机 OTLP 与事件汇总 | [daemon 接收本机 OTLP](../pctl/src/events/otlp.rs)，[Rinne 后台拉取并清理](../pctl/src/events/relay.rs)，管理机和远程节点走同一路径 | [模拟发送端](../pctl/tests/otlp.py)、[纯远程与本机部署、重启、隔离和超时](../pctl/tests/integration.py)、[三后端清理](../pctl/src/catalog/tests.rs) |
 
 后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
 
@@ -422,7 +437,6 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | --- | --- | --- |
 | 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
 | 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
-| 8. 本机 OTLP 与事件汇总 | 7 | 先确定由哪个进程持续拉取和清理。模拟发送端，覆盖纯远程集群、管理机也部署 Pain、关闭 Web、部署隔离、超时丢弃和限频日志 |
 | 9. Yama 心跳事件 | 8 | 本机和远端各验证一次离线与恢复。接收端停止时诊断日志仍在。正常心跳及大量成功或失败的 I/O 均不增加事件数 |
 | 10. Rinne 事件历史 | 7 | 与 CLI 对照筛选和翻页结果，核对操作详情、增量刷新、历史缺口及中英文展示 |
 
