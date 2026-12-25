@@ -105,7 +105,7 @@ if test ! -e "$dir"; then exit 0; fi
 cd "$dir"
 test "$(pwd -P)" = "$dir"
 for f in pctl-daemon daemon web nodes clusters machines catalog-id.json; do test ! -L "$f" || exit 1; done
-for f in clusters/*/cluster.toml; do test ! -e "$f" || exit 1; done
+for f in clusters/* pctl.sqlite3 pctl.toml nodes/*/cluster.toml; do test ! -e "$f" && test ! -L "$f" || exit 1; done
 test ! -e machines || exit 1
 test ! -e web/settings.json && test ! -e web/pid.json && test ! -e catalog-id.json || exit 1
 if test ! -e pctl-daemon && test ! -e daemon && test ! -e nodes; then exit 0; fi

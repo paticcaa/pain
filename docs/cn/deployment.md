@@ -68,7 +68,7 @@ Pain Console  http://127.0.0.1:8080
 
 用 `pctl web status` 查看控制台地址，`pctl web stop` 停止控制台。启动时添加 `--open` 可用 `xdg-open` 打开浏览器。首次访问时按浏览器偏好显示简体中文或英文，之后可在顶部切换语言，集群和筛选条件会保留。
 
-`pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。首次启动 daemon 前可用 `PCTL_HOME` 或 `--home` 指定管理目录，登记后始终使用该目录。
+`pctl` 和 Rinne 默认共用 `~/deployment/pain/pctl.sqlite3`。如需 MySQL 或 PostgreSQL，首次使用前先[配置管理数据库](#管理数据库)。点击右上角的 **系统信息** 可查看 **数据目录**。首次启动 daemon 前可用 `PCTL_HOME` 或 `--home` 指定管理目录，登记后始终使用该目录。
 
 Web 和 daemon 各自保存设置、PID 和启动日志。若运行中丢失 PID 文件，用原账号、程序路径和工作目录执行对应的 `status` 命令。管理工具通过 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的进程。设置文件也丢失时，状态会显示 PID 和警告。先停止对应服务，恢复原设置后再启动。
 
@@ -535,6 +535,28 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 
 `sad oni query-chunk` 返回的 `chunk_options.oni_id` 应与创建时传入的 `--oni-id` 一致。重复创建相同副本会保留已写内容。`CreateChunk` 不返回新编号。当前可用这些命令诊断单个副本，SDK 的端到端分配、PG 放置与盘位授权仍在设计中。
 
+## 管理数据库
+
+一台管理机的 CLI 和 Rinne 共用一个管理目录和一个数据库。本机默认使用随程序提供的 SQLite，第一次访问管理库时在 `$PCTL_HOME/pctl.sqlite3` 建库，启用 WAL 和外键。请使用本地文件系统。纯远程部署也由管理机保存配置，工作节点无需数据库账号。
+
+使用 MySQL 8.0.16 及以上版本或 PostgreSQL 时，先准备独立的空数据库，给管理账号建表和读写权限。在首次使用前将以下配置写入管理机的 `$PCTL_HOME/pctl.toml`。
+
+```toml
+[database]
+url_file = "manager-db.url"
+```
+
+相对路径从 `PCTL_HOME` 解析。由部署账号创建权限为 `0600` 的普通文件 `manager-db.url`，只写一行连接串。以下示例中的账号、口令和主机名需要替换，特殊字符按 URL 编码。
+
+- `mysql://pctl:password@db.example.com:3306/pain?root_cert_path=/etc/pain/mysql-ca.pem`
+- `postgresql://pctl:password@db.example.com:5432/pain?sslmode=require`
+
+MySQL 示例中的 `root_cert_path` 指向管理机上的 CA 证书。PostgreSQL 示例使用程序内置的公共根证书验证服务器。
+
+用 `pctl --json cluster list` 检查连接，新库返回空列表。每个库只供一台管理机使用。保管好数据库、`catalog-id.json`、管理目录下的程序和部署文件。连接失败、身份不符、丢库或发现旧格式时，恢复原库和对应目录。程序不会自动另建空库接管已有部署。当前不支持从文件目录就地迁移。
+
+库中保存机器登记、集群号、布局、实例端口、模板、持久参数、部署包信息和锁定版本。准备机器逐台提交。保存集群配置时同时预留端口，停机不释放端口。删除集群完成后释放名称和端口，保留机器登记。配置的 `revision` 在编辑、扩容或更改持久参数时递增，各机 daemon 只缓存提交后的配置。临时参数不写库。操作步骤与最近事件仍保存在管理目录中。
+
 ## 版本与目录
 
 | 内容 | 版本来源 | 安装或更新 |
@@ -551,41 +573,40 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 
 `pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 7` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
-集群配置使用 schema 4。旧配置缺少机器 ID，旧版 UUID 元数据、Raft 组和 Chunk 文件也与新版不兼容，暂不提供就地迁移。保留旧数据和配套程序，在独立机器或容器中创建测试集群。
+节点配置快照使用 schema 5。先在独立的空管理目录和未登记的机器上测试新版本。请保留旧部署、数据和配套程序。
 
-`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索当前可执行文件所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 记录部署 ID、集群号、每台机器的地址和机器 ID，以及实例分配。daemon 按本机 ID 选择实例。
+`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索当前可执行文件所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。管理库记录部署 ID、集群号、每台机器的地址和机器 ID，以及实例分配。daemon 按本机 ID 选择实例。
 
-创建或复制配置时，pctl 在管理端的 `PCTL_HOME/cluster-sequence.json` 中预留一个正的 32 位集群号。编辑保留编号，删除后不回收。请和配置一起保留此文件，避免从旧备份单独回退计数器。不同管理目录独立编号，需要互认对象 ID 的集群必须协调编号空间。
+创建或复制配置时，pctl 在管理库中单独提交并预留一个正的 32 位集群号。编辑保留编号，删除后不回收。请勿从旧备份单独回退计数器。不同管理目录独立编号，需要互认对象 ID 的集群必须协调编号空间。
 
 ```text
 $PCTL_HOME/
   catalog-id.json        管理端 ID，供各机器核对归属
-  machines/<IPv4>/prepared.json  机器 ID、地址、pctl 端口和上次准备成功的时间
+  pctl.sqlite3           默认管理数据库
+  pctl.toml              可选的管理数据库设置
+  machines/<IPv4>/       按机器串行准备时使用的锁目录
   daemon/                守护进程设置、PID 记录和启动日志
   web/                   控制台设置、PID 记录和启动日志
   packages/<sha256>/     管理端保存的已导入部署包
-  templates.json         按机器顺序保存的角色配置
   monitoring/targets.json
   clusters/dev/
-    cluster.toml         版本化拓扑、模板参数 template_flags 和角色覆盖值 flags
     deployment.json      最近一次操作、步骤时间和错误
     events.json          最近事件和上次观察到的状态
     yama.servers         本集群的 Yama 发现地址
     bin/                 管理端锁定的核心发行版
   nodes/<deployment_id>/ 各机器的 daemon 仅为本机承担的部署创建此目录
-    cluster.toml         核对分配给本机的实例
+    cluster.json         已提交的版本化配置快照，含实例持久参数
     bin/                 用于启动本机实例的核心程序
     yama-1/              PID 记录和日志
     asura-1/             data/<group>/ 下的分片日志、快照与元数据
-      flags.json         可选，仅保存此实例的重启覆盖值
     asura-2/
     asura-3/
     oni-1/               PID 记录和日志
 ```
 
-管理端把集群元数据放在 `clusters/<名称>/`。所有机器的实例目录都在本机 `nodes/<部署 ID>/` 下。管理机上的 daemon 核对配置后优先用硬链接复用已锁定的核心程序，跨文件系统时复制。远端 daemon 通过 HTTP 接收核心包。
+管理端把部署文件放在 `clusters/<名称>/`。所有机器的实例目录都在本机 `nodes/<部署 ID>/` 下。管理机上的 daemon 核对配置后优先用硬链接复用已锁定的核心程序，跨文件系统时复制。远端 daemon 通过 HTTP 接收核心包。
 
-控制台的 HTTP 接口在 `pctl/web/src/api.rs`，CLI 入口在 `pctl/cli/src/main.rs`，共享操作在 `pctl/src/management.rs`。部署包校验在 `package.rs`，daemon 的 HTTP 接口在 `pctl/daemon/src/server.rs`，节点操作在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
+控制台的 HTTP 接口在 `pctl/web/src/api.rs`，CLI 入口在 `pctl/cli/src/main.rs`，共享操作在 `pctl/src/management.rs`。部署包校验在 `package.rs`，daemon 的 HTTP 接口在 `pctl/daemon/src/server.rs`，节点操作在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，布局及端口分配在 `store.rs`，数据库事务和表结构在 `catalog/`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
 
 ## JSON 接口与 AI agent
 

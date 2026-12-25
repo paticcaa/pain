@@ -1,7 +1,7 @@
 //! The adapter for the Pain binary distribution. Keep gflags, sad's JSON
 //! format and the supported core contract out of the generic lifecycle code.
 use crate::error::{Error, Result};
-use crate::flags::{self, Values};
+use crate::flags;
 use crate::model::{Instance, Release, Role};
 use crate::store::{Entry, Store, read_json};
 use serde::{Deserialize, Serialize};
@@ -48,18 +48,36 @@ pub fn check_release(dir: &Path) -> Result<Release> {
     Ok(release)
 }
 
+pub(crate) fn check_pinned(entry: &Entry) -> Result<Release> {
+    let release = check_release(&entry.bin())?;
+    if entry
+        .pinned
+        .as_ref()
+        .is_some_and(|pinned| *pinned != release)
+    {
+        return Err(Error::Conflict("Pinned core release changed".into()));
+    }
+    Ok(release)
+}
+
 /// Once published, the cluster owns its binaries. Installing a different
 /// release next to pctl affects only future deployments.
 pub fn install(entry: &Entry, store: &Store) -> Result<()> {
-    if entry.bin().exists() {
-        check_release(&entry.bin())?;
-        return Ok(());
+    if entry.pinned.is_some() {
+        return check_pinned(entry).map(|_| ());
     }
     let source = match &entry.config.package {
         Some(package) => crate::package::source(store, package)?,
         None => store.core.clone(),
     };
-    pin(entry, &source, false)
+    if !entry.bin().exists() {
+        pin(entry, &source, false)?;
+    }
+    let release = check_release(&entry.bin())?;
+    if release != check_release(&source)? {
+        return Err(Error::Conflict("Pending core release changed".into()));
+    }
+    store.catalog.pin(&entry.config, &release)
 }
 
 /// On a colocated node the daemon can publish the already pinned files
@@ -101,7 +119,7 @@ fn pin(entry: &Entry, source: &Path, link: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String> {
+pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
     let module = instance.role.binary();
     let mut args = vec![
         format!(
@@ -129,7 +147,7 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
         &entry.config.template_flags,
         &entry.config.flags,
     );
-    values.extend(overrides);
+    values.extend(instance.overrides.clone());
     args.extend(
         values
             .into_iter()

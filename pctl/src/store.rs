@@ -1,9 +1,10 @@
 //! Durable catalog. Hold the catalog lock only for topology changes, never
 //! while waiting for cluster readiness. Each cluster has its own lock.
-use crate::error::{Error, ErrorCode, Result};
+use crate::catalog::Catalog;
+use crate::error::{Error, Result};
 use crate::model::{
-    Cluster, Deployment, Instance, Layout, Machine, Role, SCHEMA_VERSION, Settings, check_ip,
-    default_ip, now, validate_counts, validate_machines, validate_name,
+    Cluster, Deployment, Instance, Layout, Machine, Release, Role, SCHEMA_VERSION, Settings,
+    check_ip, default_ip, now, validate_counts, validate_machines, validate_name,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -60,14 +61,24 @@ pub fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-#[derive(Debug)]
 pub struct Store {
+    pub(crate) catalog: Catalog,
     pub home: PathBuf,
     pub core: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Draft,
+    Pinned,
+    Installed,
+    Deleting,
+}
+
 #[derive(Debug)]
 pub struct Entry {
+    pub(crate) phase: Phase,
+    pub(crate) pinned: Option<Release>,
     pub dir: PathBuf,
     pub config: Cluster,
 }
@@ -88,26 +99,46 @@ impl Entry {
                 dir.display()
             )));
         }
-        let file = dir.join("cluster.toml");
+        let file = dir.join("cluster.json");
         if file.is_symlink() || dir.join("bin").is_symlink() {
             return Err(Error::Invalid(format!(
                 "Unexpected symlink in cluster {}",
                 dir.display()
             )));
         }
-        let config: Cluster = toml::from_str(&fs::read_to_string(file)?)?;
+        let config: Cluster = serde_json::from_slice(&fs::read(file)?)?;
         config.validate(&config.name)?;
-        if config
-            .instances
-            .iter()
-            .any(|i| dir.join(&i.id).is_symlink())
+        let entry = Entry {
+            dir,
+            config,
+            phase: Phase::Draft,
+            pinned: None,
+        };
+        entry.validate_directory()?;
+        Ok(entry)
+    }
+
+    fn validate_directory(&self) -> Result<()> {
+        if self.dir.is_symlink()
+            || self.bin().is_symlink()
+            || self
+                .config
+                .instances
+                .iter()
+                .any(|i| self.work(i).is_symlink())
         {
             return Err(Error::Invalid(format!(
-                "Unexpected instance symlink in cluster {}",
-                dir.display()
+                "Unexpected symlink in cluster {}",
+                self.dir.display()
             )));
         }
-        Ok(Entry { dir, config })
+        if !self.dir.is_dir() {
+            return Err(Error::Failed(format!(
+                "Missing cluster directory: {}",
+                self.dir.display()
+            )));
+        }
+        Ok(())
     }
 
     pub fn bin(&self) -> PathBuf {
@@ -119,19 +150,17 @@ impl Entry {
     }
 
     pub fn deployment(&self) -> Result<Deployment> {
-        Ok(read_json(&self.dir.join("deployment.json"))?.unwrap_or_default())
+        let mut op: Deployment = read_json(&self.dir.join("deployment.json"))?.unwrap_or_default();
+        op.installed = self.phase == Phase::Installed;
+        Ok(op)
     }
 
     pub fn save(&self, deployment: &Deployment) -> Result<()> {
         write_json(&self.dir.join("deployment.json"), deployment)
     }
 
-    pub fn save_config(&self) -> Result<()> {
-        atomic_write(
-            &self.dir.join("cluster.toml"),
-            toml::to_string_pretty(&self.config)?.as_bytes(),
-            0o600,
-        )
+    pub(crate) fn save_snapshot(&self) -> Result<()> {
+        write_json(&self.dir.join("cluster.json"), &self.config)
     }
 
     pub fn busy(&self) -> Result<bool> {
@@ -143,11 +172,28 @@ impl Entry {
     }
 }
 
+fn deployment_lock(dir: &Path) -> Result<File> {
+    if dir.is_symlink() {
+        return Err(Error::Invalid(
+            "Unexpected deployment directory link".into(),
+        ));
+    }
+    if !dir.is_dir() {
+        return Err(Error::NotFound(format!(
+            "Missing deployment directory: {}",
+            dir.display()
+        )));
+    }
+    lock(dir)
+}
+
 impl Store {
     pub fn open(home: PathBuf, core: PathBuf) -> Result<Self> {
         ensure_directory(&home.join("clusters"))?;
+        let home = home.canonicalize()?;
         Ok(Self {
-            home: home.canonicalize()?,
+            catalog: Catalog::new(&home),
+            home,
             core: std::path::absolute(core)?,
         })
     }
@@ -158,118 +204,70 @@ impl Store {
 
     pub fn get(&self, name: &str) -> Result<Entry> {
         validate_name(name)?;
-        let dir = self.directory().join(name);
-        let entry = Entry::read(dir)?;
-        if entry.config.name != name {
-            return Err(Error::Invalid(format!("Cluster name mismatch: {name}")));
-        }
+        let entry = self.catalog.get(name, self.directory().join(name))?;
+        entry.validate_directory()?;
         Ok(entry)
     }
 
-    // A cluster written by a newer release must not block independent clusters.
     pub fn names(&self) -> Result<Vec<String>> {
-        let mut names = Vec::new();
-        for item in fs::read_dir(self.directory())? {
-            let item = item?;
-            if item.file_type()?.is_dir() && item.path().join("cluster.toml").exists() {
-                names.push(item.file_name().to_string_lossy().into_owned());
-            }
-        }
-        names.sort();
-        Ok(names)
-    }
-
-    pub fn readable(&self) -> Result<Vec<Entry>> {
-        Ok(self
-            .names()?
-            .iter()
-            .filter_map(|name| self.get(name).ok())
-            .collect())
+        self.catalog.names()
     }
 
     pub fn exclusive(&self, name: &str) -> Result<(Entry, File)> {
-        let _catalog = lock(&self.directory())?;
-        let entry = self.get(name)?;
-        let guard = lock(&entry.dir)?;
+        let (entry, guard) = self.lock_entry(name)?;
+        if entry.phase == Phase::Deleting {
+            return Err(Error::Conflict(
+                "Finish deleting this deployment first".into(),
+            ));
+        }
         Ok((entry, guard))
     }
 
+    pub(crate) fn lock_entry(&self, name: &str) -> Result<(Entry, File)> {
+        let _catalog = lock(&self.directory())?;
+        validate_name(name)?;
+        let dir = self.directory().join(name);
+        if !dir.try_exists()? {
+            // A deletion can lose its commit reply after worker cleanup.
+            if self.catalog.get(name, dir.clone())?.phase == Phase::Deleting {
+                ensure_directory(&dir)?;
+            }
+        }
+        let guard = deployment_lock(&dir)?;
+        Ok((self.get(name)?, guard))
+    }
+
     pub fn reserved_ports(&self, except: Option<&Cluster>) -> Result<HashSet<SocketAddrV4>> {
+        let mut reserved = self.worker_ports(except)?;
+        reserved.extend(
+            self.catalog
+                .ports(except.map(|c| c.deployment_id.as_str()))?,
+        );
+        Ok(reserved)
+    }
+
+    pub(crate) fn worker_ports(&self, except: Option<&Cluster>) -> Result<HashSet<SocketAddrV4>> {
         let mut reserved = HashSet::new();
-        let mut entries = self.readable()?;
-        // Stopped deployments on a worker still reserve ports.
+        // The worker can run without any access to the manager's catalog.
         let nodes = self.home.join("nodes");
         if nodes.try_exists()? {
             ensure_directory(&nodes)?;
             for item in fs::read_dir(nodes)? {
                 let dir = item?.path();
-                if dir.join("cluster.toml").exists()
-                    && let Ok(entry) = Entry::read(dir)
-                {
-                    entries.push(entry);
+                if dir.join("cluster.toml").try_exists()? {
+                    return Err(Error::Conflict(
+                        "Unsupported worker configuration. Restore the matching deployment.".into(),
+                    ));
+                }
+                if dir.join("cluster.json").try_exists()? {
+                    let other = Entry::read(dir)?.config;
+                    if except.is_none_or(|c| c.deployment_id != other.deployment_id) {
+                        reserved.extend(other.instances.iter().map(|i| other.endpoint(i)));
+                    }
                 }
             }
         }
-        for other in entries {
-            if !except.is_some_and(|c| {
-                c.name == other.config.name && c.deployment_id == other.config.deployment_id
-            }) {
-                reserved.extend(
-                    other
-                        .config
-                        .instances
-                        .iter()
-                        .map(|i| other.config.endpoint(i)),
-                );
-            }
-        }
         Ok(reserved)
-    }
-
-    // The caller holds the catalog lock. Reserve the number before publishing a
-    // draft. Deleted clusters and interrupted creations must never free an ID.
-    fn allocate_cluster_id(&self) -> Result<u32> {
-        let path = self.home.join("cluster-sequence.json");
-        let last: u32 = match read_json(&path)? {
-            Some(previous) => previous,
-            None if self.names()?.is_empty() => 0,
-            None => return Err(Error::Failed("Missing cluster ID sequence".into())),
-        };
-        if self.readable()?.iter().any(|e| e.config.cluster_id > last) {
-            return Err(Error::Failed(
-                "Cluster ID sequence is behind the catalog".into(),
-            ));
-        }
-        let id = last.checked_add(1).ok_or_else(|| {
-            Error::from_status(
-                ErrorCode::PainErrResourceExhausted as i32,
-                "Cluster IDs exhausted".into(),
-            )
-        })?;
-        write_json(&path, &id)?;
-        File::open(&self.home)?.sync_all()?;
-        Ok(id)
-    }
-
-    // A concurrent change may reserve an endpoint while we prepare agents.
-    // Keep this lock only through publishing the checked configuration.
-    fn reserve(
-        &self,
-        machines: &[Machine],
-        instances: &[Instance],
-        except: Option<&Cluster>,
-    ) -> Result<File> {
-        let catalog = lock(&self.directory())?;
-        let reserved = self.reserved_ports(except)?;
-        for i in instances {
-            let addr = SocketAddrV4::new(machines[i.machine].host, i.port);
-            if reserved.contains(&addr) {
-                return Err(Error::Conflict(format!(
-                    "Endpoint {addr} reserved by another cluster"
-                )));
-            }
-        }
-        Ok(catalog)
     }
 
     pub fn configure(
@@ -286,18 +284,16 @@ impl Store {
         if !editing && dir.try_exists()? {
             return Err(Error::Conflict(format!("Cluster already exists: {name}")));
         }
+        let _guard = editing.then(|| deployment_lock(&dir)).transpose()?;
         let original = source.map(|from| self.get(from)).transpose()?;
-        let _guard = if editing {
-            let guard = lock(&dir)?;
-            if dir.join("bin").exists() {
-                return Err(Error::Conflict(
-                    "Use cluster scale to add instances or copy the deployed configuration.".into(),
-                ));
-            }
-            Some(guard)
-        } else {
-            None
-        };
+        if editing
+            && (original.as_ref().is_none_or(|e| e.phase != Phase::Draft)
+                || dir.join("bin").exists())
+        {
+            return Err(Error::Conflict(
+                "Use cluster scale to add instances or copy the deployed configuration.".into(),
+            ));
+        }
         let template = original.as_ref().map(|entry| &entry.config);
         let current = template.filter(|_| editing);
         let (machines, instances) = allocate(
@@ -339,13 +335,14 @@ impl Store {
             None,
             confirmation,
         )?;
-        let _catalog = self.reserve(&machines, &instances, current)?;
+        let _catalog = lock(&self.directory())?;
         if !editing && dir.try_exists()? {
             return Err(Error::Conflict(format!("Cluster already exists: {name}")));
         }
         let config = Cluster {
             name: name.to_owned(),
             schema: SCHEMA_VERSION,
+            revision: current.map_or(1, |c| c.revision + 1),
             created_at: current.map_or_else(now, |c| c.created_at),
             deployment_id: match current {
                 Some(old) => old.deployment_id.clone(),
@@ -353,7 +350,7 @@ impl Store {
             },
             cluster_id: match current {
                 Some(old) => old.cluster_id,
-                None => self.allocate_cluster_id()?,
+                None => self.catalog.allocate()?,
             },
             machines: crate::machine::bindings(prepared)?,
             tracing,
@@ -366,8 +363,20 @@ impl Store {
         if !editing {
             fs::create_dir(&dir)?;
         }
-        let entry = Entry { dir, config };
-        entry.save_config()?;
+        if let Err(e) = self.catalog.save(&config) {
+            // Only discard the empty directory after confirming that the
+            // database did not commit (a connection can fail during COMMIT).
+            if !editing && matches!(self.catalog.get(name, dir.clone()), Err(Error::NotFound(_))) {
+                let _ = fs::remove_dir(&dir);
+            }
+            return Err(e);
+        }
+        let entry = Entry {
+            dir,
+            config,
+            phase: Phase::Draft,
+            pinned: None,
+        };
         if editing {
             entry.save(&Deployment::default())?;
         }
@@ -415,10 +424,10 @@ impl Store {
         }
         entry.config.machines = nodes;
         entry.config.instances = instances;
+        entry.config.revision += 1;
         entry.config.validate(&entry.config.name)?;
         crate::node::preflight(entry, &added)?;
-        let _catalog = self.reserve(&machines, &added, None)?;
-        entry.save_config()?;
+        self.catalog.save(&entry.config)?;
         Ok(added)
     }
 
@@ -427,18 +436,7 @@ impl Store {
         // Serialize with creation and deletion while publishing the file.
         let catalog = File::open(self.directory())?;
         catalog.lock()?;
-        let mut targets = vec![];
-        for entry in self.readable()? {
-            if !entry.bin().is_dir() {
-                continue;
-            }
-            for instance in &entry.config.instances {
-                targets.push(json!({
-                    "targets": [entry.config.endpoint(instance)],
-                    "labels": {"cluster": entry.config.name, "role": instance.role, "process": instance.id}
-                }));
-            }
-        }
+        let targets = self.catalog.targets()?;
         let monitoring = self.home.join("monitoring");
         let new = !monitoring.try_exists()?;
         ensure_directory(&monitoring)?;
@@ -550,6 +548,7 @@ fn allocate(
                 role,
                 machine,
                 port,
+                overrides: Default::default(),
             });
         }
     }

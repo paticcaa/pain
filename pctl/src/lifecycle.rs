@@ -1,8 +1,8 @@
 use crate::core;
 use crate::error::{Error, Impact, Result, confirm};
 use crate::model::{Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, now_ms};
-use crate::store::{Entry, Store, available, lock};
-use crate::{events, flags, node, process};
+use crate::store::{Entry, Phase, Store, available, lock};
+use crate::{events, node, process};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -38,7 +38,7 @@ fn inactive(entry: &Entry, instance: &Instance) -> Status {
         uptime_seconds: None,
         error: None,
         directory: Default::default(),
-        args: core::args(entry, instance, Default::default()),
+        args: core::args(entry, instance),
     }
 }
 
@@ -46,15 +46,6 @@ pub(crate) fn local_status(entry: &Entry, instance: &Instance) -> Status {
     let dir = entry.work(instance);
     let mut result = inactive(entry, instance);
     result.directory = dir.clone();
-    match flags::instance_values(entry, instance) {
-        Ok(values) if !values.is_empty() => result.args = core::args(entry, instance, values),
-        Ok(_) => {}
-        Err(error) => {
-            // A damaged override must not hide a running process or prevent a stop.
-            result.args.clear();
-            result.error = Some(error.to_string());
-        }
-    }
     match process::inspect(&dir, &entry.bin().join(instance.role.binary())) {
         Ok(Some(task)) => {
             result.pid = Some(task.pid);
@@ -95,10 +86,9 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
             for row in result.iter_mut().filter(|s| s.instance.machine == index) {
                 match &response {
                     Ok(rows) => {
-                        if let Some(status) = rows
-                            .iter()
-                            .find(|s| s.instance == row.instance && s.endpoint == row.endpoint)
-                        {
+                        if let Some(status) = rows.iter().find(|s| {
+                            s.instance.same_binding(&row.instance) && s.endpoint == row.endpoint
+                        }) {
                             *row = status.clone();
                             continue;
                         }
@@ -106,7 +96,7 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
                     }
                     Err(e) => row.error = Some(e.to_string()),
                 }
-                // Only the owning daemon knows the PID and restart overrides.
+                // The owning daemon has not confirmed the process or startup arguments.
                 row.health = Health::Unknown;
                 row.args.clear();
             }
@@ -132,7 +122,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     if interrupted {
         deployment.interrupt();
     }
-    let pinned = core::release(&entry.bin())?;
+    let pinned = &entry.pinned;
     let failed = !deployment.installed && deployment.error.is_some();
     let mut state = if busy && !deployment.active() {
         "updating"
@@ -189,7 +179,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         "name": config.name, "endpoint": config.yama(),
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
-        "installed": deployment.installed, "editable": !entry.bin().exists() && !busy,
+        "installed": deployment.installed, "editable": entry.phase == Phase::Draft && !entry.bin().exists() && !busy,
         "cluster_id": topology.map(|t| &t.cluster_id),
         "initialized": topology.map(|t| t.initialized),
         "pool_count": topology.map(|t| t.pools.len()),
@@ -245,7 +235,7 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
             )));
         }
         let mut command = Command::new(&binary);
-        command.args(core::args(entry, i, flags::instance_values(entry, i)?));
+        command.args(core::args(entry, i));
         if i.role == Role::Yama && bootstrap {
             command.arg("--pain_yama_create_if_missing");
         }
@@ -363,7 +353,11 @@ impl Operation<'_> {
         let bootstrap = !self.progress.installed && i.role == Role::Yama;
         let id = i.id.clone();
         let op = if starting {
-            node::Operation::Start { id, bootstrap }
+            node::Operation::Start {
+                id,
+                revision: self.entry.config.revision,
+                bootstrap,
+            }
         } else {
             node::Operation::Stop { id }
         };
@@ -403,7 +397,10 @@ impl Operation<'_> {
                 bad.instance.id
             )));
         }
-        self.progress.installed = true;
+        if !self.progress.installed {
+            store.catalog.transition(&entry.config, Phase::Installed)?;
+            self.progress.installed = true;
+        }
         Ok(())
     }
 
@@ -458,6 +455,10 @@ impl Operation<'_> {
         confirmation: Option<&str>,
     ) -> Result<()> {
         if let Some(i) = target {
+            if action == Action::Start || action == Action::Restart {
+                // Repair a missed snapshot before stopping a running instance.
+                node::distribute(self.entry, std::slice::from_ref(i))?;
+            }
             if action == Action::Stop || action == Action::Restart {
                 self.transition(i, false)?;
             }
@@ -526,7 +527,7 @@ pub fn run(
         op.execute(store, action, target, confirmation)
     })?;
     drop(guard);
-    view(&entry, true)
+    view(&store.get(name)?, true)
 }
 
 pub fn scale(
@@ -622,9 +623,9 @@ pub(crate) fn require_stopped(entry: &Entry, i: &Instance) -> Result<()> {
 }
 
 pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<Value> {
-    let (entry, _guard) = store.exclusive(name)?;
+    let (entry, _guard) = store.lock_entry(name)?;
     let machines = node::machines(&entry.config.instances);
-    let distributed = entry.bin().exists() || entry.deployment()?.installed;
+    let distributed = entry.pinned.is_some() || entry.bin().exists();
     if distributed {
         for &index in &machines {
             if node::statuses(&entry, index)?
@@ -645,6 +646,9 @@ pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<V
             directory: entry.dir.display().to_string(),
         },
     )?;
+    if entry.phase != Phase::Deleting {
+        store.catalog.transition(&entry.config, Phase::Deleting)?;
+    }
     if distributed {
         for index in machines {
             node::call(&entry, index, node::Operation::Delete)?;
@@ -652,6 +656,7 @@ pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<V
     }
     let catalog = lock(&store.directory())?;
     fs::remove_dir_all(&entry.dir)?;
+    store.catalog.remove(&entry.config)?;
     drop(catalog);
     store.refresh_targets()?;
     Ok(json!({"deleted": name}))

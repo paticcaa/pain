@@ -4,8 +4,8 @@
 
 | 进度 | 范围 |
 | --- | --- |
-| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
-| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[管理数据库](#管理库的数据模型)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[操作持久化](#操作和外部副作用)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
 
 事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开控制台，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
@@ -17,11 +17,11 @@
 
 | 标识 | 谁保存 | 生命周期 |
 | --- | --- | --- |
-| `manager_id` | 管理机的 `$PCTL_HOME/catalog-id.json` 和各目标机的登记记录。拟议的 `catalog.catalog_id` 沿用这个值 | 标识管理目录，更换 Web 地址或重启管理程序时保留 |
+| `manager_id` | 管理机的 `$PCTL_HOME/catalog-id.json` 和各目标机的登记记录。`catalog.catalog_id` 必须与此值一致 | 标识管理目录，更换 Web 地址或重启管理程序时保留 |
 | `machine_id` | 目标机首次登记时生成 UUID，管理端保存对应关系 | 重启、升级或加入同一管理端的其他集群时复用 |
 | `deployment_id` | 管理端创建集群配置时分配 UUID，目标机据此定位部署目录 | 编辑、扩容和重启时保留，复制或同名重建时重新分配 |
 
-管理端将[准备结果](../pctl/src/machine.rs)保存在 `$PCTL_HOME/machines/<IPv4>/prepared.json`。每台机器只登记一个服务 IPv4 地址，并固定部署方式和 daemon 端口。另一张网卡返回同一个 `machine_id` 时，管理端拒绝重复登记，提示使用原地址。删除最后一个集群也保留登记。
+管理端将[准备结果](../pctl/src/machine.rs)保存在[管理库的 `machines` 表](../pctl/src/catalog/machines.rs)。每台机器只登记一个服务 IPv4 地址，并固定部署方式和 daemon 端口。另一张网卡返回同一个 `machine_id` 时，管理端拒绝重复登记，提示使用原地址。删除最后一个集群也保留登记。
 
 ### 目标机如何防止重复安装和启动
 
@@ -167,11 +167,9 @@ pctl --json daemon upgrade
 
 ## 哪些数据进库
 
-目前[集群配置](../pctl/src/store.rs)、[最近操作](../pctl/src/lifecycle.rs)和[事件历史](../pctl/src/events.rs)保存在 TOML 和 JSON 文件中。`events.json` 每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
+[管理数据库](../docs/cn/deployment.md#管理数据库)已接入 CLI 和 Rinne。每个 `PCTL_HOME` 对应一个库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。[最近操作](../pctl/src/lifecycle.rs)和[事件历史](../pctl/src/events.rs)仍在 JSON 文件中，`events.json` 每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
 
-**以下为管理库和事件管道的设计，尚未接入产品。** 每个 `PCTL_HOME` 对应一个管理库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。该机上的 Rinne、CLI 和事件汇总进程可并发访问。
-
-管理操作先提交结果，再尝试追加事件。事件写入失败或历史过期不改变操作结果。
+**以下操作与事件的入库流程为后续设计。** 管理操作先提交结果，再尝试追加事件。事件写入失败或历史过期不改变操作结果。
 
 | 数据 | 负责方 | 保存和读取方式 |
 | --- | --- | --- |
@@ -188,24 +186,24 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 
 沿用 [Cluster](../pctl/src/model.rs) 的两个编号。`cluster_id` 是进入 Pain 对象 ID 的非零 32 位集群号。`deployment_id` 是 pctl 创建的 UUID，也是管理表的关联键和各机部署目录的标识。编辑、扩容和重启保留两者，复制配置与同名重建都分配新值。
 
-拟建十张表。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
+共规划十张表。[现有七张表](../pctl/src/catalog/schema.sql)保存管理配置，`operations`、`operation_steps` 和 `events` 留给后续任务。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
 
 | 表 | 主要字段 | 约束和用途 |
 | --- | --- | --- |
-| `catalog` | `slot, catalog_id, last_cluster_id` | 主键 `slot` 固定为 1。`catalog_id` 必须与管理目录的 `manager_id` 一致，避免误连空库后重新编号 |
+| `catalog` | `slot, catalog_id, schema_version, last_cluster_id` | 主键 `slot` 固定为 1。`catalog_id` 必须与管理目录的 `manager_id` 一致，避免误连空库后重新编号 |
 | `packages` | `sha256, name, version, management_api` | 只记录核心部署包。压缩包摘要为主键，同内容只导入一次 |
 | `templates` | `name, roles_json, flags_json` | 名称为主键，角色数量按机器顺序保存 |
 | `clusters` | `deployment_id, cluster_id, name, revision, phase, created_ms, tracing`，包引用、锁定版本及角色参数 | 部署 ID 为主键，集群号和名称分别唯一。可选的 `package_sha256` 引用 `packages` |
 | `machines` | `machine_id, host, pctl_port, prepared_ms` | 以目标机返回的 `machine_id` 为主键，固定 IPv4 地址 `host` 唯一。端口为空表示本机。最近一次准备成功的时间不代表当前在线 |
-| `cluster_machines` | `deployment_id, machine_id, position` | 主键为部署和机器 ID，部署内位置唯一。`machine_id` 引用 `machines`，不同集群可复用同一机器 |
-| `instances` | `deployment_id, instance_id, role, machine_id, port, overrides_json` | 主键为部署和实例名，组合外键指向本部署的机器。`(machine_id, port)` 全库唯一 |
+| `cluster_machines` | `deployment_id, machine_id, ordinal` | 主键为部署和机器 ID，部署内位置唯一。`machine_id` 引用 `machines`，不同集群可复用同一机器 |
+| `instances` | `deployment_id, instance_id, ordinal, role_name, machine_id, port, overrides_json` | 主键为部署和实例名，组合外键指向本部署的机器。`(machine_id, port)` 全库唯一 |
 | `operations` | `operation_id, deployment_id, revision, action, instance_id, error_code, output_tail` 及执行结果 | 操作 UUID 为主键。按 `(deployment_id, started_ms, operation_id)` 建索引 |
 | `operation_steps` | `operation_id, step_no, kind, instance_id` 及执行结果 | 主键为操作和步骤序号，外键指向操作 |
 | `events` | `deployment_id, event_id, received_ms, time_ms, level, kind, source, instance_id, object, operation_id, trace_id, span_id, attributes_json, error` | 主键为 `(deployment_id, event_id)`，时间索引为 `(deployment_id, received_ms, event_id)` |
 
 集群分别保存锁定的 `pinned_version, management_api` 和参数快照 `template_flags_json, flags_json`。操作和步骤各自保存 `status, started_ms, finished_ms, error`。执行状态从 `running` 变为 `succeeded`、`failed` 或 `interrupted`。启动失败时保留最多 40 行、8 KiB 的输出尾部。
 
-集群另存 `last_event_id` 和 `events_from_ms`，分别表示本部署最后提交的事件号和清理后的时间下界，初值都为 0。两者独立于配置版本 `revision`，编辑配置时不覆盖它们。操作表对 `(deployment_id, operation_id)` 加唯一约束，事件通过可空的组合外键关联同一部署的操作。事件中的实例名是发生时的快照。
+接入事件表时，集群将另存 `last_event_id` 和 `events_from_ms`，分别表示本部署最后提交的事件号和清理后的时间下界，初值都为 0。两者独立于配置版本 `revision`，编辑配置时不覆盖它们。操作表对 `(deployment_id, operation_id)` 加唯一约束，事件通过可空的组合外键关联同一部署的操作。事件中的实例名是发生时的快照。
 
 ### 配置与编号
 
@@ -214,7 +212,7 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 3. 编辑使用 `WHERE deployment_id = ? AND revision = ?` 更新并递增版本。更新行数为零时返回冲突，整个事务回滚。远程预检在事务外进行，提交时重新检查版本和端口。
 4. 模板应用时展开机器布局并复制角色参数。参数按默认值、模板快照、集群角色覆盖、实例持久覆盖的顺序合并。临时改值只影响运行进程。
 
-持久改参时，先核对进程和原值，更新并回读运行值，再提交 `overrides_json` 和新版本。确认提交失败时，在进程和运行值仍匹配的前提下尝试恢复原值。提交结果不明时先查库核对。各机 daemon 只缓存提交后的快照，取消独立写入 `flags.json`。快照同步失败要报告，下一次启动前必须先同步到目标版本。
+持久改参时，先核对进程和原值，更新并回读运行值，再提交 `overrides_json` 和新版本。确认提交失败时，在进程和运行值仍匹配的前提下尝试恢复原值。提交结果不明时先查库核对。各机 daemon 在 `nodes/<deployment_id>/cluster.json` 缓存已提交的快照，持久参数跟随快照同步。快照同步失败要报告，下一次启动前必须先同步到目标版本。
 
 删除 `dev` 后新建同名集群，daemon 队列中尚未拉取的事件仍带旧部署 ID。管理端按部署 ID 丢弃旧记录，新部署不能复用旧游标。删除部署时清理其事件、操作和步骤。
 
@@ -242,7 +240,7 @@ url_file = "manager-db.url"
 
 连接文件相对 `PCTL_HOME` 解析，权限为 `0600`，内容为一条 `mysql://…` 或 `postgresql://…` 连接串。连接信息只交给管理库驱动，不进命令行、实例环境、日志、事件、Agent 配置或 HTTP 响应。配置错误、远程连接失败、已初始化的库丢失或库标识不一致时明确报错，禁止回退到新建 SQLite。
 
-建议用 [SQLx](https://docs.rs/sqlx/0.8.6/sqlx/) 的三个驱动，按 [pctl 的 Rust 工具链](../pctl/Cargo.toml)验证依赖。存储层提供保存布局、记录步骤、追加和查询事件等方法，统一使用[绑定参数](https://docs.rs/sqlx/0.8.6/sqlx/struct.QueryBuilder.html)。占位符、连接设置和建表语句的差异留在存储层。
+[存储层](../pctl/src/catalog/mod.rs)使用 `rusqlite`、`mysql` 和 `postgres` 同步驱动，复用 [pctl 的 Rust 工具链](../pctl/Cargo.toml)和现有阻塞任务。三个后端共享表结构与参数化 SQL。[驱动适配](../pctl/src/catalog/sql.rs)处理占位符、类型、连接和错误。每个管理进程复用连接，事务内不执行 SSH、节点 HTTP 或进程等待。
 
 | 约定 | SQLite | MySQL | PostgreSQL |
 | --- | --- | --- | --- |
@@ -401,7 +399,7 @@ Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/
 
 ## 实施顺序与验收
 
-编号沿用原提案。下表按已合入的 PR 归纳实际进度。
+编号沿用原提案。下表按任务归纳实际进度。
 
 | 任务 | 已交付 | 验证依据 |
 | --- | --- | --- |
@@ -409,6 +407,7 @@ Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/
 | 2. 机器准备 | [#46](https://github.com/paticcaa/pain/pull/46) 在分配角色前准备全部机器，包含远程安装、复用、升级确认和部分失败处理 | [准备与回滚测试](../pctl/tests/integration.py) |
 | 2a、2b、4、4a. 机器归属与管控程序拆分 | [#49](https://github.com/paticcaa/pain/pull/49) 实现一机一个 daemon、三个可执行文件和共享管理逻辑。Rinne 和 CLI 直接调用各机 daemon | [跨账号和跨机测试](../pctl/tests/network.py)、[独立构建检查](../.github/workflows/ubuntu.yml) |
 | 3. 批量添加 | [#50](https://github.com/paticcaa/pain/pull/50) 统一范围解析和顺序，支持异常筛选、错误浮窗与失败重试 | [解析用例](../pctl/src/machine_list.rs)、[浏览器回归](../pctl/tests/browser.cjs) |
+| 5. 管理数据库 | [统一存储层](../pctl/src/catalog/)保存机器登记、编号、配置、端口、模板、部署包和持久参数。默认 SQLite，支持 MySQL 和 PostgreSQL | [三后端共用测试](../pctl/src/catalog/tests.rs)、[部署回归](../pctl/tests/integration.py) |
 
 后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
 
@@ -416,7 +415,6 @@ Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/
 | --- | --- | --- |
 | 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
 | 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
-| 5. 管理数据库 | 2a、4 | 用同一套用例核对三种后端的机器 ID、地址唯一性、配置、编号、模板和端口。拒绝向旧格式目录写入，禁止误建空库或复用集群号 |
 | 6. 操作与步骤 | 5 | 保存操作进度和详情，验证中断恢复、重试和远端状态核实 |
 | 7. 事件存储与 CLI 查询 | 6 | 用管理操作摘要验证短事务、按天清理、分页、增量查询和同名重建。写事件失败不影响操作结果 |
 | 8. 本机 OTLP 与事件汇总 | 7 | 先确定由哪个进程持续拉取和清理。模拟发送端，覆盖纯远程集群、管理机也部署 Pain、关闭 Web、部署隔离、超时丢弃和限频日志 |

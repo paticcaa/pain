@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::flags::{self, Spec};
 use crate::model::Instance;
-use crate::store::{Entry, Store, write_json};
+use crate::store::{Entry, Store};
 use crate::{core, events, node, process};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,14 +26,7 @@ pub fn run(store: &Store, cluster: &str, id: &str, change: Option<Change>) -> Re
     if !entry.deployment()?.installed {
         return Err(Error::Conflict("Deploy this cluster first".into()));
     }
-    let result = node::call(
-        &entry,
-        instance.machine,
-        node::Operation::Flags {
-            id: id.to_owned(),
-            change: change.clone(),
-        },
-    );
+    let result = update(store, &entry, instance, change.as_ref());
     if let Some(change) = change {
         events::record(
             &entry,
@@ -43,6 +36,87 @@ pub fn run(store: &Store, cluster: &str, id: &str, change: Option<Change>) -> Re
         );
     }
     result
+}
+
+fn update(
+    store: &Store,
+    entry: &Entry,
+    instance: &Instance,
+    change: Option<&Change>,
+) -> Result<Value> {
+    let send = |change| {
+        node::call(
+            entry,
+            instance.machine,
+            node::Operation::Flags {
+                id: instance.id.clone(),
+                change,
+            },
+        )
+    };
+    let mut reply = send(change.cloned())?;
+    let previous = reply.as_object_mut().and_then(|v| v.remove("previous"));
+    let Some(change) = change.filter(|c| c.persist) else {
+        return Ok(reply);
+    };
+    let pid = serde_json::from_value(reply["pid"].clone())?;
+    let previous: String = serde_json::from_value(
+        previous.ok_or_else(|| Error::Failed("Missing previous flag value".into()))?,
+    )?;
+    let mut next = instance.clone();
+    set_override(entry, &mut next, change);
+    let result = if next == *instance {
+        Ok(())
+    } else {
+        store.catalog.overrides(&entry.config, &next)
+    };
+    // A dropped commit reply is ambiguous. Re-read before attempting
+    // compensation. The daemon checks both the PID and current value.
+    let saved = store.get(&entry.config.name)?;
+    if let Err(error) = result {
+        if saved.config == entry.config && previous != change.value {
+            send(Some(Change {
+                name: change.name.clone(),
+                value: previous,
+                persist: false,
+                pid: Some(pid),
+                expected: Some(change.value.clone()),
+            }))
+            .map_err(|rollback| {
+                Error::Failed(format!(
+                    "Saving the flag failed: {error}. Reverting failed: {rollback}"
+                ))
+            })?;
+        }
+        if saved.config.deployment_id != entry.config.deployment_id
+            || saved.config.revision != entry.config.revision + 1
+            || saved.config.instance(&instance.id)? != &next
+        {
+            return Err(error);
+        }
+    }
+    // Repeating a persisted change also repairs an earlier failed sync.
+    node::distribute(&saved, std::slice::from_ref(&next)).map_err(|e| {
+        Error::Failed(format!(
+            "Flag saved, but daemon configuration sync failed: {e}"
+        ))
+    })?;
+    Ok(reply)
+}
+
+fn set_override(entry: &Entry, instance: &mut Instance, change: &Change) {
+    let defaults = flags::resolve(
+        instance.role,
+        &entry.config.template_flags,
+        &entry.config.flags,
+    );
+    if defaults.get(&change.name) == Some(&change.value) {
+        instance.overrides.remove(&change.name);
+    } else {
+        instance
+            .overrides
+            .insert(change.name.clone(), change.value.clone());
+    }
 }
 
 #[derive(Debug)]
@@ -148,7 +222,8 @@ pub(crate) fn local(entry: &Entry, instance: &Instance, change: Option<&Change>)
         .ok_or_else(|| Error::Conflict(format!("{} is not running", instance.id)))?;
     let addr = entry.config.endpoint(instance);
     let defaults = flags::resolve(role, &entry.config.template_flags, &entry.config.flags);
-    let mut overrides = flags::instance_values(entry, instance)?;
+    let mut next = instance.clone();
+    let mut previous = None;
     let mut live = read(addr, &specs)?;
     if let Some((spec, change)) = requested {
         let name = spec.name;
@@ -170,21 +245,8 @@ pub(crate) fn local(entry: &Entry, instance: &Instance, change: Option<&Change>)
             apply(addr, spec, &change.value)?;
         }
         if change.persist {
-            if change.value == defaults[name] {
-                overrides.remove(name);
-            } else {
-                overrides.insert(name.to_owned(), change.value.clone());
-            }
-            if let Err(error) = write_json(&dir.join("flags.json"), &overrides) {
-                if current.value != change.value
-                    && let Err(rollback) = apply(addr, spec, &current.value)
-                {
-                    return Err(Error::Failed(format!(
-                        "Saving {name} failed: {error}. Reverting failed: {rollback}"
-                    )));
-                }
-                return Err(error);
-            }
+            previous = Some(current.value.clone());
+            set_override(entry, &mut next, change);
         }
         live.get_mut(name).unwrap().value.clone_from(&change.value);
     }
@@ -192,9 +254,9 @@ pub(crate) fn local(entry: &Entry, instance: &Instance, change: Option<&Change>)
         let name = s.name;
         let current = &live[name];
         json!({"name":name, "choices":s.choices, "reloadable":current.reloadable, "value":current.value,
-               "role_value":defaults[name], "startup":overrides.get(name).unwrap_or(&defaults[name])})
+               "role_value":defaults[name], "startup":next.overrides.get(name).unwrap_or(&defaults[name])})
     }).collect();
-    Ok(json!({"instance":instance.id, "pid":task.pid, "flags":flags}))
+    Ok(json!({"instance":instance.id, "pid":task.pid, "flags":flags, "previous":previous}))
 }
 
 #[cfg(test)]

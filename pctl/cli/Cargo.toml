@@ -11,5 +11,6 @@ pctl-control.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+rusqlite = "0.44"
 tempfile = "3"
 toml = "0.8"
