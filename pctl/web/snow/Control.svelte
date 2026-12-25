@@ -6,6 +6,7 @@
   import { icon } from './icons.js';
   import { narrow } from './layout.js';
   import Charts from './Charts.svelte';
+  import MachineIssue from './MachineIssue.svelte';
   import Menu from './Menu.svelte';
   import Picker from './Picker.svelte';
 
@@ -53,6 +54,8 @@
   <Tag {...props}>{text}</Tag>
 {:else if component === 'number'}
   <Badge size={20} count={text} color="var(--number-color, var(--black-40))"/>
+{:else if component === 'machineIssue'}
+  <MachineIssue {host} {...props}/>
 {:else if component === 'disclosure'}
   <Accordion variant="divided" size="sm" bind:value={active}>
     <AccordionItem value="details">
@@ -98,6 +101,8 @@
   </Tab>
 {:else if component === 'input'}
   <Input {...props} clearable={false} onchange={numberChange}/>
+{:else if component === 'textarea'}
+  <Textarea {...props}/>
 {:else if component === 'checkbox'}
   <Checkbox {...props} {checked}>{text}{#if hint}<small>{hint}</small>{/if}</Checkbox>
 {:else if component === 'radio'}

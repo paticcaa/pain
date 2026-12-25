@@ -253,26 +253,42 @@ td code, td .snowui-link { font: inherit; }
 .deployment-steps, .deployment-steps > span, .plan-summary { display: flex; align-items: center; gap: 8px; }
 .deployment-steps { gap: 16px; color: var(--quiet); padding-bottom: 20px; }
 .deployment-steps [aria-current] { --number-color: var(--ink); color: var(--ink); font-weight: 600; }
-.machine-head { margin: 16px 0 8px; }
-.machine { display: grid; grid-template-columns: 24px minmax(130px,1.15fr) minmax(160px,1.8fr) minmax(90px,1fr) auto;
-  gap: 12px; align-items: end; background: var(--light); padding: 12px; border-radius: 12px; }
-.machine:has(.mode[value=local]) { grid-template-columns: 24px minmax(130px,1.15fr) minmax(160px,2.8fr) auto; }
-.machine + .machine { margin-top: 8px; }
-/* Keep validated fields aligned when SnowUI measures them before a resize. */
+#machine-selection { margin-top: 16px; }
+#machine-selection:first-child { margin-top: 0; }
+#machine-selection > label { display: block; }
 #machines-step .snowui-input-error-layout { min-width: 100%; max-width: 100%; }
-#machine-summary { margin-right: auto; font-size: 12px; color: var(--quiet); }
-#machine-list:not(:has(.mode[value=remote])) ~ .prepare-hint .remote-hint { display: none; }
-.dialog-body .prepare-hint, .machine-result { display: flex; align-items: flex-start; gap: 8px; }
-.machine-result { grid-column: 2 / -1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; line-height: 18px; }
-.machine[data-state=ready] { --number-color: var(--success); }
+#machine-selection :is(.snowui-textarea,.snowui-input):has([aria-invalid=true]) {
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+.machine-options { display: flex; align-items: center; margin-top: 16px; gap: 24px; }
+.local-machine, .machine-options > label { display: grid; align-items: center; gap: 12px; }
+.local-machine { grid-template-columns: auto minmax(0,240px); }
+.local-machine .snowui-input:has(:disabled) { background: var(--hover); }
+.forms .local-machine input:disabled { background: transparent; }
+.machine-options > label { grid-template-columns: auto 128px; margin-left: auto; }
+.dialog-body .machine-options .snowui-input { margin: 0; width: 100%; }
+.machine-head { margin: 20px 0 8px; flex-wrap: wrap; gap: 4px 12px; }
+#machine-summary { margin-right: auto; color: var(--quiet); font-size: 12px; }
+#machine-list { box-sizing: content-box; max-height: 240px; overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+#machine-list:empty { display: none; }
+.machine { display: grid; grid-template-columns: 24px minmax(0,1fr) 72px 152px 24px;
+  gap: 0 12px; align-items: center; height: 40px; padding: 0 12px; color: var(--quiet); font-size: 12px; line-height: 18px; }
+.machine + .machine { border-top: 1px solid var(--line); }
+.machine > code { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; line-height: 20px; }
+.machine-result, .dialog-body .prepare-hint { display: flex; align-items: center; gap: 8px; }
+.dialog-body .prepare-hint { align-items: flex-start; margin-top: 12px; }
+.machine[data-state=ready] .machine-result { color: var(--ink); }
 .machine[data-state=ready] .machine-result .glyph { color: var(--success); }
-.machine[data-state=failed] { --number-color: var(--red); }
-.machine[data-state=failed] .machine-result { color: var(--red); }
-.machine .snowui-badge { margin-bottom: 12px; }
-.machine [data-action=remove-machine] { margin-bottom: 10px; }
-.machine .picker { margin-top: 8px; width: 100%; font-weight: 400; }
-.machine label > span, .role-group label:not(.check) { font-size: 12px; line-height: 18px; color: var(--quiet); }
-.machine :is(input,.select), .role-group input { color: var(--ink); font-size: 14px; }
+.machine button.machine-result { justify-self: start; margin-left: -12px; gap: 4px; color: var(--red); white-space: nowrap; }
+.machine-result[aria-expanded=true] { background: var(--hover); }
+.machine-popover { width: min(360px,calc(100vw - 32px)); color: var(--ink); overflow-wrap: anywhere; }
+.machine-popover [role=dialog] { outline: none; }
+.machine-popover p { margin-top: 12px; color: var(--ink-80); }
+.machine-popover .line ~ .line { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; }
+.machine-popover pre { margin: 4px 0 0; max-height: min(128px,25dvh); overflow: auto;
+  white-space: pre-wrap; font-size: 12px; line-height: 18px; color: var(--ink-80); user-select: text; }
+.role-group label:not(.check) { font-size: 12px; line-height: 18px; color: var(--quiet); }
+.role-group input { color: var(--ink); font-size: 14px; }
 .package-picker, .tracing { margin-top: 20px; }
 .package-picker .line, .template-field .line { margin-top: 8px; }
 .package-picker .picker, .template-field .picker, .template-field input { min-width: 0; flex: 1; margin: 0; }
@@ -407,7 +423,7 @@ dd { overflow-wrap: anywhere; }
   button { transition: none; }
 }
 @media (pointer: coarse), (max-width: 740px) {
-  .machine button { margin-bottom: 0; }
+  .machine { grid-template-columns: 24px minmax(0,1fr) 64px 152px 36px; }
 }
 @media (max-width: 1120px) {
   .topbar, main { width: calc(100% - 48px); }
@@ -523,19 +539,14 @@ dd { overflow-wrap: anywhere; }
 @media (max-width: 620px) {
   .deployment-steps { gap: 8px; }
   .deployment-steps > span { gap: 4px; }
-  .machine, .machine:has(.mode[value=local]) {
-    grid-template-columns: 24px minmax(0,1fr) 72px auto; gap: 8px;
-  }
-  .machine .mode { min-width: 0; }
-  .machine label:has(.mode) { grid-area: 1 / 2 / 2 / 4; }
-  .machine label:has([name=host]) { grid-area: 2 / 1 / 3 / 3; }
-  .machine label:has([name=pctl_port]) { grid-area: 2 / 3 / 3 / 5; }
-  .machine:has(.mode[value=local]) label:has([name=host]) { grid-column: 1 / -1; }
-  .machine-result { grid-column: 1 / -1; }
-  .machine-head { flex-wrap: wrap; gap: 4px 12px; }
-  .machine-head button { margin-left: auto; }
-  #machine-summary:not(:empty) { order: 1; width: 100%; }
-  .machine [data-action=remove-machine] { grid-area: 1 / 4; margin: 0; }
+  .machine-options { display: grid; gap: 12px; }
+  .machine-options > label { grid-template-columns: 1fr 128px; margin: 0; }
+  .local-machine { grid-template-columns: auto minmax(0,1fr); }
+  .machine { grid-template-columns: 20px minmax(0,1fr) auto 36px; grid-template-rows: 24px 28px;
+    align-content: center; height: 64px; gap: 0 8px; padding: 0 8px; }
+  .machine-result { grid-area: 2 / 2 / 3 / 4; }
+  .machine [data-action=remove-machine] { grid-area: 1 / 4 / 3 / 5; }
+  #machine-summary { order: 1; width: 100%; }
   .assignment { grid-template-columns: minmax(0,1fr) 112px; gap: 8px; padding: 12px; }
   .assignment .port-fields { grid-column: 1 / -1; }
   .assignment .port-fields:empty { display: none; }
@@ -549,10 +560,7 @@ dd { overflow-wrap: anywhere; }
   .dialog-foot:has([data-action=previous]:not([hidden])) [data-action=close] { display: none; }
   .dialog-foot:has([data-action=previous]:not([hidden])) { justify-content: space-between; }
   .dialog-foot [data-action=previous] { margin-left: 0; }
-  .machine, .machine:has(.mode[value=local]) { grid-template-columns: 24px minmax(0,1fr) auto; padding: 8px; }
-  .machine label:has(.mode) { grid-column: 2; }
-  .machine [data-action=remove-machine] { grid-column: 3; }
-  .machine label:has([name=host]), .machine label:has([name=pctl_port]) { grid-area: auto / 1 / auto / -1; }
+  .local-machine, .machine-options > label { grid-template-columns: minmax(0,1fr); gap: 8px; }
 }
 
 @media (max-width: 400px) {

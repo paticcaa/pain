@@ -187,11 +187,11 @@ before preparing an existing host.
 
 Choose **Create cluster** and follow the two steps.
 
-1. Add machines by private IPv4 address or hostname and select the installed
-   core or choose **Import package** to load a local archive, an HTTP(S) URL,
-   or an absolute path on an SSH host. Start the console
-   only on the manager, for example `node01`. Mark it as local and add
-   `node02` and `node03` as remote machines. Select **Prepare and continue**.
+1. Paste private IPv4 addresses or hostnames into **Remote machine list**.
+   For example, select **Include this machine** on `node01` and enter
+   `node[02-03]`. Check the preview, then select the installed core or
+   **Import package** to load a local archive, an HTTP(S) URL, or an
+   absolute path on an SSH host. Select **Prepare and continue**.
    The manager resolves hostnames to IPv4 addresses. It starts a local daemon
    if selected and uses passwordless SSH to install or start remote daemons as needed.
    Retry any failed machines before assigning roles.
@@ -205,7 +205,7 @@ Choose **Create cluster** and follow the two steps.
 Save the configuration, review the endpoints, then choose **Deploy and start**.
 **Creating, editing and copying a draft now prepare every listed machine**,
 including hosts without assigned roles. To prepare machines independently,
-run `pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080`.
+run `pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080'`.
 Preparation leaves healthy daemons running even if you cancel the wizard.
 It allocates no cluster ID and starts no core processes. Deployment, startup
 and expansion recheck the machines. Each daemon checks both the machine

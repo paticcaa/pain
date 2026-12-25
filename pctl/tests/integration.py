@@ -274,7 +274,7 @@ class ManagementPackage(InstalledManager):
             results = list(pool.map(start, homes))
         winner, = [i for i, result in enumerate(results) if result["ok"]]
         loser = 1 - winner
-        self.assertEqual(results[loser]["error"]["code"], "conflict")
+        self.assertEqual(results[loser]["error"]["code"], "conflict", results[loser])
         self.assertFalse((homes[loser] / "daemon/settings.json").exists())
         owner = json.loads((self.root / "deployment/pain/machine/owner.json").read_text())
         self.assertEqual(owner["home"], str(homes[winner]))
@@ -378,7 +378,7 @@ class ManagementPackage(InstalledManager):
     def test_prepare_limits_machine_count_before_resolving_hosts(self):
         self.start_console()
         # Large enough to exercise the request limit. Reject the count first.
-        too_many = [{"host": "x" * 200}] * 97
+        too_many = [{"host": ".".join(["x" * 50] * 4)}] * 97
         error = self.post("/machines/prepare", {"machines": too_many}, 400)
         self.assertIn("96", error["message"])
         self.assertFalse(self.call("daemon", "status")["running"])
@@ -428,6 +428,82 @@ class ManagementPackage(InstalledManager):
         rows = self.post("/machines/prepare", {"machines": machines})["machines"]
         self.assertEqual([r["machine_id"] for r in rows if r["ready"]], [a.machine_id for a in agents])
 
+    def test_preview_and_cli_share_expansion_without_contacting_hosts(self):
+        self.ssh_home(console=False)
+        self.start_console()
+        items = ["127.0.0.1", "127.0.0.2-3:8080", "127.0.0.2:8080", "node[01-02]:8181"]
+        preview = self.post("/machines/preview", items)
+        self.assertEqual(preview["duplicates"], 1)
+        self.assertEqual([r["host"] for r in preview["machines"]],
+                         ["127.0.0.1", "127.0.0.2", "127.0.0.3", "node01", "node02"])
+        self.assertEqual(self.post("/machines/preview", ["node[01-97]:8080"]),
+                         {"index": 0, "issue": "limit"})
+        # DNS aliases are checked together after expansion and before preparation.
+        error = self.call("machine", "prepare", "--machine", "localhost",
+                          "--machine", "127.0.0.1-3:8080", error="invalid_argument")
+        self.assertEqual(error["issue"], "alias")
+        self.assertEqual(error["hosts"], ["localhost", "127.0.0.1"])
+        self.assertFalse(self.call("daemon", "status")["running"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_cli_prepares_an_overlapping_range_once_in_placement_order(self):
+        self.ssh_home(console=False)
+        with socket.socket() as sock:
+            sock.bind(("", 0))
+            port = sock.getsockname()[1]
+        hosts = ["127.0.0.3", "127.0.0.2"]
+        for host in hosts:
+            root = self.agent_root(host)
+            self.addCleanup(lambda r=root: self.agent_daemon(r, "stop") if (r / "pctl-daemon").exists() else None)
+        args = ["--machine", f"{hosts[0]}:{port}", "--machine", f"127.0.0.2-3:{port}"]
+        rows = self.call("machine", "prepare", *args)["machines"]
+        ids = [self.agent_daemon(self.agent_root(host), "status")["machine_id"] for host in hosts]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(rows, [{"host": host, "pctl_port": port, "ready": True, "machine_id": mid}
+                                for host, mid in zip(hosts, ids)])
+        draft = self.call("cluster", "create", "dev", *args, "--place", "asura-1=127.0.0.2")
+        self.assertEqual([m["host"] for m in draft["config"]["machines"]], hosts)
+        self.assertEqual([m["machine_id"] for m in draft["config"]["machines"]], ids)
+        self.assertEqual(next(i for i in draft["config"]["instances"] if i["id"] == "asura-1")["machine"], 1)
+        self.assertEqual((self.root / "calls").read_text().splitlines().count("install"), 2)
+        self.assertFalse(self.call("daemon", "status")["running"])
+
+    def test_prepare_distinguishes_invalid_identity_from_a_protected_directory(self):
+        self.ssh_home()
+
+        class Unidentified(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("x-pctl-version", "0.2.0")
+                self.send_header("x-pctl-service", "daemon")
+                self.send_header("x-pctl-manager-id", "invalid")
+                self.end_headers()
+                self.wfile.write(b"OK")
+
+        with http.server.HTTPServer(("127.0.0.2", 0), Unidentified) as server:
+            host, port = server.server_address
+            body = {"machines": [{"host":host, "pctl_port":port}]}
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = self.post("/machines/prepare", body, 409)
+                self.assertEqual(result["machines"][0]["issue"], "identity")
+                self.assertFalse((self.root / "calls").exists())
+            finally:
+                server.shutdown()
+                thread.join()
+        root = self.agent_root(host)
+        (root / "web").mkdir(parents=True)
+        (root / "web/settings.json").write_text("{}")
+        (root / "nodes").mkdir()
+        deployment = root / "nodes/deployment"
+        deployment.write_text("preserve")
+        result = self.post("/machines/prepare", body, 409)
+        self.assertEqual(result["machines"][0]["issue"], "directory")
+        self.assertEqual((self.root / "calls").read_text().splitlines(), ["inspect"])
+        self.assertEqual(deployment.read_text(), "preserve")
+        self.assertFalse((root / "pctl-daemon").exists())
+
     def test_prepare_keeps_successes_and_retries_without_a_cluster(self):
         self.ssh_home(console=False)
         self.start_console()
@@ -449,6 +525,7 @@ class ManagementPackage(InstalledManager):
         self.assertEqual([r["host"] for r in error["machines"]], [m["host"] for m in machines])
         self.assertEqual([r["ready"] for r in error["machines"]], [False, True, True])
         self.assertIn(failed_addr, error["machines"][0]["error"])
+        self.assertEqual(error["machines"][0]["issue"], "occupied")
         self.assertFalse((self.root / "machines/127.0.0.3/prepared.json").exists())
         self.assertTrue((self.root / "machines/127.0.0.2/prepared.json").exists())
         pid = self.agent_daemon(ready, "status")["pid"]
@@ -797,6 +874,7 @@ class ManagementPackage(InstalledManager):
         pid = daemon("status")["pid"]
         error = self.call("cluster", "create", "dev", "--machine", addr, error="conflict")
         self.assertIn(owner, error["message"])
+        self.assertEqual(error["machines"][0]["issue"], "owner")
         self.assertEqual(daemon("status")["pid"], pid)
         self.call("cluster", "create", "test", "--machine", self.url.removeprefix("http://"),
                   error="conflict")

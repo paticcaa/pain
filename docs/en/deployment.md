@@ -27,7 +27,7 @@ Open the printed URL on this host. **Rinne has no login.** Anyone with access ca
 
 ### 1. Add the local machine
 
-Select **Create cluster** and name it `dev`. Choose **Local**, enter `127.0.0.1` and keep the default package. Select **Prepare and continue**. The role editor opens once the local pctl daemon is ready.
+Select **Create cluster** and name it `dev`. Leave **Remote machine list** empty, select **Include this machine**, enter `127.0.0.1` and keep the default package. Select **Prepare and continue**. The role editor opens once the local pctl daemon is ready.
 
 [![The dev cluster with one local machine at 127.0.0.1 in Rinne][machine]][machine]
 
@@ -90,7 +90,7 @@ pctl --json package list
 
 The browser only talks to Rinne. Rinne and `pctl` both call the same Rust library to manage the catalog and coordinate cluster operations. Each calls the daemon on the target machine directly over HTTP. Rinne runs without invoking the CLI for requests. The CLI works with Web stopped.
 
-Preparation starts or reuses a daemon on each selected host. Choose **Local** to run Pain on the management host. Its daemon listens on a free loopback port by default, separate from the service IP. With only remote hosts selected, the management host can leave its daemon stopped. Deployment, startup and expansion recheck the machines. Control the local service independently with these commands.
+Preparation starts or reuses a daemon on each selected host. Select **Include this machine** to run Pain on the management host. Its daemon listens on a free loopback port by default, separate from the service IP. With only remote hosts selected, the management host can leave its daemon stopped. Deployment, startup and expansion recheck the machines. Control the local service independently with these commands.
 
 ```bash
 pctl daemon start
@@ -107,15 +107,29 @@ The running daemon reports `role` (`daemon`), `pid`, `url`, `healthy` and two ID
 
 Only one daemon can bind the machine socket in each Linux network namespace, even across accounts and ports. After a stop, ownership checks depend on using the original account. On a conflict, check that account, the registered paths and the listening address. Restore any missing registration or settings. Older installations keyed by address and port have no in-place migration. Use fresh machines or isolated containers for testing.
 
-Enter private IPv4 addresses or hostnames. **Prepare and continue** resolves hostnames on the manager and checks every machine, including those without assigned roles. All machines must be ready before you can assign roles. Fix the issue shown on each failed row and select **Retry failed machines**. Going back preserves the results. Canceling the wizard leaves the daemons running for reuse.
+In **Create cluster → Prepare machines**, paste private IPv4 addresses or hostnames into **Remote machine list**. Separate entries with newlines, commas or spaces. To include the manager as the first machine, select **Include this machine**. The manager previews the list without DNS lookups or connections to the targets.
 
-**Behavior change.** Creating, editing or copying a draft now prepares all target machines and may install or start remote agents over SSH. To check machines independently, repeat `--machine` for each remote `host:port` and optionally include one local address without a port. This requires no core package, allocates no cluster number and starts no Yama, Asura or Oni processes.
+| Input | Preview |
+| --- | --- |
+| `10.0.0.12-14` | Three hosts ending in 12, 13 and 14 on the default port (8080) |
+| `node[01-03]:8181` | node01 through node03, all on port 8181 |
+| `node07, 10.0.0.25:8081` | node07 on the default port and the second host on 8081 |
+
+The 96-machine limit includes local and existing machines. Identical entries keep their first position. Templates follow preview order. Scaling out preserves existing addresses and their order.
+
+**Prepare and continue** resolves hostnames on the manager and checks every machine, including those without assigned roles. All machines must be ready before you can assign roles. Going back preserves the results. Canceling the wizard leaves the daemons running for reuse.
+
+If preparation fails, select **Errors only** to filter the list. Click a reason such as **Port in use** to see suggested fixes and copy the original error. Press Esc or click outside the popover to close it. Fix the affected machines and select **Retry failed machines**.
+
+**Behavior change.** Creating, editing or copying a draft now prepares all target machines and may install or start remote agents over SSH. To check machines independently, repeat `--machine` for remote `host:port` entries and optionally include one local address without a port. Include the port on each remote range and quote expressions to protect brackets from shell expansion. This requires no core package, allocates no cluster number and starts no Yama, Asura or Oni processes.
 
 ```bash
-pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080
+pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080' --machine 'node[01-03]:8181'
 ```
 
-The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready` and `error` in `error.machines` and retry just the failed addresses. Each successful row includes `machine_id`. The manager records the ID, one fixed IPv4 address per machine, the agent port and the preparation time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
+The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready`, `error` and the optional `issue` in `error.machines` and retry just the failed addresses. Each successful row includes `machine_id`. The manager records the ID, one fixed IPv4 address per machine, the agent port and the preparation time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
+
+If a port is in use (`occupied`), verify the address and the listening service. For an unverified daemon (`identity`), a different manager (`owner`) or an installation directory that cannot be reused (`directory`), preserve the deployment and check the account, manager and directory. For a registration conflict (`registered`), retry with the registered settings.
 
 Allow non-interactive SSH from the manager to each remote IP and open the required ports on a trusted network. The manager reuses healthy agents with the same owner and build. If a connection is refused, it checks `~/deployment/pain/machine/agent/` on the remote machine, then installs or restarts the agent as needed. It refuses to replace other services and agents belonging to another manager. SSH transfers only `pctl-daemon`. The agent directly handles core installation, process control and log reads. Workers need neither the CLI nor the console. The endpoints have no authentication.
 

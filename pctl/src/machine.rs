@@ -26,10 +26,10 @@ fn registration(root: &Path, machine: Machine) -> Result<Option<Registration>> {
                 Some(addr) => format!("Use the existing agent at {addr}."),
                 None => "Select the local machine without a pctl port.".into(),
             };
-            return Err(Error::Conflict(format!(
-                "{} is already registered. {hint}",
-                machine.host
-            )));
+            return Err(
+                Error::Conflict(format!("{} is already registered. {hint}", machine.host))
+                    .on_machine(machine.host, "registered"),
+            );
         }
     }
     Ok(saved)
@@ -81,7 +81,8 @@ fn check_host(seen: &mut HashMap<String, Machine>, id: &str, machine: Machine) -
         return Err(Error::Conflict(format!(
             "Machine {id} is already registered at {}. Use the registered address.",
             other.host
-        )));
+        ))
+        .on_machine(machine.host, "registered"));
     }
     seen.insert(id.to_owned(), machine);
     Ok(())
@@ -110,6 +111,8 @@ pub struct Outcome {
     ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     backup: Option<PathBuf>,
 }
@@ -179,9 +182,10 @@ pub fn prepare(
     let mut expected = HashMap::new();
     for machine in ordered {
         match machine.remote() {
-            None => check_ip(machine.host)?,
+            None => check_ip(machine.host).map_err(|e| e.on_machine(machine.host, "local"))?,
             Some(addr) if reserved.contains(&addr) => {
-                return Err(Error::Conflict(format!("Agent address {addr} is reserved")));
+                return Err(Error::Conflict(format!("Agent address {addr} is reserved"))
+                    .on_machine(machine.host, "reserved"));
             }
             Some(_) => {}
         }
@@ -234,7 +238,8 @@ pub fn prepare(
             *result = Err(Error::Conflict(format!(
                 "Missing or changed identity at {}. Restore the original registration.",
                 machine.host
-            )));
+            ))
+            .on_machine(machine.host, "identity"));
         } else if let Some(id) = plan.machine_id()
             && let Err(e) = check_host(&mut seen, id, machine)
         {
@@ -256,6 +261,7 @@ pub fn prepare(
             machine_id: None,
             ready: result.is_ok(),
             error: None,
+            issue: None,
             backup: None,
         };
         let result = result.and_then(|(machine_id, backup)| {
@@ -276,6 +282,9 @@ pub fn prepare(
             Err(e) => {
                 row.ready = false;
                 row.error = Some(e.to_string());
+                if let Error::Machine { issue, .. } = &e {
+                    row.issue = Some(issue);
+                }
                 failure.get_or_insert(e);
             }
         }

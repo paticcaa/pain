@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
 use crate::flags::RoleFlags;
+use crate::machine_list::{self, MAX_MACHINES};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -8,7 +9,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
 pub const SCHEMA_VERSION: u32 = 4;
-const MAX_MACHINES: usize = 96;
 
 pub fn now() -> u64 {
     now_ms() / 1000
@@ -113,40 +113,52 @@ fn machine_host<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<String, D::Error> {
     let host = String::deserialize(input)?;
-    if host.contains(':') || host.contains('\0') {
-        return Err(serde::de::Error::custom("Expected a host without a port"));
+    if !machine_list::valid_host(&host) {
+        return Err(serde::de::Error::custom(
+            "Expected a single host without a port",
+        ));
     }
-    Ok(host)
-}
-
-impl std::str::FromStr for MachineSpec {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (host, pctl_port) = match value.split_once(':') {
-            Some((host, port)) => (
-                host,
-                Some(port.parse().map_err(|_| {
-                    Error::Invalid("Use a local host or a remote HOST:PCTL_PORT".into())
-                })?),
-            ),
-            None => (value, None),
-        };
-        Ok(Self {
-            host: host.into(),
-            pctl_port,
-        })
-    }
+    Ok(host.to_ascii_lowercase())
 }
 
 impl MachineSpec {
+    /// Expand CLI expressions before DNS lookups. Web forms submit the previewed hosts individually.
+    pub fn parse_list(values: &[String]) -> Result<Vec<Self>> {
+        let list = machine_list::expand(values).map_err(|(index, problem)| {
+            Error::Invalid(format!("{}: {}", values[index], problem.message()))
+        })?;
+        Ok(list
+            .machines
+            .into_iter()
+            .map(|m| Self {
+                host: m.host,
+                pctl_port: m.pctl_port,
+            })
+            .collect())
+    }
+
     pub fn resolve_list(values: &[Self]) -> Result<Vec<Machine>> {
         if values.len() > MAX_MACHINES {
             return Err(Error::Invalid(format!(
                 "Use at most {MAX_MACHINES} machines"
             )));
         }
-        values.iter().map(Self::resolve).collect()
+        let mut seen = BTreeMap::new();
+        let mut machines = Vec::with_capacity(values.len());
+        for spec in values {
+            let machine = spec
+                .resolve()
+                .map_err(|e| e.on_machine(&spec.host, "dns"))?;
+            if let Some(first) = seen.insert(machine.host, &spec.host) {
+                return Err(Error::Alias {
+                    first: first.clone(),
+                    second: spec.host.clone(),
+                    address: machine.host,
+                });
+            }
+            machines.push(machine);
+        }
+        Ok(machines)
     }
 
     fn resolve(&self) -> Result<Machine> {
@@ -161,18 +173,6 @@ impl MachineSpec {
             // Debian often maps the machine's own hostname to 127.0.1.1.
             default_ip()
         } else {
-            if name.len() > 253
-                || !name.starts_with(|c: char| c.is_ascii_alphabetic())
-                || name.split('.').any(|part| {
-                    part.is_empty()
-                        || part.len() > 63
-                        || part.starts_with('-')
-                        || part.ends_with('-')
-                        || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            {
-                return Err(Error::Invalid(format!("Invalid machine name: {name}")));
-            }
             let ips: HashSet<_> = (name, 0)
                 .to_socket_addrs()
                 .map_err(|e| Error::Invalid(format!("Cannot resolve {name}: {e}")))?
@@ -215,11 +215,12 @@ pub fn validate_machines(machines: &[Machine]) -> Result<()> {
     }
     if machines.iter().any(|m| m.remote().is_some())
         && machines.iter().any(|m| m.host.is_private())
-        && machines.iter().any(|m| m.host.is_loopback())
+        && let Some(local) = machines.iter().find(|m| m.host.is_loopback())
     {
         return Err(Error::Invalid(
             "Use reachable private addresses on every machine in a distributed cluster".into(),
-        ));
+        )
+        .on_machine(local.host, "network"));
     }
     Ok(())
 }
@@ -380,7 +381,7 @@ impl Layout {
             .into_iter()
             .map(|(id, host)| {
                 let ip = addresses
-                    .get(&host)
+                    .get(&host.to_ascii_lowercase())
                     .copied()
                     .or_else(|| host.parse().ok())
                     .ok_or_else(|| Error::Invalid(format!("Unknown machine: {host}")))?;

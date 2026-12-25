@@ -96,6 +96,7 @@ fn web_routes() -> Router<Console> {
         .route("/events.js", js(include_str!("../assets/events.js")))
         .route("/views.js", js(include_str!("../assets/views.js")))
         .route("/forms.js", js(include_str!("../assets/forms.js")))
+        .route("/machines.js", js(include_str!("../assets/machines.js")))
         .route("/flags.js", js(include_str!("../assets/flags.js")))
         .route("/logs.js", js(include_str!("../assets/logs.js")))
         .route("/logo.svg", svg(include_str!("../assets/logo.svg")))
@@ -122,6 +123,10 @@ fn web_routes() -> Router<Console> {
             ),
         )
         .route("/api/v1/version", get(api::version))
+        .route(
+            "/api/v1/machines/preview",
+            post(api::preview).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
         // Allow 96 fully qualified hostnames before they resolve to IPv4.
         .route(
             "/api/v1/machines/prepare",

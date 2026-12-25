@@ -13,7 +13,7 @@ use pctl_control::{
     flags::RoleFlags,
     http::{Reply, fail, invalid, receive, reply},
     lifecycle::{self, Action},
-    management,
+    machine_list, management,
     model::{Layout, MachineSpec, Settings, validate_name},
     package, runtime,
     store::Store,
@@ -169,6 +169,15 @@ pub async fn events(State(app): State<Console>, Path(name): Path<String>) -> Rep
 pub struct Preparation {
     machines: Vec<MachineSpec>,
     confirm: Option<String>,
+}
+
+/// Preview never resolves hosts or opens an SSH connection.
+pub async fn preview(Json(values): Json<Vec<String>>) -> Reply {
+    let data = match machine_list::expand(&values) {
+        Ok(list) => json!(list),
+        Err((index, issue)) => json!({"index":index,"issue":issue}),
+    };
+    reply(envelope(Ok(data)))
 }
 
 pub async fn prepare(State(app): State<Console>, Json(plan): Json<Preparation>) -> Reply {

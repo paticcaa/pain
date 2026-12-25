@@ -77,9 +77,9 @@ enum Command {
 enum MachineCommand {
     /// Prepare each requested daemon locally or over SSH.
     Prepare {
-        /// Repeat for each local HOST or remote HOST:PCTL_PORT.
+        /// Repeat for local HOST or remote HOST:PCTL_PORT, e.g. 'node[01-03]:8080'.
         #[arg(long = "machine", required = true)]
-        machines: Vec<MachineSpec>,
+        machines: Vec<String>,
         #[arg(long)]
         confirm: Option<String>,
     },
@@ -242,9 +242,9 @@ impl Options {
 
 #[derive(Args)]
 struct LayoutOptions {
-    /// Repeat for each machine. Use a local host or a remote HOST:PCTL_PORT.
+    /// Repeat for local HOST or remote HOST:PCTL_PORT, e.g. '10.0.0.2-4:8080'.
     #[arg(long = "machine")]
-    machines: Vec<MachineSpec>,
+    machines: Vec<String>,
     /// Repeatable assignment, e.g. --place asura-2=192.168.1.12.
     #[arg(long = "place", value_name = "INSTANCE=HOST")]
     placements: Vec<String>,
@@ -282,7 +282,13 @@ impl LayoutOptions {
                 return Err(Error::Invalid(format!("Duplicate assignment for {id}")));
             }
         }
-        Layout::resolve(&self.machines, placements, self.asuras, self.onis, ports)
+        Layout::resolve(
+            &MachineSpec::parse_list(&self.machines)?,
+            placements,
+            self.asuras,
+            self.onis,
+            ports,
+        )
     }
 }
 
@@ -466,9 +472,11 @@ fn execute(cli: Cli) -> Result<Value> {
             }?;
             Ok(json!(package))
         }
-        Command::Machine(MachineCommand::Prepare { machines, confirm }) => {
-            management::prepare(&store, &machines, confirm.as_deref())
-        }
+        Command::Machine(MachineCommand::Prepare { machines, confirm }) => management::prepare(
+            &store,
+            &MachineSpec::parse_list(&machines)?,
+            confirm.as_deref(),
+        ),
         Command::Cluster(cmd) => cluster(&store, cmd),
         Command::Template(cmd) => template::run(
             &store,
