@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 const MAX_MACHINES: usize = 96;
 
 pub fn now() -> u64 {
@@ -81,7 +81,7 @@ impl Role {
 #[serde(deny_unknown_fields)]
 pub struct Machine {
     pub host: Ipv4Addr,
-    /// None means the pctl process managing the cluster runs on this machine.
+    /// Omit the port to prepare this host locally and use its loopback listener.
     pub pctl_port: Option<u16>,
 }
 
@@ -97,20 +97,33 @@ impl Machine {
         self.pctl_port
             .map(|port| SocketAddrV4::new(self.host, port))
     }
+}
 
-    /// Bound the list before DNS lookups. Keep names only for placement
-    /// arguments in this request and persist the resolved addresses.
-    pub fn parse_list(values: &[String]) -> Result<Vec<(&str, Self)>> {
-        if values.len() > MAX_MACHINES {
-            return Err(Error::Invalid(format!(
-                "Use at most {MAX_MACHINES} machines"
-            )));
-        }
-        values.iter().map(|v| Self::parse(v)).collect()
+/// An unresolved host from the CLI or HTTP API. Only an explicit port
+/// enables remote installation, never a colon embedded in a Web host field.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineSpec {
+    #[serde(deserialize_with = "machine_host")]
+    host: String,
+    pctl_port: Option<u16>,
+}
+
+fn machine_host<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<String, D::Error> {
+    let host = String::deserialize(input)?;
+    if host.contains(':') || host.contains('\0') {
+        return Err(serde::de::Error::custom("Expected a host without a port"));
     }
+    Ok(host)
+}
 
-    fn parse(value: &str) -> Result<(&str, Self)> {
-        let (name, pctl_port) = match value.split_once(':') {
+impl std::str::FromStr for MachineSpec {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (host, pctl_port) = match value.split_once(':') {
             Some((host, port)) => (
                 host,
                 Some(port.parse().map_err(|_| {
@@ -119,6 +132,26 @@ impl Machine {
             ),
             None => (value, None),
         };
+        Ok(Self {
+            host: host.into(),
+            pctl_port,
+        })
+    }
+}
+
+impl MachineSpec {
+    pub fn resolve_list(values: &[Self]) -> Result<Vec<Machine>> {
+        if values.len() > MAX_MACHINES {
+            return Err(Error::Invalid(format!(
+                "Use at most {MAX_MACHINES} machines"
+            )));
+        }
+        values.iter().map(Self::resolve).collect()
+    }
+
+    fn resolve(&self) -> Result<Machine> {
+        let name = self.host.as_str();
+        let pctl_port = self.pctl_port;
         let host = if let Ok(ip) = name.parse() {
             ip
         } else if pctl_port.is_none()
@@ -157,12 +190,17 @@ impl Machine {
             }
             ips.into_iter().next().unwrap()
         };
-        Ok((name, Self { host, pctl_port }))
+        Ok(Machine { host, pctl_port })
     }
 }
 
 pub fn validate_machines(machines: &[Machine]) -> Result<()> {
     let mut hosts = HashSet::new();
+    if machines.iter().filter(|m| m.remote().is_none()).count() > 1 {
+        return Err(Error::Invalid(
+            "Use only one address for the local machine".into(),
+        ));
+    }
     if machines.is_empty()
         || machines.len() > MAX_MACHINES
         || machines.iter().any(|m| {
@@ -194,7 +232,15 @@ pub struct Instance {
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Bind assignments to the identity verified during preparation, not just an IP.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Node {
+    #[serde(flatten)]
+    pub machine: Machine,
+    pub machine_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Cluster {
     pub schema: u32,
     pub name: String,
@@ -203,7 +249,7 @@ pub struct Cluster {
     pub deployment_id: String,
     /// Stable numeric identity used in file IDs. Independent of the worker directory key.
     pub cluster_id: u32,
-    pub machines: Vec<Machine>,
+    pub machines: Vec<Node>,
     pub tracing: bool,
     /// Snapshot the template so editing or deleting it cannot affect a cluster.
     #[serde(default, skip_serializing_if = "RoleFlags::is_empty")]
@@ -217,12 +263,12 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    pub fn endpoint(&self, instance: &Instance) -> SocketAddrV4 {
-        SocketAddrV4::new(self.machines[instance.machine].host, instance.port)
+    pub fn hosts(&self) -> Vec<Machine> {
+        self.machines.iter().map(|node| node.machine).collect()
     }
 
-    pub fn remote(&self, instance: &Instance) -> Option<SocketAddrV4> {
-        self.machines[instance.machine].remote()
+    pub fn endpoint(&self, instance: &Instance) -> SocketAddrV4 {
+        SocketAddrV4::new(self.machines[instance.machine].machine.host, instance.port)
     }
 
     pub fn yama(&self) -> SocketAddrV4 {
@@ -242,7 +288,15 @@ impl Cluster {
 
     pub fn validate(&self, name: &str) -> Result<()> {
         validate_name(name)?;
-        validate_machines(&self.machines)?;
+        let hosts = self.hosts();
+        validate_machines(&hosts)?;
+        let mut ids = HashSet::new();
+        for node in &self.machines {
+            crate::daemon::validate_id(&node.machine_id)?;
+            if !ids.insert(&node.machine_id) {
+                return Err(Error::Invalid("Duplicate machine identity".into()));
+            }
+        }
         crate::flags::validate(&self.template_flags, &self.flags)?;
         validate_name(&self.deployment_id)?;
         if let Some(package) = &self.package {
@@ -253,7 +307,7 @@ impl Cluster {
                 "Invalid identity or unsupported cluster schema for {name}"
             )));
         }
-        let mut ports: HashSet<_> = self.machines.iter().filter_map(|m| m.remote()).collect();
+        let mut ports: HashSet<_> = hosts.iter().filter_map(|m| m.remote()).collect();
         let mut last = Role::Yama;
         let mut count = [0; 3];
         for instance in &self.instances {
@@ -305,6 +359,42 @@ pub struct Layout {
     pub onis: Option<usize>,
     /// A partial map. Unspecified ports are preserved on edit or allocated automatically.
     pub ports: BTreeMap<String, u16>,
+}
+
+impl Layout {
+    /// Resolve once so placements refer to the addresses in this request.
+    pub fn resolve(
+        specs: &[MachineSpec],
+        placements: BTreeMap<String, String>,
+        asuras: Option<usize>,
+        onis: Option<usize>,
+        ports: BTreeMap<String, u16>,
+    ) -> Result<Self> {
+        let machines = MachineSpec::resolve_list(specs)?;
+        let addresses: BTreeMap<_, _> = specs
+            .iter()
+            .zip(&machines)
+            .map(|(spec, m)| (&spec.host, m.host))
+            .collect();
+        let placements = placements
+            .into_iter()
+            .map(|(id, host)| {
+                let ip = addresses
+                    .get(&host)
+                    .copied()
+                    .or_else(|| host.parse().ok())
+                    .ok_or_else(|| Error::Invalid(format!("Unknown machine: {host}")))?;
+                Ok((id, ip))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            machines,
+            placements,
+            asuras,
+            onis,
+            ports,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -365,7 +455,6 @@ pub enum Step {
     CheckPorts,
     Bootstrap,
     Install,
-    Directories,
     Targets,
     Distribute,
     Start(String),

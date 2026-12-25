@@ -1,0 +1,22 @@
+//! Shared management and node operations. No console assets or frontend build.
+pub mod agent;
+pub mod command;
+pub mod core;
+pub mod daemon;
+pub mod error;
+pub mod events;
+pub mod flags;
+pub mod host;
+pub mod http;
+pub mod lifecycle;
+pub mod machine;
+pub mod management;
+pub mod model;
+pub mod node;
+pub mod package;
+mod process;
+pub mod runtime;
+pub mod service;
+pub mod store;
+pub mod template;
+pub mod web;

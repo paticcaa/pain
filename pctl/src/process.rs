@@ -113,17 +113,15 @@ pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
 /// a unique server for this home, never an arbitrary listener on its port.
 pub fn inspect_service(home: &Path, binary: &Path, name: &str) -> Result<Option<Process>> {
     let dir = home.join(name);
-    let expected = format!("{name}\0serve\0");
     let uid = fs::metadata("/proc/self")?.uid();
     let is_server = |pid| -> Result<bool> {
         let path = std::path::PathBuf::from(format!("/proc/{pid}"));
-        // Short-lived CLI children share the server's cwd and can exit
-        // between the directory listing and reading their command line.
+        // A short-lived child can exit between listing /proc and reading cmdline.
         let args = match fs::read(path.join("cmdline")) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             other => other?,
         };
-        if args.splitn(2, |&b| b == 0).nth(1) != Some(expected.as_bytes()) {
+        if args.splitn(2, |&b| b == 0).nth(1) != Some(b"serve\0") {
             return Ok(false);
         }
         if fs::metadata(&path)?.uid() != uid
@@ -178,7 +176,7 @@ pub fn inspect_service(home: &Path, binary: &Path, name: &str) -> Result<Option<
     Ok(found)
 }
 
-pub fn spawn(dir: &Path, command: &mut Command) -> Result<u32> {
+pub fn spawn(dir: &Path, command: &mut Command) -> Result<()> {
     fs::create_dir_all(dir)?;
     let output = OpenOptions::new()
         .append(true)
@@ -218,7 +216,10 @@ pub fn spawn(dir: &Path, command: &mut Command) -> Result<u32> {
         let _ = child.wait();
         return Err(error);
     }
-    Ok(pid)
+    // The agent is long-lived. Reap each process it starts, without stealing
+    // exit statuses from other commands or terminating children on shutdown.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 pub fn stop(dir: &Path, binary: &Path) -> Result<()> {

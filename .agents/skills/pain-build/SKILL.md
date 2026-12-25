@@ -21,19 +21,20 @@ Linux x86-64 需支持 AVX2。使用 Python 3、C++23 和 Cargo，保留已有�
 ./z.py build asura
 ./z.py build pain pain_demo
 ./z.py build --preset relwithdbg pain-binary
-./z.py build pctl rinne
+./z.py build pctl pctl-daemon
+./z.py build rinne
 ```
 
 - 全量构建包含核心、SDK、C++ 测试、硬件示例和 Rust 工作区。构建测试程序不会运行测试。硬件示例只编译，NVMe 示例可能写入设备或重置存储区。
 - `pain-binary` 包含 Yama、Asura、Oni 和 sad，`pain-sdk` 构建 SDK 及其库。单独构建服务或测试时，新目录默认跳过硬件依赖。
-- `pctl` 内嵌 Rinne 控制台。Cargo 使用 `pctl/Cargo.lock` 和 `--locked`。前端构建需要 Node.js 和 npm，建议使用 Node.js 20 或更高版本。首次构建或依赖变化时自动按 `pctl/web/package-lock.json` 安装依赖。仅构建管理包时无需准备 vcpkg。
+- `pctl`、`pctl-daemon` 和 `rinne` 是三个独立的可执行文件。只编译 CLI 和 daemon 无需 Node.js 或 npm。Cargo 使用 `pctl/Cargo.lock` 和 `--locked`。`rinne` 内嵌前端静态资源，构建需要 Node.js 和 npm，建议使用 Node.js 20 或更高版本。首次构建或依赖变化时自动按 `pctl/web/package-lock.json` 安装依赖。仅构建管理包时无需准备 vcpkg。
 - 默认预设为 `debug+asan`，还支持 `debug`、`cov` 和 `relwithdbg`。C++ 程序输出到 `build/<preset>/bin/`。Cargo 对应 `pctl/target/debug/` 或 `pctl/target/release/`，ASan 只用于 C/C++。
 - `./z.py config --clean --preset debug` 重新生成指定预设的 CMake 缓存。`--hardware` 启用硬件示例，`-DNAME=VALUE` 设置 CMake 缓存变量。使用 `./tools/compile_commands.sh` 生成编译数据库。
 - 需要单独指定 vcpkg 二进制缓存时用 `./z.py build --cache-dir build/cache asura`。资源有限时设置 `CMAKE_BUILD_PARALLEL_LEVEL` 和 `VCPKG_MAX_CONCURRENCY`。
 
 ## 安装和验证
 
-仅在任务需要时执行 `./z.py install`。默认用 `relwithdbg` 安装核心，用 Cargo release 安装管理程序，目录为 `output/bin`。`./z.py install core` 和 `./z.py install pctl` 可分别安装，后者原子替换管理程序。设置 `DESTDIR` 可指定其他安装根目录。
+仅在任务需要时执行 `./z.py install`。默认用 `relwithdbg` 安装核心，用 Cargo release 安装管理程序，目录为 `output/bin`。`./z.py install core` 只安装核心，`./z.py install management` 安装完整管理包。可用 `./z.py install pctl`、`./z.py install rinne` 或 `./z.py install pctl-daemon` 单独原子替换对应文件。设置 `DESTDIR` 可指定其他安装根目录。
 
 生成 Linux x86-64 部署包前，先安装核心，再运行 `scripts/package_core.sh`。核对 `output/pain-core-linux-x86_64.tar.gz` 及其 `.sha256`。发布流程见 [release.yml](../../../.github/workflows/release.yml)。
 

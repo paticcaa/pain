@@ -105,7 +105,9 @@ async function verify(browser, width, en) {
     await check(name);
     if (name === 'deployment' && !en) {
       await checkHighlight(page.locator('.language-json'), 'json');
-      assert.match(await page.locator('.language-text').textContent(), /packages\/<sha256>\//);
+      const blocks = page.locator('.language-text');
+      assert.match(await blocks.filter({hasText: 'pctl-control'}).textContent(), /HTTP.*pctl-daemon/);
+      assert.match(await blocks.filter({hasText: '$PCTL_HOME/'}).textContent(), /packages\/<sha256>\//);
       const details = page.locator('article details:not(.local-toc)').first();
       await details.locator('summary').click();
       assert.ok(await details.locator('p').first().isVisible());

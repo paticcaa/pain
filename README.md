@@ -11,7 +11,7 @@ A high-performance distributed storage system designed for scalability and relia
 
 Use Linux x86-64 with AVX2, Python 3, a C++23 compiler and Rust 1.89 or later
 with Cargo. Local process management requires `/proc` and pidfd support.
-Building pctl or Rinne from source also requires Node.js and npm. Use
+Building Rinne from source also requires Node.js and npm. Use
 Node.js 20 or later for the frontend dependencies.
 Docker Compose is only needed for the optional monitoring stack.
 
@@ -121,27 +121,39 @@ hardware examples and deployment package with the default static settings.
 
 ### Management package
 
-Cargo embeds Rinne into the pctl executable and generates the Rust error
-enum from [errno.proto](protocols/pain/proto/errno.proto). The first build
-runs `npm ci` using [the frontend lockfile](pctl/web/package-lock.json).
-The installed manager serves the UI locally without Node.js or a CDN.
-The following commands work without a C++ toolchain, vcpkg or a system `protoc`.
+The management package contains three independent programs.
+
+| Program | Where to install it | What it does |
+| --- | --- | --- |
+| `pctl` | Management host | CLI, JSON output and local service commands |
+| `rinne` | Management host with Web enabled | Console assets and browser API |
+| `pctl-daemon` | Each managed host, also staged on the management host | Runs the assigned Pain processes, serves their logs and manages runtime flags |
+
+Rinne and the CLI share [pctl-control](pctl/src/lib.rs). Each reads the same
+catalog, coordinates deployments and calls the target daemon directly over
+HTTP, including for local instances. The browser connects only to Rinne.
+A management host without local instances can manage remote hosts with
+its own daemon stopped.
+
+Only building Rinne needs Node.js and npm. It runs `npm ci` using the
+[frontend lockfile](pctl/web/package-lock.json). These commands work without
+a C++ toolchain, vcpkg or a system `protoc`. The loopback tests use `cc`
+to isolate test accounts and daemon sockets.
 
 ```bash
-./z.py build pctl              # pctl/target/debug/pctl
-./z.py test test_pctl          # Rust unit tests and CLI contract tests
-./z.py install pctl            # optimized output/bin/pctl
-./z.py test test_pctl_package  # installed CLI and embedded assets on loopback
+./z.py build pctl pctl-daemon  # headless CLI and daemon
+./z.py build rinne             # standalone console with embedded assets
+./z.py test test_pctl          # Rust unit and CLI contract tests
+./z.py install management      # all three programs under output/bin/
+./z.py test test_pctl_package  # management package tests on loopback
 ```
 
-`./z.py build rinne` builds the [Rinne library](pctl/web/Cargo.toml) separately.
-Builds and tests use `--locked` with the [Cargo workspace](pctl/Cargo.toml)
-and [Cargo.lock](pctl/Cargo.lock). Keep
-each package version in its own manifest. Update the workspace lockfile with
-Cargo when changing dependencies or package versions. The core version lives
-in [pain-core.json](src/pain-core.json). Use `pctl --json version` to check all
-three versions. Set `DESTDIR` to stage either package outside `output/`, for
-example `DESTDIR=/tmp/pain-stage ./z.py install pctl` installs `/tmp/pain-stage/bin/pctl`.
+To replace one program, pass its name to `./z.py install`. For example,
+`DESTDIR=/tmp/pain-stage ./z.py install pctl-daemon` stages just the
+worker executable. The [Cargo workspace](pctl/Cargo.toml) uses
+[Cargo.lock](pctl/Cargo.lock) with `--locked`. Each program's `--json version`
+command reports its own build and SHA-256. The CLI and console also report
+the default [core version](src/pain-core.json).
 
 ## Deployment
 
@@ -154,7 +166,7 @@ Pain-defined gflags now
 use `pain_<module>_<name>`, for example `--pain_asura_log_level=info`. Update
 manual launch scripts too. Third-party flags keep their original names.
 Create clusters with Rinne or `pctl cluster create` to generate the required
-schema 3 configuration. Older UUID-based metadata, Raft groups and chunk files
+schema 4 configuration with pinned machine IDs. Older UUID-based metadata, Raft groups and chunk files
 cannot be opened by this version. Use a fresh deployment for testing.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
@@ -164,8 +176,14 @@ save a preference in this browser.
 
 By default, pctl finds clusters in `~/deployment/pain/clusters/` across all
 checkouts. Open **System information** in the header to see the active
-**Data directory**. To use a different directory, set `PCTL_HOME` before
-starting the console or pass `--home` to pctl.
+**Data directory**. To choose a directory, set `PCTL_HOME` or pass `--home`
+before the first daemon start.
+
+Run one daemon per machine under a fixed Linux account. Clusters managed
+together share it. Keep the account's local `~/deployment/pain/machine/`
+directory across restarts. Changing the port or `PCTL_HOME` cannot create
+a second installation. See [machine registration](docs/en/deployment.md#deploy-to-multiple-hosts)
+before preparing an existing host.
 
 Choose **Create cluster** and follow the two steps.
 
@@ -174,8 +192,8 @@ Choose **Create cluster** and follow the two steps.
    or an absolute path on an SSH host. Start the console
    only on the manager, for example `node01`. Mark it as local and add
    `node02` and `node03` as remote machines. Select **Prepare and continue**.
-   The manager resolves hostnames to IPv4 addresses, starts its own daemon
-   and installs or starts remote agents over passwordless SSH as needed.
+   The manager resolves hostnames to IPv4 addresses. It starts a local daemon
+   if selected and uses passwordless SSH to install or start remote daemons as needed.
    Retry any failed machines before assigning roles.
 2. Choose a template, then open the Yama, Asura and Oni tabs
    in turn. Each tab shows machines, ports and searchable role settings. The
@@ -190,19 +208,21 @@ including hosts without assigned roles. To prepare machines independently,
 run `pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080`.
 Preparation leaves healthy daemons running even if you cancel the wizard.
 It allocates no cluster ID and starts no core processes. Deployment, startup
-and expansion recheck the machines. Agents serve health checks and local
-node operations.
+and expansion recheck the machines. Each daemon checks both the machine
+ID and the catalog ID on node requests.
 Clusters in the same `PCTL_HOME` share the manager ID in `catalog-id.json`.
 CLI deployments work with Web off. Changing the console address leaves agents
 connected to the same manager. Use a trusted network with a compatible Linux
 runtime and allow the required ports between hosts.
 
-Rinne compares agent binaries by SHA-256, even when version numbers match.
+The manager compares the SHA-256 of its sibling `pctl-daemon` with the
+running remote daemon, even when version numbers match. Updating only
+`pctl` or `rinne` leaves daemons running. Restart Web after replacing `rinne`.
 Before upgrading, review the manager ID, affected machines and builds.
 Approval restarts the agent services and continues the original operation.
 The agent keeps the previous binary and settings under `backups/`.
 Deployments stay in place and core processes keep running.
-See [agent upgrades](docs/cn/deployment.md#升级远程-pctl) for CLI
+See [agent upgrades](docs/cn/deployment.md#升级远程-pctl-daemon) for CLI
 confirmation and recovery.
 
 **View details** opens the latest operation's steps, timings and diagnostics.
@@ -283,8 +303,8 @@ their numbers. See the [deployment guide](docs/en/deployment.md) and the
 
 ### CLI and automation
 
-The console calls `pctl --json`. The same operations are available to scripts
-and to agents using the [pain-pctl skill](.agents/skills/pain-pctl/SKILL.md).
+Scripts and agents can use `pctl --json` to run the same operations as Rinne.
+See the [pain-pctl skill](.agents/skills/pain-pctl/SKILL.md).
 To manage a cluster directly from the shell, use a unique name.
 
 ```bash
@@ -308,10 +328,11 @@ one Asura instance, pass `--replicas 1`. To choose initial range boundaries, rep
 `--split-key` in increasing order. Retrying with the same name and settings
 reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 
-Clusters have separate ports and working directories under
-`${PCTL_HOME:-$HOME/deployment/pain}/clusters`. `pctl web stop` only stops
+The management host stores cluster definitions under
+`${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
+processes, data and logs under `nodes/<deployment_id>/` in its own home. `pctl web stop` only stops
 the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop
-the daemon independently. Install the management package with `./z.py install pctl` or the
+the daemon independently. Install the management package with `./z.py install management` or the
 core with `./z.py install core`. Each cluster keeps the core binaries from its first
 deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
 version compatibility, stop and delete confirmations, and recovery.

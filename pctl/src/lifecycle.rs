@@ -1,12 +1,10 @@
 use crate::core;
 use crate::error::{Error, Impact, Result, confirm};
-use crate::model::{
-    Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, check_ip, now_ms,
-};
+use crate::model::{Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, now_ms};
 use crate::store::{Entry, Store, available, lock};
 use crate::{events, flags, node, process};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
@@ -44,7 +42,7 @@ fn inactive(entry: &Entry, instance: &Instance) -> Status {
     }
 }
 
-pub fn local_status(entry: &Entry, instance: &Instance) -> Status {
+pub(crate) fn local_status(entry: &Entry, instance: &Instance) -> Status {
     let dir = entry.work(instance);
     let mut result = inactive(entry, instance);
     result.directory = dir.clone();
@@ -84,49 +82,33 @@ pub fn local_status(entry: &Entry, instance: &Instance) -> Status {
 fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
     // Query a machine once per refresh, regardless of the number of roles on it.
     std::thread::scope(|scope| {
-        let mut workers = HashMap::new();
-        if entry.bin().exists() {
-            for addr in node::machines(entry, instances) {
-                workers.insert(addr, scope.spawn(move || node::statuses(entry, addr)));
-            }
-        }
         let mut result: Vec<_> = instances.iter().map(|i| inactive(entry, i)).collect();
-        let local: Vec<_> = instances
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| entry.config.remote(i).is_none())
-            .collect();
-        for batch in local.chunks(8) {
-            let jobs: Vec<_> = batch
-                .iter()
-                .map(|&(index, i)| (index, scope.spawn(move || local_status(entry, i))))
-                .collect();
-            for (index, job) in jobs {
-                result[index] = job.join().expect("status worker panicked");
-            }
+        if !entry.bin().exists() && entry.deployment().is_ok_and(|d| !d.installed) {
+            return result;
         }
-        for (addr, job) in workers {
+        let workers: Vec<_> = node::machines(instances)
+            .into_iter()
+            .map(|index| (index, scope.spawn(move || node::statuses(entry, index))))
+            .collect();
+        for (index, job) in workers {
             let response = job.join().expect("machine request panicked");
-            for row in result
-                .iter_mut()
-                .filter(|s| entry.config.remote(&s.instance) == Some(addr))
-            {
+            for row in result.iter_mut().filter(|s| s.instance.machine == index) {
                 match &response {
                     Ok(rows) => {
-                        if let Some(remote) = rows
+                        if let Some(status) = rows
                             .iter()
                             .find(|s| s.instance == row.instance && s.endpoint == row.endpoint)
                         {
-                            *row = remote.clone();
+                            *row = status.clone();
+                            continue;
                         }
+                        row.error = Some(format!("Daemon did not report {}", row.instance.id));
                     }
-                    Err(e) => {
-                        row.health = Health::Unknown;
-                        // Only the owning worker knows this instance's restart overrides.
-                        row.args.clear();
-                        row.error = Some(e.to_string());
-                    }
+                    Err(e) => row.error = Some(e.to_string()),
                 }
+                // Only the owning daemon knows the PID and restart overrides.
+                row.health = Health::Unknown;
+                row.args.clear();
             }
         }
         result
@@ -252,7 +234,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     Ok(data)
 }
 
-pub fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
+pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
     let dir = entry.work(i);
     let binary = entry.bin().join(i.role.binary());
     if process::inspect(&dir, &binary)?.is_none() {
@@ -284,7 +266,7 @@ pub fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
     process::wait_healthy(&dir, &binary, entry.config.endpoint(i))
 }
 
-pub fn stop_local(entry: &Entry, i: &Instance) -> Result<()> {
+pub(crate) fn stop_local(entry: &Entry, i: &Instance) -> Result<()> {
     process::stop(&entry.work(i), &entry.bin().join(i.role.binary()))
 }
 
@@ -379,60 +361,36 @@ impl Operation<'_> {
             Step::Stop(i.id.clone())
         })?;
         let bootstrap = !self.progress.installed && i.role == Role::Yama;
-        if let Some(addr) = self.entry.config.remote(i) {
-            let id = i.id.clone();
-            let op = if starting {
-                node::Operation::Start { id, bootstrap }
-            } else {
-                node::Operation::Stop { id }
-            };
-            node::call(self.entry, addr, op)?;
-            Ok(())
-        } else if starting {
-            start_local(self.entry, i, bootstrap)
+        let id = i.id.clone();
+        let op = if starting {
+            node::Operation::Start { id, bootstrap }
         } else {
-            stop_local(self.entry, i)
-        }
+            node::Operation::Stop { id }
+        };
+        node::call(self.entry, i.machine, op)?;
+        Ok(())
     }
 
     fn deploy(&mut self, store: &Store, action: Action, confirmation: Option<&str>) -> Result<()> {
         let entry = self.entry;
-        self.step(Step::CheckPorts)?;
-        for i in entry
-            .config
-            .instances
-            .iter()
-            .filter(|i| entry.config.remote(i).is_none())
-        {
-            check_ip(*entry.config.endpoint(i).ip())?;
-            if process::inspect(&entry.work(i), &entry.bin().join(i.role.binary()))?.is_none()
-                && !available(*entry.config.endpoint(i).ip(), i.port)
-            {
-                return Err(Error::Conflict(format!(
-                    "{}: port {} is occupied",
-                    i.id, i.port
-                )));
-            }
-        }
-        if entry.config.machines.iter().any(|m| m.remote().is_some()) {
-            self.step(Step::Bootstrap)?;
-        }
-        node::preflight(
+        self.step(Step::Bootstrap)?;
+        let prepared = crate::machine::prepare(
             store,
-            entry,
-            &entry.config.instances,
-            action.name(),
+            &entry.config.hosts(),
+            (action.name(), &entry.config),
+            Some(entry),
             confirmation,
         )?;
+        if crate::machine::bindings(prepared)? != entry.config.machines {
+            return Err(Error::Conflict(
+                "Prepared machine identities changed".into(),
+            ));
+        }
+        self.step(Step::CheckPorts)?;
+        node::preflight(entry, &entry.config.instances)?;
         self.step(Step::Install)?;
         core::install(entry, store)?;
         store.refresh_targets()?;
-        self.step(Step::Directories)?;
-        for i in &entry.config.instances {
-            if entry.config.remote(i).is_none() {
-                fs::create_dir_all(entry.work(i))?;
-            }
-        }
         self.distribute(&entry.config.instances)?;
         self.start_instances(None)?;
         self.step(Step::Health)?;
@@ -450,14 +408,8 @@ impl Operation<'_> {
     }
 
     fn distribute(&mut self, instances: &[Instance]) -> Result<()> {
-        if instances
-            .iter()
-            .any(|i| self.entry.config.remote(i).is_some())
-        {
-            self.step(Step::Distribute)?;
-            node::distribute(self.entry, instances)?;
-        }
-        Ok(())
+        self.step(Step::Distribute)?;
+        node::distribute(self.entry, instances)
     }
 
     fn start_members(&mut self, register: &[Instance], start: &[Instance]) -> Result<()> {
@@ -659,7 +611,7 @@ pub fn require_yama(entry: &Entry) -> Result<()> {
     Ok(())
 }
 
-pub fn require_stopped(entry: &Entry, i: &Instance) -> Result<()> {
+pub(crate) fn require_stopped(entry: &Entry, i: &Instance) -> Result<()> {
     if process::inspect(&entry.work(i), &entry.bin().join(i.role.binary()))?.is_some() {
         return Err(Error::Conflict(format!(
             "Stop {} before moving or deleting its deployment",
@@ -671,20 +623,17 @@ pub fn require_stopped(entry: &Entry, i: &Instance) -> Result<()> {
 
 pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<Value> {
     let (entry, _guard) = store.exclusive(name)?;
-    for i in &entry.config.instances {
-        if entry.config.remote(i).is_none() {
-            require_stopped(&entry, i)?;
-        }
-    }
-    let remotes = node::machines(&entry, &entry.config.instances);
-    if entry.bin().exists() {
-        for &addr in &remotes {
-            if node::statuses(&entry, addr)?
+    let machines = node::machines(&entry.config.instances);
+    let distributed = entry.bin().exists() || entry.deployment()?.installed;
+    if distributed {
+        for &index in &machines {
+            if node::statuses(&entry, index)?
                 .iter()
                 .any(|s| s.pid.is_some() || s.health == Health::Unknown)
             {
+                let host = entry.config.machines[index].machine.host;
                 return Err(Error::Conflict(format!(
-                    "Stop {name} on {addr} before deleting it"
+                    "Stop {name} on {host} before deleting it"
                 )));
             }
         }
@@ -696,9 +645,9 @@ pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<V
             directory: entry.dir.display().to_string(),
         },
     )?;
-    if entry.bin().exists() {
-        for addr in remotes {
-            node::call(&entry, addr, node::Operation::Delete)?;
+    if distributed {
+        for index in machines {
+            node::call(&entry, index, node::Operation::Delete)?;
         }
     }
     let catalog = lock(&store.directory())?;
@@ -710,21 +659,18 @@ pub fn delete(store: &Store, name: &str, confirmation: Option<&str>) -> Result<V
 
 pub fn logs(entry: &Entry, id: &str, stdout: bool, lines: usize) -> Result<Value> {
     let i = entry.config.instance(id)?;
-    if let Some(addr) = entry.config.remote(i) {
-        return node::call(
-            entry,
-            addr,
-            node::Operation::Logs {
-                id: id.to_owned(),
-                stdout,
-                lines,
-            },
-        );
-    }
-    local_logs(entry, i, stdout, lines)
+    node::call(
+        entry,
+        i.machine,
+        node::Operation::Logs {
+            id: id.to_owned(),
+            stdout,
+            lines,
+        },
+    )
 }
 
-pub fn local_logs(entry: &Entry, i: &Instance, stdout: bool, lines: usize) -> Result<Value> {
+pub(crate) fn local_logs(entry: &Entry, i: &Instance, stdout: bool, lines: usize) -> Result<Value> {
     let filename = if stdout {
         "stdout.log".into()
     } else {

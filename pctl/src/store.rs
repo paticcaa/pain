@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub fn ensure_directory(dir: &Path) -> Result<()> {
@@ -26,21 +26,14 @@ pub fn ensure_directory(dir: &Path) -> Result<()> {
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let temp = path.with_extension(format!("new.{}", std::process::id()));
-    let mut output = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temp)?;
+    // Several in-process callers can publish snapshots concurrently.
+    let mut output = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     output.write_all(bytes)?;
-    if mode != 0o600 {
-        use std::os::unix::fs::PermissionsExt;
-        output.set_permissions(fs::Permissions::from_mode(mode))?;
-    }
-    output.sync_all()?;
-    fs::rename(temp, path)?;
+    output
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    output.as_file().sync_all()?;
+    output.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -96,7 +89,7 @@ impl Entry {
             )));
         }
         let file = dir.join("cluster.toml");
-        if file.is_symlink() || dir.join("bin").is_symlink() || dir.join(".staging").is_symlink() {
+        if file.is_symlink() || dir.join("bin").is_symlink() {
             return Err(Error::Invalid(format!(
                 "Unexpected symlink in cluster {}",
                 dir.display()
@@ -331,7 +324,7 @@ impl Store {
             .tracing
             .unwrap_or_else(|| template.is_some_and(|c| c.tracing));
         drop(catalog);
-        crate::machine::prepare(
+        let prepared = crate::machine::prepare(
             self,
             &machines,
             (
@@ -362,7 +355,7 @@ impl Store {
                 Some(old) => old.cluster_id,
                 None => self.allocate_cluster_id()?,
             },
-            machines,
+            machines: crate::machine::bindings(prepared)?,
             tracing,
             template_flags,
             flags,
@@ -401,27 +394,30 @@ impl Store {
         reserved.extend(registered);
         let (machines, instances) =
             allocate(layout, Some(&entry.config), Change::Expand, reserved)?;
-        let mut added = Vec::new();
-        for i in &instances {
-            if !entry.config.instances.iter().any(|old| old.id == i.id) {
-                let dir = entry.work(i);
-                if machines[i.machine].remote().is_none()
-                    && (dir.is_symlink() || dir.try_exists()?)
-                {
-                    return Err(Error::Conflict(format!(
-                        "Instance directory already exists: {}",
-                        dir.display()
-                    )));
-                }
-                added.push(i.clone());
-            }
+        let added: Vec<_> = instances
+            .iter()
+            .filter(|i| !entry.config.instances.iter().any(|old| old.id == i.id))
+            .cloned()
+            .collect();
+        drop(_catalog);
+        let prepared = crate::machine::prepare(
+            self,
+            &machines,
+            ("scale", &entry.config, &instances),
+            Some(entry),
+            confirmation,
+        )?;
+        let nodes = crate::machine::bindings(prepared)?;
+        if !nodes.starts_with(&entry.config.machines) {
+            return Err(Error::Conflict(
+                "Existing machine identities cannot change during expansion".into(),
+            ));
         }
-        entry.config.machines = machines;
+        entry.config.machines = nodes;
         entry.config.instances = instances;
         entry.config.validate(&entry.config.name)?;
-        drop(_catalog);
-        crate::node::preflight(self, entry, &added, "scale", confirmation)?;
-        let _catalog = self.reserve(&entry.config.machines, &added, None)?;
+        crate::node::preflight(entry, &added)?;
+        let _catalog = self.reserve(&machines, &added, None)?;
         entry.save_config()?;
         Ok(added)
     }
@@ -480,13 +476,13 @@ fn allocate(
 ) -> Result<(Vec<Machine>, Vec<Instance>)> {
     let machines = if layout.machines.is_empty() {
         template
-            .map(|c| c.machines.clone())
+            .map(Cluster::hosts)
             .unwrap_or_else(|| vec![Machine::local(default_ip())])
     } else {
         layout.machines
     };
     validate_machines(&machines)?;
-    if change == Change::Expand && template.is_some_and(|c| !machines.starts_with(&c.machines)) {
+    if change == Change::Expand && template.is_some_and(|c| !machines.starts_with(&c.hosts())) {
         return Err(Error::Invalid(
             "Existing machines cannot change during expansion".into(),
         ));

@@ -1,35 +1,29 @@
-use crate::error::{Error, Result};
-use crate::lifecycle::{self, Action};
-use crate::model::{API_VERSION, Layout, Machine, Settings, default_ip};
-use crate::store::Store;
-use crate::{core, daemon, package, service, web};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use pctl_control::command::{self as cli, field, machine_report};
+use pctl_control::error::{Error, Result};
+use pctl_control::lifecycle::{self, Action};
+use pctl_control::model::{Layout, MachineSpec, Settings};
+use pctl_control::store::Store;
+use pctl_control::{
+    core, daemon, events, flags, management, package, runtime, service, template, web,
+};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::env;
+use std::collections::BTreeMap;
 use std::net::SocketAddrV4;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(version, about = "Pain cluster manager")]
 struct Cli {
-    /// Return a single versioned JSON envelope, including on failure.
-    #[arg(long, global = true)]
-    json: bool,
-    /// Configuration and data root (default: PCTL_HOME or ~/deployment/pain).
-    #[arg(long, global = true)]
-    home: Option<PathBuf>,
-    /// Pain distribution bin directory (default: PCTL_CORE_DIR or next to pctl).
-    #[arg(long, global = true)]
-    core_dir: Option<PathBuf>,
+    #[command(flatten)]
+    options: cli::Options,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Report management, UI and core versions independently.
+    /// Report the CLI build and installed Pain version.
     Version,
     /// Prepare hosts independently of any cluster.
     #[command(subcommand)]
@@ -37,22 +31,9 @@ enum Command {
     /// Import and list Pain deployment archives.
     #[command(subcommand)]
     Package(PackageCommand),
-    /// Local handoff from the manager's staged executable over SSH.
-    #[command(hide = true)]
-    InstallAgent { plan: String },
     /// Save and reuse role layouts and gflags.
     #[command(subcommand)]
-    Template(crate::template::Command),
-    /// Local worker for the machine API. Never forward these requests to another host.
-    #[command(hide = true)]
-    Node {
-        #[arg(long)]
-        listen: SocketAddrV4,
-        #[arg(long)]
-        key: String,
-        #[arg(long)]
-        request: String,
-    },
+    Template(TemplateCommand),
     /// Manage named clusters. Creation prepares machines and saves a draft.
     #[command(subcommand)]
     Cluster(ClusterCommand),
@@ -84,7 +65,7 @@ enum Command {
     /// Inspect or control a single process.
     #[command(subcommand)]
     Instance(InstanceCommand),
-    /// Manage the local manager daemon or remote agent.
+    /// Manage this machine’s daemon.
     #[command(subcommand)]
     Daemon(service::Action<daemon::Start>),
     /// Manage the independent HTTP console.
@@ -94,11 +75,11 @@ enum Command {
 
 #[derive(Subcommand)]
 enum MachineCommand {
-    /// Start the local daemon and prepare remote agents over SSH when needed.
+    /// Prepare each requested daemon locally or over SSH.
     Prepare {
         /// Repeat for each local HOST or remote HOST:PCTL_PORT.
         #[arg(long = "machine", required = true)]
-        machines: Vec<String>,
+        machines: Vec<MachineSpec>,
         #[arg(long)]
         confirm: Option<String>,
     },
@@ -208,6 +189,23 @@ enum PoolCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum TemplateCommand {
+    List,
+    /// Save per-machine role counts as a JSON array, in machine list order.
+    Create {
+        name: String,
+        #[arg(long)]
+        roles: String,
+        /// Role defaults as JSON, e.g. '{"yama":{"pain_yama_log_level":"warn"}}'.
+        #[arg(long, default_value = "{}")]
+        flags: String,
+    },
+    Delete {
+        name: String,
+    },
+}
+
 #[derive(Args)]
 struct Options {
     /// Export OTLP traces to the local Jaeger collector.
@@ -233,9 +231,9 @@ impl Options {
             template_flags: self
                 .template_flags
                 .as_deref()
-                .map(crate::flags::parse)
+                .map(flags::parse)
                 .transpose()?,
-            flags: self.flags.as_deref().map(crate::flags::parse).transpose()?,
+            flags: self.flags.as_deref().map(flags::parse).transpose()?,
             package: self.package,
             layout: self.layout.parse()?,
         })
@@ -246,7 +244,7 @@ impl Options {
 struct LayoutOptions {
     /// Repeat for each machine. Use a local host or a remote HOST:PCTL_PORT.
     #[arg(long = "machine")]
-    machines: Vec<String>,
+    machines: Vec<MachineSpec>,
     /// Repeatable assignment, e.g. --place asura-2=192.168.1.12.
     #[arg(long = "place", value_name = "INSTANCE=HOST")]
     placements: Vec<String>,
@@ -263,26 +261,13 @@ struct LayoutOptions {
 
 impl LayoutOptions {
     fn parse(self) -> Result<Layout> {
-        let mut layout = Layout {
-            asuras: self.asuras,
-            onis: self.onis,
-            ..Layout::default()
-        };
-        let mut addresses = HashMap::new();
-        for (name, machine) in Machine::parse_list(&self.machines)? {
-            addresses.insert(name, machine.host);
-            layout.machines.push(machine);
-        }
+        let mut placements = BTreeMap::new();
+        let mut ports = BTreeMap::new();
         for spec in self.placements {
             let (id, addr) = spec
                 .split_once('=')
                 .ok_or_else(|| Error::Invalid("Use --place INSTANCE=HOST".into()))?;
-            let ip = addresses
-                .get(addr)
-                .copied()
-                .or_else(|| addr.parse().ok())
-                .ok_or_else(|| Error::Invalid(format!("Unknown machine: {addr}")))?;
-            if layout.placements.insert(id.to_owned(), ip).is_some() {
+            if placements.insert(id.to_owned(), addr.to_owned()).is_some() {
                 return Err(Error::Invalid(format!("Duplicate placement for {id}")));
             }
         }
@@ -293,11 +278,11 @@ impl LayoutOptions {
             let port = port
                 .parse()
                 .map_err(|_| Error::Invalid(format!("Invalid port: {port}")))?;
-            if layout.ports.insert(id.to_string(), port).is_some() {
+            if ports.insert(id.to_string(), port).is_some() {
                 return Err(Error::Invalid(format!("Duplicate assignment for {id}")));
             }
         }
-        Ok(layout)
+        Layout::resolve(&self.machines, placements, self.asuras, self.onis, ports)
     }
 }
 
@@ -361,56 +346,30 @@ enum LogSource {
 fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
     use ClusterCommand::*;
     match command {
-        List => {
-            let mut rows = Vec::new();
-            let mut unavailable = Vec::new();
-            for name in store.names()? {
-                match store
-                    .get(&name)
-                    .and_then(|entry| lifecycle::view(&entry, false))
-                {
-                    Ok(view) => rows.push(view),
-                    Err(err) => unavailable.push(json!({"name": name, "error": err.detail()})),
-                }
-            }
-            Ok(json!({"clusters": rows, "unavailable": unavailable}))
-        }
+        List => management::list(store),
         Show { name } => lifecycle::view(&store.get(&name)?, true),
-        Events { name } => crate::events::list(&store.get(&name)?),
+        Events { name } => events::list(&store.get(&name)?),
         Create {
             name,
             options,
             confirm,
-        } => lifecycle::view(
-            &store.configure(&name, options.settings()?, None, confirm.as_deref())?,
-            true,
-        ),
+        } => management::configure(store, &name, options.settings()?, None, confirm.as_deref()),
         Edit {
             name,
             options,
             confirm,
-        } => lifecycle::view(
-            &store.configure(&name, options.settings()?, Some(&name), confirm.as_deref())?,
-            true,
+        } => management::configure(
+            store,
+            &name,
+            options.settings()?,
+            Some(&name),
+            confirm.as_deref(),
         ),
         Copy {
             source,
             name,
             confirm,
-        } => {
-            if name == source {
-                return Err(Error::Conflict("Choose a different cluster name".into()));
-            }
-            lifecycle::view(
-                &store.configure(
-                    &name,
-                    Settings::default(),
-                    Some(&source),
-                    confirm.as_deref(),
-                )?,
-                true,
-            )
-        }
+        } => management::copy(store, &source, &name, confirm.as_deref()),
         Deploy { name, confirm } => {
             lifecycle::run(store, &name, Action::Deploy, None, confirm.as_deref())
         }
@@ -426,39 +385,6 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
             lifecycle::run(store, &name, Action::Stop, None, confirm.as_deref())
         }
         Delete { name, confirm } => lifecycle::delete(store, &name, confirm.as_deref()),
-    }
-}
-
-fn pool(store: &Store, command: PoolCommand) -> Result<Value> {
-    match command {
-        PoolCommand::List { cluster } => {
-            let entry = store.get(&cluster)?;
-            lifecycle::require_yama(&entry)?;
-            Ok(json!({"pools": core::topology(&entry)?.pools}))
-        }
-        PoolCommand::Show { name, cluster } => {
-            crate::model::validate_name(&name)?;
-            let entry = store.get(&cluster)?;
-            lifecycle::require_yama(&entry)?;
-            Ok(json!(core::get_pool(&entry, &name)?))
-        }
-        PoolCommand::Create {
-            name,
-            cluster,
-            replicas,
-            split_keys,
-        } => {
-            crate::model::validate_name(&name)?;
-            let (entry, _guard) = store.exclusive(&cluster)?;
-            lifecycle::require_yama(&entry)?;
-            let result = core::create_pool(&entry, &name, replicas, &split_keys);
-            crate::events::record(
-                &entry,
-                if result.is_ok() { "success" } else { "error" },
-                json!({"kind":"pool", "pool":name,"error":result.as_ref().err().map(ToString::to_string)}),
-            );
-            Ok(json!(result?))
-        }
     }
 }
 
@@ -490,7 +416,7 @@ fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
                     let (name, value) = spec
                         .split_once('=')
                         .ok_or_else(|| Error::Invalid("Use --set NAME=VALUE".into()))?;
-                    Some(crate::runtime::Change {
+                    Some(runtime::Change {
                         name: name.into(),
                         value: value.into(),
                         persist,
@@ -500,7 +426,7 @@ fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
                 }
                 None => None,
             };
-            crate::runtime::run(store, &target.cluster, &target.id, change)
+            runtime::run(store, &target.cluster, &target.id, change)
         }
         Logs {
             target,
@@ -516,27 +442,9 @@ fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
 }
 
 fn execute(cli: Cli) -> Result<Value> {
-    let home = cli
-        .home
-        .or_else(|| env::var_os("PCTL_HOME").map(PathBuf::from))
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("deployment/pain")))
-        .ok_or_else(|| Error::Invalid("Set PCTL_HOME or --home".into()))?;
-    let core_dir = cli
-        .core_dir
-        .or_else(|| env::var_os("PCTL_CORE_DIR").map(PathBuf::from))
-        .unwrap_or(env::current_exe()?.with_file_name("."));
-    let store = Store::open(home, core_dir)?;
+    let store = cli.options.open()?;
     match cli.command {
-        Command::InstallAgent { plan } => crate::agent::install(&store, &plan),
-        Command::Version => {
-            let release = core::release(&store.core);
-            Ok(json!({
-                "pctl": env!("CARGO_PKG_VERSION"), "web": rinne::VERSION,
-                "core": release.as_ref().ok().and_then(Option::as_ref),
-                "core_error": release.as_ref().err().map(Error::detail),
-                "default_host": default_ip(), "home": store.home,
-            }))
-        }
+        Command::Version => management::version(&store, "pctl", env!("CARGO_PKG_VERSION")),
         Command::Package(PackageCommand::List) => Ok(json!({"packages": package::list(&store)?})),
         Command::Package(PackageCommand::Import {
             name,
@@ -559,21 +467,21 @@ fn execute(cli: Cli) -> Result<Value> {
             Ok(json!(package))
         }
         Command::Machine(MachineCommand::Prepare { machines, confirm }) => {
-            let machines: Vec<_> = Machine::parse_list(&machines)?
-                .into_iter()
-                .map(|(_, m)| m)
-                .collect();
-            let rows =
-                crate::machine::prepare(&store, &machines, "prepare", None, confirm.as_deref())?;
-            Ok(json!({"machines": rows}))
+            management::prepare(&store, &machines, confirm.as_deref())
         }
         Command::Cluster(cmd) => cluster(&store, cmd),
-        Command::Template(cmd) => crate::template::run(&store, cmd),
-        Command::Node {
-            listen,
-            key,
-            request,
-        } => crate::node::run(&store, listen, &key, serde_json::from_str(&request)?),
+        Command::Template(cmd) => template::run(
+            &store,
+            match cmd {
+                TemplateCommand::List => template::Command::List,
+                TemplateCommand::Create { name, roles, flags } => template::Command::Create {
+                    name,
+                    roles: serde_json::from_str(&roles)?,
+                    flags: flags::parse(&flags)?,
+                },
+                TemplateCommand::Delete { name } => template::Command::Delete { name },
+            },
+        ),
         Command::AddOni {
             cluster,
             endpoint,
@@ -593,33 +501,20 @@ fn execute(cli: Cli) -> Result<Value> {
             lifecycle::require_yama(&entry)?;
             core::add_disk(&entry, oni, &index)
         }
-        Command::Pool(cmd) => pool(&store, cmd),
+        Command::Pool(cmd) => match cmd {
+            PoolCommand::List { cluster } => management::list_pools(&store, &cluster),
+            PoolCommand::Show { cluster, name } => management::show_pool(&store, &cluster, &name),
+            PoolCommand::Create {
+                cluster,
+                name,
+                replicas,
+                split_keys,
+            } => management::create_pool(&store, &cluster, &name, replicas, &split_keys),
+        },
         Command::Instance(cmd) => instance(&store, cmd),
         Command::Web(cmd) => service::run(&store, cmd),
         Command::Daemon(cmd) => service::run(&store, cmd),
     }
-}
-
-fn field<'a>(value: &'a Value, key: &str) -> &'a str {
-    value[key].as_str().unwrap_or("-")
-}
-
-fn machine_report(rows: &[Value]) -> String {
-    rows.iter()
-        .map(|row| {
-            let mut host = field(row, "host").to_owned();
-            if let Some(port) = row["pctl_port"].as_u64() {
-                host.push_str(&format!(":{port}"));
-            }
-            let status = row["error"].as_str().unwrap_or("ready");
-            let backup = row["backup"]
-                .as_str()
-                .map(|path| format!("  backup {path}"))
-                .unwrap_or_default();
-            format!("{host:<22} {status}{backup}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn human(data: &Value) {
@@ -786,55 +681,11 @@ fn human(data: &Value) {
                 part["peers"]
             );
         }
-    } else if let Some(url) = data["url"].as_str() {
-        if let Some(id) = data["manager_id"].as_str() {
-            let role = data["role"].as_str().unwrap_or_default();
-            println!("pctl daemon ({role})  {url}\nManager ID  {id}");
-            if role == "agent" {
-                println!("No login. Limit access to the trusted management network.");
-            }
-            return;
-        }
-        println!(
-            "Pain Console  {url}\nNo login. Anyone with access can deploy executable packages, read logs and delete clusters."
-        );
     } else {
-        println!("{}", serde_json::to_string_pretty(data).unwrap());
+        cli::service_status(data);
     }
 }
 
-pub fn run() -> ExitCode {
-    let json_output = env::args_os().any(|s| s == "--json");
-    let result = match Cli::try_parse() {
-        Ok(cli) => execute(cli),
-        Err(e) if !json_output || e.exit_code() == 0 => e.exit(),
-        Err(e) => Err(Error::Invalid(e.to_string())),
-    };
-    match result {
-        Ok(data) => {
-            if json_output {
-                println!(
-                    "{}",
-                    json!({"api_version": API_VERSION, "ok": true, "data": data})
-                );
-            } else {
-                human(&data);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            let error = e.detail();
-            if json_output {
-                println!(
-                    "{}",
-                    json!({"api_version": API_VERSION,"ok": false, "error": error})
-                );
-            } else if let Some(rows) = error["machines"].as_array() {
-                eprintln!("{}", machine_report(rows));
-            } else {
-                eprintln!("pctl: {e}");
-            }
-            ExitCode::FAILURE
-        }
-    }
+fn main() -> ExitCode {
+    cli::run(execute, human)
 }

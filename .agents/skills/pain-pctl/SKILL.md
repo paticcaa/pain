@@ -5,11 +5,11 @@ description: 使用 pctl 管理单机或多机 Pain 集群和 Web 控制台，�
 
 # 使用 pctl 管理 Pain
 
-使用用户指定的 pctl 或仓库根目录的 `./output/bin/pctl`。以下以 `pctl` 表示该程序。使用已有的 `PCTL_HOME` 和 `PCTL_CORE_DIR`，不要猜测其他工作目录。需要编译安装时按仓库的 pain-build 流程操作。
+使用用户指定的 pctl 或仓库根目录的 `./output/bin/pctl`。以下以 `pctl` 表示该程序。完整管理包包含同一目录下的 `pctl`、`rinne` 和 `pctl-daemon`。远端仅需 `pctl-daemon`。使用已有的 `PCTL_HOME` 和 `PCTL_CORE_DIR`，不要猜测其他工作目录。需要编译安装时按仓库的 pain-build 流程操作。
 
 ## 识别环境和目标
 
-在创建集群的管理端用只读命令确认版本、集群名称和实际状态。使用 CLI 时本机无需启动 Web。准备机器、创建或修改草稿、部署、集群启动或扩容时会按需启动本机 daemon，复用归属正确且构建一致的远程 Agent。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
+在创建集群的管理端用只读命令确认版本、集群名称和实际状态。Rinne 与 CLI 共享管控库，各自通过 HTTP 直接调用目标机器的 daemon。使用 CLI 时无需启动 Web。只选远程机器时，管理机无需启动本机 daemon。准备机器、创建或修改草稿、部署、集群启动或扩容时会按需启动本机 daemon，复用归属正确且构建一致的远程 Agent。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
 
 ```bash
 pctl --json version
@@ -52,13 +52,15 @@ pctl --json cluster show dev
 
 集群部署会先按角色和监听地址注册 Asura 和 Oni，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
 
-`machine prepare` 先检查整批地址，再准备所有机器。单独的地址表示本机，带端口表示远程 Agent。准备期间可能通过 SSH 安装或启动 Agent，已准备的 daemon 保留供其他集群复用。成功时按顺序核对 `data.machines` 的 `ready`。部分失败时检查 `error.machines` 各行的 `error`，修复后只重试失败地址。准备本身不分配集群号。
+`machine prepare` 先检查整批地址，再准备所有机器。单独的地址表示本机，带端口表示远程 Agent。准备期间可能通过 SSH 安装或启动 Agent，已准备的 daemon 保留供其他集群复用。成功时按顺序核对 `data.machines` 的 `ready` 和 `machine_id`。部分失败时检查 `error.machines` 各行的 `error`，修复后只重试失败地址。准备本身不分配集群号。
 
 `cluster create`、`cluster edit` 和 `cluster copy` 保存草稿前都会准备全部机器，包括未分配角色的机器。不要把创建请求扩展成部署。创建或编辑时可用 `--package <ID>` 指定导入的包。Web 和核心进程互相独立，启动 Web 会提供免登录的 HTTP 管理入口，允许上传和部署可执行文件。仅在受信网络开放。排查单个实例时将 `--source` 改为 `service` 获取服务日志。
 
 导入时确认来源可信。URL 由管理机上的 `curl` 下载，SSH 读取远程绝对路径。导入后的包按 SHA-256 去重。集群首次安装会固定程序，重新安装管理机默认包不会更换已有集群的程序。
 
-远程 Agent 只接受所属管理端的节点操作，可供同一管理端的多个集群复用。分别在管理目录和 Agent 安装目录执行 `pctl --json daemon status`，核对 `role`、`healthy` 和 `manager_id`。管理端 ID 保存在 `PCTL_HOME/catalog-id.json`，更换 Web 地址不会改变归属。停止 Agent 会中断该机的远程管理，已有核心进程继续运行。
+每台机器固定一个 Linux 部署账号和一个服务 IPv4 地址，所有集群复用同一个 daemon。系统账号主目录下的 `~/deployment/pain/machine/owner.json` 在停机后保留归属，自动安装目录为同级的 `agent/`。同一网络命名空间内不能跨账号同时运行两个 daemon。遇到冲突时核对原账号、管理端、目录和监听地址，不要换账号、目录或端口重装。
+
+在管理机执行 `pctl --json daemon status`。在远端自动安装目录 `~/deployment/pain/machine/agent/` 执行 `./pctl-daemon --home "$PWD" --json status`。本机与远端都应返回 `role=daemon`，运行时核对 `healthy`，停机后仍可核对 `machine_id` 和 `manager_id`。前者应与管理机上 `PCTL_HOME/machines/<IPv4>/prepared.json` 中的机器 ID 相符，后者应与 `PCTL_HOME/catalog-id.json` 相符。停止任意 daemon 后，该机已有核心进程继续运行，状态显示 `unknown`。按原目录重启 daemon 后再操作。集群配置在管理端的 `clusters/<名称>/`，各机的实例目录均在 `nodes/<deployment_id>/`，诊断时用 `cluster show` 返回的实例 `directory`。
 
 扩容前确认 Yama 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
 
@@ -68,6 +70,6 @@ pctl --json cluster show dev
 
 - 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理端的 cluster-sequence.json 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
 - 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
-- 如果 `error.impact.kind` 为 `upgrade_agents`，核对 `manager_id`、目标构建及各机的地址和原构建。版本号相同也可能是不同构建。向用户说明远程 daemon 将重启，核心进程继续运行。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。单独准备时核对机器结果中的 `backup`，部署、启动或扩容时用 `cluster events` 检查升级结果和备份路径。不要接管其他管理端或手动清空 Agent 目录。
+- 如果 `error.impact.kind` 为 `upgrade_agents`，核对 `manager_id`、目标构建及各机的地址和原构建。在管理包目录用 `./pctl-daemon --json version` 核对目标文件版本和 SHA-256。版本号相同也可能是不同构建。只替换 `pctl` 或其内嵌页面不会触发 Agent 升级。向用户说明远程 daemon 将重启，核心进程继续运行。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。单独准备时核对机器结果中的 `backup`，部署、启动或扩容时用 `cluster events` 检查升级结果和备份路径。不要接管其他管理端或手动清空 Agent 目录。
 - 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时查看 `deployment.error`、`deployment.output` 和对应实例的两类日志，定位原因后才重试。
 - 操作完成后再用 `cluster show` 验证目标实例、心跳和初始化状态。建池后检查 `pool show` 的 `ready` 和各分片的 `leader`、`active_peers`。删除后用 `cluster list` 验证。明确报告目标、实际结果与剩余问题，不凭命令退出码断言集群可用。

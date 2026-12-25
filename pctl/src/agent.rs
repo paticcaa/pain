@@ -1,9 +1,9 @@
-//! Probe remote pctl before installing, restarting or upgrading an agent.
+//! Probe the remote daemon before installing, restarting or upgrading an agent.
 //! The normal path uses one HTTP check. SSH is limited to the auto-install
 //! directory and never used for status polling or reading logs.
 use crate::error::{Error, Impact, Result, confirm};
 use crate::store::{Entry, Store, ensure_directory, lock, read_json, write_json};
-use crate::{events, node, process, service};
+use crate::{daemon, events, host, node, process, service};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -14,16 +14,16 @@ use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub fn build() -> Result<String> {
+pub fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
-    io::copy(&mut File::open("/proc/self/exe")?, &mut hash)?;
+    io::copy(&mut File::open(path)?, &mut hash)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 
 #[derive(Debug, Serialize)]
 pub struct Upgrade {
     manager_id: String,
-    version: &'static str,
+    version: String,
     build: String,
     agents: Vec<Agent>,
 }
@@ -32,7 +32,7 @@ impl fmt::Display for Upgrade {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Upgrade remote pctl to {} ({:.12}) for {} and restart the affected agents",
+            "Upgrade remote pctl-daemon to {} ({:.12}) for {} and restart the affected agents",
             self.version, self.build, self.manager_id
         )?;
         for a in &self.agents {
@@ -54,6 +54,7 @@ impl fmt::Display for Upgrade {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct Agent {
     addr: SocketAddrV4,
+    machine_id: String,
     version: Option<String>,
     build: String,
     running: bool,
@@ -69,28 +70,49 @@ pub struct Install {
 
 fn conflict(addr: SocketAddrV4) -> Error {
     Error::Conflict(format!(
-        "Cannot verify pctl ownership on {addr}. Check its manager and installation directory."
+        "Cannot verify pctl-daemon ownership on {addr}. Check its manager and installation directory."
     ))
 }
+
+fn local_manager(addr: SocketAddrV4) -> Error {
+    Error::Conflict(format!(
+        "pctl-daemon {addr} is this manager. Select the local machine without a pctl port."
+    ))
+}
+
+const DIRECTORY: &str = r#"
+set -eu
+account=$(getent passwd "$(id -u)" | cut -d: -f6)
+case "$account" in /*) ;; *) exit 1 ;; esac
+dir="$account/deployment/pain/machine/agent"
+"#;
 
 // Only read metadata during discovery. No temporary uploads or changes before
 // approval. Never upload or move deployments as part of an agent upgrade.
 const INVENTORY: &str = r#"
 set -eu
 export LC_ALL=C
-test ! -L "$dir"
+root=${dir%/*}
+owner="$root/owner.json"
+test ! -L "$root" && test ! -L "$owner" && test ! -L "$dir" || exit 1
+if test -e "$owner"; then
+    test -f "$owner"
+    cat "$owner"
+    printf '\0%s\0' "$dir"
+fi
 if test ! -e "$dir"; then exit 0; fi
 cd "$dir"
 test "$(pwd -P)" = "$dir"
-for f in pctl daemon web nodes clusters machines catalog-id.json; do test ! -L "$f" || exit 1; done
+for f in pctl-daemon daemon web nodes clusters machines catalog-id.json; do test ! -L "$f" || exit 1; done
 for f in clusters/*/cluster.toml; do test ! -e "$f" || exit 1; done
 test ! -e machines || exit 1
 test ! -e web/settings.json && test ! -e web/pid.json && test ! -e catalog-id.json || exit 1
-if test ! -e pctl && test ! -e daemon && test ! -e nodes; then exit 0; fi
-test -f pctl && test -x pctl || exit 1
+if test ! -e pctl-daemon && test ! -e daemon && test ! -e nodes; then exit 0; fi
+test -f pctl-daemon && test -x pctl-daemon || exit 1
+test -f "$owner"
 test -f daemon/settings.json && test ! -L daemon/settings.json || exit 1
 test ! -L daemon/pid.json
-sha256sum < pctl
+sha256sum < pctl-daemon
 printf '\0'
 cat daemon/settings.json
 if test -e daemon/pid.json; then
@@ -100,13 +122,10 @@ if test -e daemon/pid.json; then
 fi
 "#;
 
-fn directory(addr: SocketAddrV4) -> String {
-    format!("dir=\"$HOME/deployment/pain/agents/{addr}\"\n")
-}
-
 // A refused connection can be a new machine or a stopped installation.
-// Every other response must identify a pctl before we consider using SSH.
+// Every other response must identify a daemon before we consider using SSH.
 struct LiveAgent {
+    machine_id: String,
     build: String,
     version: String,
 }
@@ -116,23 +135,30 @@ fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
     let mut response = match http.get(format!("http://{addr}/health")).call() {
         Ok(response) => response,
         Err(ureq::Error::Io(e)) if e.kind() == ErrorKind::ConnectionRefused => return Ok(None),
-        Err(e) => return Err(Error::Failed(format!("Cannot reach pctl {addr}: {e}"))),
+        Err(e) => {
+            return Err(Error::Failed(format!(
+                "Cannot reach pctl-daemon {addr}: {e}"
+            )));
+        }
     };
     let ok = response.body_mut().with_config().limit(8).read_to_vec();
     if response.status() != 200 || ok.as_deref().ok() != Some(b"OK") {
         return Err(conflict(addr));
     }
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
-    if header("x-pctl-service") != Some("agent") {
+    if header("x-pctl-service") != Some("daemon") {
         return Err(conflict(addr));
     }
     let owner = header("x-pctl-manager-id").ok_or_else(|| conflict(addr))?;
     if owner != manager {
         return Err(Error::Conflict(format!(
-            "pctl {addr} belongs to {owner}. Choose an agent of {manager}."
+            "pctl-daemon {addr} belongs to {owner}. Choose an agent of {manager}."
         )));
     }
+    let machine_id = header("x-pctl-machine-id").ok_or_else(|| conflict(addr))?;
+    daemon::validate_id(machine_id).map_err(|_| conflict(addr))?;
     Ok(Some(LiveAgent {
+        machine_id: machine_id.to_owned(),
         build: header("x-pctl-build")
             .ok_or_else(|| conflict(addr))?
             .to_owned(),
@@ -142,16 +168,29 @@ fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
     }))
 }
 
-pub fn probe(addr: SocketAddrV4, manager: &str, target: &str) -> Result<Option<Install>> {
+pub enum Plan {
+    Ready(String),
+    Install(Install),
+}
+
+pub fn probe(addr: SocketAddrV4, manager: &str, local: Option<&str>, target: &str) -> Result<Plan> {
     let live = service(addr, manager)?;
-    if live.as_ref().is_some_and(|s| s.build == target) {
-        return Ok(None);
+    if live
+        .as_ref()
+        .is_some_and(|s| Some(s.machine_id.as_str()) == local)
+    {
+        return Err(local_manager(addr));
+    }
+    if let Some(agent) = &live
+        && agent.build == target
+    {
+        return Ok(Plan::Ready(agent.machine_id.clone()));
     }
     let output = node::ssh(&addr.ip().to_string())
-        .arg(directory(addr) + INVENTORY)
+        .arg(format!("{DIRECTORY}{INVENTORY}"))
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| Error::Failed(format!("Cannot inspect pctl {addr} over SSH: {e}")))?;
+        .map_err(|e| Error::Failed(format!("Cannot inspect pctl-daemon {addr} over SSH: {e}")))?;
     if !output.status.success() {
         return Err(Error::Conflict(format!(
             "Cannot inspect the agent directory on {addr}. Check passwordless SSH and the existing installation. {}",
@@ -167,37 +206,60 @@ pub fn probe(addr: SocketAddrV4, manager: &str, target: &str) -> Result<Option<I
         return if live.is_some() {
             Err(conflict(addr))
         } else {
-            Ok(Some(install))
+            Ok(Plan::Install(install))
         };
     }
     let mut fields = output.stdout.split(|&b| b == 0);
+    let owner: host::Owner =
+        serde_json::from_slice(fields.next().unwrap_or_default()).map_err(|_| conflict(addr))?;
+    match &owner.settings.service {
+        service::Service::Daemon(id) if Some(id.machine_id.as_str()) == local => {
+            return Err(local_manager(addr));
+        }
+        service::Service::Daemon(id)
+            if id.manager_id == manager && owner.settings.listen != addr =>
+        {
+            return Err(Error::Conflict(format!(
+                "Machine {addr} is already registered at {}. Use the registered address.",
+                owner.settings.listen
+            )));
+        }
+        _ => {}
+    }
+    if fields.next() != Some(owner.home.as_os_str().as_encoded_bytes()) {
+        return Err(conflict(addr));
+    }
     let hash = std::str::from_utf8(fields.next().unwrap_or_default())
         .ok()
         .and_then(|s| s.split_whitespace().next())
         .unwrap_or("");
     let saved: service::Settings =
-        serde_json::from_slice(fields.next().ok_or_else(|| conflict(addr))?)?;
+        serde_json::from_slice(fields.next().ok_or_else(|| conflict(addr))?)
+            .map_err(|_| conflict(addr))?;
+    let id = saved.daemon(addr, manager).ok_or_else(|| conflict(addr))?;
+    daemon::validate_id(&id.machine_id).map_err(|_| conflict(addr))?;
     if hash.len() != 64
         || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-        || live
-            .as_ref()
-            .is_some_and(|s| s.build != hash || fields.next().is_none())
-        || !saved.is_agent(addr, manager)
+        || owner.settings != saved
+        || live.as_ref().is_some_and(|s| {
+            s.build != hash || s.machine_id != id.machine_id || fields.next().is_none()
+        })
     {
         return Err(conflict(addr));
     }
     install.previous = Some(Agent {
         addr,
+        machine_id: id.machine_id.clone(),
         running: live.is_some(),
         version: live.map(|s| s.version),
         build: hash.to_owned(),
         snapshot: format!("{:x}", Sha256::digest(&output.stdout)),
     });
-    Ok(Some(install))
+    Ok(Plan::Install(install))
 }
 
 pub fn approve(
-    plans: &[Result<Option<Install>>],
+    plans: &[Result<Plan>],
     manager: &str,
     target: &str,
     request: impl Serialize,
@@ -205,14 +267,27 @@ pub fn approve(
 ) -> Result<()> {
     let agents: Vec<_> = plans
         .iter()
-        .filter_map(|plan| plan.as_ref().ok()?.as_ref()?.previous.as_ref())
+        .filter_map(|plan| match plan.as_ref().ok()? {
+            Plan::Ready(_) => None,
+            Plan::Install(install) => install.previous.as_ref(),
+        })
         .filter(|a| a.build != target)
         .cloned()
         .collect();
     if !agents.is_empty() {
+        // The daemon can be distributed independently of this CLI.
+        let info = Command::new(daemon::binary()?)
+            .args(["--json", "version"])
+            .output()?;
+        let data: Value = serde_json::from_slice(&info.stdout)?;
+        if !info.status.success() || data["data"]["build"] != target {
+            return Err(Error::Conflict(
+                "The target daemon changed. Retry preparation.".into(),
+            ));
+        }
         let upgrade = Upgrade {
             manager_id: manager.to_owned(),
-            version: env!("CARGO_PKG_VERSION"),
+            version: serde_json::from_value(data["data"]["version"].clone())?,
             build: target.to_owned(),
             agents,
         };
@@ -228,14 +303,36 @@ pub fn approve(
     Ok(())
 }
 
+impl Plan {
+    pub fn machine_id(&self) -> Option<&str> {
+        match self {
+            Self::Ready(id) => Some(id),
+            Self::Install(install) => install.previous.as_ref().map(|old| old.machine_id.as_str()),
+        }
+    }
+
+    pub fn apply(self, target: &str, entry: Option<&Entry>) -> Result<(String, Option<PathBuf>)> {
+        match self {
+            Self::Ready(id) => Ok((id, None)),
+            Self::Install(install) => install.apply(target, entry),
+        }
+    }
+}
+
 impl Install {
-    pub fn apply(&self, target: &str, entry: Option<&Entry>) -> Result<Option<PathBuf>> {
+    fn apply(&self, target: &str, entry: Option<&Entry>) -> Result<(String, Option<PathBuf>)> {
         let result = send(self, target).and_then(|data| {
-            let live = service(self.addr, &self.manager_id)?;
-            if live.is_none_or(|s| s.build != target) {
+            let live = service(self.addr, &self.manager_id)?.ok_or_else(|| conflict(self.addr))?;
+            if live.build != target
+                || data["machine_id"] != live.machine_id
+                || self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|old| old.machine_id != live.machine_id)
+            {
                 return Err(conflict(self.addr));
             }
-            Ok(data["backup"].as_str().map(PathBuf::from))
+            Ok((live.machine_id, data["backup"].as_str().map(PathBuf::from)))
         });
         if let (Some(entry), Some(old)) = (entry, &self.previous)
             && old.build != target
@@ -245,7 +342,7 @@ impl Install {
                 if result.is_ok() { "success" } else { "error" },
                 json!({"kind":"agent_upgrade","agent":self.addr,"build":target,
                        "previous":old.build,
-                       "backup":result.as_ref().ok(),
+                       "backup":result.as_ref().ok().map(|(_, backup)| backup),
                        "error": result.as_ref().err().map(ToString::to_string)}),
             );
         }
@@ -259,16 +356,15 @@ fn send(install: &Install, target: &str) -> Result<Value> {
         manager_id,
         previous,
     } = install;
-    let mut script = String::from("set -eu\numask 077\n") + &directory(*addr);
+    let mut script = format!("{DIRECTORY}umask 077\n");
     let mut ssh = node::ssh(&addr.ip().to_string());
-    if previous.as_ref().is_some_and(|old| old.build == target) {
-        // An already installed, stopped worker only needs a restart.
+    if let Some(old) = previous.as_ref().filter(|old| old.build == target) {
+        // Recheck both the binary and the machine identity before restarting.
         script += &format!(
-            r#"cd "$dir"
-test "$(pwd -P)" = "$dir"
-test ! -L pctl
-test "$(sha256sum < pctl | cut -d' ' -f1)" = {target}
-exec ./pctl --home "$dir" --json daemon start --listen {addr} --manager-id {manager_id}"#
+            r#"test "$( ( {INVENTORY} ) | sha256sum | cut -d' ' -f1)" = {snapshot}
+cd "$dir"
+exec ./pctl-daemon --home "$dir" --json start --listen {addr} --manager-id {manager_id}"#,
+            snapshot = old.snapshot
         );
         ssh.stdin(Stdio::null());
     } else {
@@ -277,14 +373,14 @@ exec ./pctl --home "$dir" --json daemon start --listen {addr} --manager-id {mana
             r#"mkdir -p "$dir"
 cd "$dir"
 test "$(pwd -P)" = "$dir"
-tmp=$(mktemp .pctl.XXXXXXXX)
+tmp=$(mktemp .pctl-daemon.XXXXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test "$(sha256sum < "$tmp" | cut -d' ' -f1)" = {target}
 chmod 700 "$tmp"
 ./"$tmp" --home "$dir" --json install-agent '{plan}'"#
         );
-        ssh.stdin(File::open("/proc/self/exe")?);
+        ssh.stdin(File::open(daemon::binary()?)?);
     }
     let output = ssh.arg(script).output()?;
     let response: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
@@ -293,7 +389,7 @@ chmod 700 "$tmp"
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        let message = format!("Cannot prepare pctl {addr}. {detail}");
+        let message = format!("Cannot prepare pctl-daemon {addr}. {detail}");
         return Err(match response["error"]["code"].as_str() {
             Some("conflict") => Error::Conflict(message),
             Some("invalid_argument") => Error::Invalid(message),
@@ -305,10 +401,14 @@ chmod 700 "$tmp"
 
 fn verify_previous(home: &Path, old: &Agent, manager: &str) -> Result<Option<process::Process>> {
     let addr = old.addr;
-    let binary = home.join("pctl");
+    let binary = home.join(daemon::BINARY);
     let settings = home.join("daemon/settings.json");
     let saved: service::Settings = read_json(&settings)?.ok_or_else(|| conflict(addr))?;
-    if !saved.is_agent(addr, manager) {
+    host::verify(home, Some(&saved))?;
+    if saved
+        .daemon(addr, manager)
+        .is_none_or(|id| id.machine_id != old.machine_id)
+    {
         return Err(conflict(addr));
     }
     let task = process::inspect_service(home, &binary, "daemon")?;
@@ -337,14 +437,14 @@ pub fn install(store: &Store, plan: &str) -> Result<Value> {
     if staged.parent() != Some(home)
         || !staged
             .file_name()
-            .is_some_and(|s| s.as_encoded_bytes().starts_with(b".pctl."))
-        || !home.ends_with(format!("deployment/pain/agents/{addr}"))
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(b".pctl-daemon."))
+        || *home != host::directory()?.join("agent")
     {
         return Err(conflict(addr));
     }
     let _home = lock(home)?;
     let _catalog = lock(&store.directory())?;
-    let binary = home.join("pctl");
+    let binary = home.join(daemon::BINARY);
     let daemon_dir = home.join("daemon");
     let settings = daemon_dir.join("settings.json");
     let _daemon = if previous.is_some() {
@@ -371,6 +471,7 @@ pub fn install(store: &Store, plan: &str) -> Result<Value> {
     }
     service::check_address(store, addr, previous.as_ref().is_some_and(|p| p.running))?;
     let _new_daemon = if previous.is_none() {
+        host::verify(home, None)?;
         fs::create_dir(&daemon_dir)?;
         Some(lock(&daemon_dir)?)
     } else {
@@ -384,16 +485,23 @@ pub fn install(store: &Store, plan: &str) -> Result<Value> {
             .prefix("upgrade-")
             .tempdir_in(&backups)?
             .keep();
-        fs::hard_link(&binary, backup.join("pctl"))?;
+        fs::hard_link(&binary, backup.join(daemon::BINARY))?;
         fs::hard_link(&settings, backup.join("settings.json"))?;
         process::stop_inspected(&daemon_dir, task)?;
         Some(backup)
     } else {
         None
     };
+    let machine_id = match &previous {
+        Some(old) => old.machine_id.clone(),
+        None => crate::store::new_id()?,
+    };
     let config = service::Settings {
         listen: addr,
-        service: rinne::Service::Agent { manager_id },
+        service: service::Service::Daemon(service::Identity {
+            manager_id,
+            machine_id: machine_id.clone(),
+        }),
     };
     let activate = || -> Result<()> {
         fs::rename(&staged, &binary)?;
@@ -405,11 +513,12 @@ pub fn install(store: &Store, plan: &str) -> Result<Value> {
             process::stop(&daemon_dir, &binary)?;
             if let Some(dir) = &backup {
                 fs::rename(dir.join("settings.json"), &settings)?;
-                fs::rename(dir.join("pctl"), &binary)?;
+                fs::rename(dir.join(daemon::BINARY), &binary)?;
                 if previous.as_ref().is_some_and(|p| p.running) {
                     service::spawn(store, &binary, &config)?;
                 }
-            } else {
+            } else if host::verify(home, Some(&config)).is_err() {
+                // Once both sockets were bound, keep the registered install for a retry.
                 // A failed first install must not strand a partially installed
                 // program that looks like an unrelated server on the next try.
                 if binary.try_exists()? {
@@ -426,5 +535,5 @@ pub fn install(store: &Store, plan: &str) -> Result<Value> {
         })?;
         return Err(error);
     }
-    Ok(json!({"backup":backup}))
+    Ok(json!({"backup":backup,"machine_id":machine_id}))
 }

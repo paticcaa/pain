@@ -33,7 +33,11 @@ CPP_TARGETS = (
     *HARDWARE_EXAMPLES,
 )
 CPP_TESTS = ("test_pain_base", "test_pain_common", "test_pain", "test_yama", "test_asura", "test_oni")
-RUST_TARGETS = ("pctl", "rinne")
+MANAGEMENT_BINARIES = ("pctl-daemon", "pctl", "rinne")
+
+
+def rust_packages(targets):
+    return [f"--package={name}" for name in MANAGEMENT_BINARIES if name in targets]
 
 
 def run(*cmd, **kwargs):
@@ -44,7 +48,8 @@ def run(*cmd, **kwargs):
 def show_targets(args):
     modules = {name: f"cmake --build --preset {DEFAULT_PRESET} --target {name}" for name in CPP_TARGETS}
     modules.update({name: f"ctest --preset {DEFAULT_PRESET} -R ^{name}$" for name in CPP_TESTS})
-    modules.update({name: f"cargo build --manifest-path pctl/Cargo.toml --locked -p {name}" for name in RUST_TARGETS})
+    modules.update({name: "cargo build --manifest-path pctl/Cargo.toml --locked " +
+                    shlex.join(rust_packages({name})) for name in MANAGEMENT_BINARIES})
     modules["test_sdk"] = "Build and run the standalone vcpkg consumer in tests/sdk"
     modules["test_pctl"] = "cargo test --manifest-path pctl/Cargo.toml --locked --workspace"
     modules.update({name: shlex.join(command) for name, command in {**EXTRA_BUILDS, **EXTRA_TESTS}.items()})
@@ -106,25 +111,25 @@ def cmake_build(args, targets):
     run("cmake", "--build", "--preset", args.mode, *options)
 
 
-def cargo(args, action, *options):
+def cargo(args, action, *options, env=None):
     profile = ["--release"] if args.mode == INSTALL_PRESET else []
-    run("cargo", action, "--manifest-path", "pctl/Cargo.toml", "--locked", *profile, *options)
+    run("cargo", action, "--manifest-path", "pctl/Cargo.toml", "--locked", *profile, *options, env=env)
 
 
 def build_project(args):
     targets = set(args.rest)
-    unknown = targets.difference(CPP_TARGETS, CPP_TESTS, RUST_TARGETS, EXTRA_BUILDS, {"test_pctl"})
+    unknown = targets.difference(CPP_TARGETS, CPP_TESTS, MANAGEMENT_BINARIES, EXTRA_BUILDS, {"test_pctl"})
     if unknown:
         raise SystemExit(f"Unknown build target: {sorted(unknown)[0]} (see ./z.py show)")
 
     cpp = [name for name in (*CPP_TARGETS, *CPP_TESTS) if name in targets]
     if cpp or not targets:
         cmake_build(args, cpp)
-    packages = [name for name in RUST_TARGETS if name in targets]
+    packages = rust_packages(targets)
     if not targets:
         cargo(args, "build", "--workspace")
     elif packages:
-        cargo(args, "build", *[f"--package={name}" for name in packages])
+        cargo(args, "build", *packages)
     if "test_pctl" in targets:
         cargo(args, "test", "--workspace", "--no-run")
     for name, command in EXTRA_BUILDS.items():
@@ -194,14 +199,27 @@ def test_project(args):
             "-R", "^(" + "|".join(cpp) + ")$")
         if args.mode == "cov":
             run("tools/coverage.sh", f"build/{args.mode}")
-    if "test_pctl" in targets:
-        cargo(args, "test", "--workspace")
-    if "test_sdk" in targets:
-        test_sdk(args)
     demo = Path("build", args.mode, "bin/pain_demo").resolve()
-    for name, command in EXTRA_TESTS.items():
-        if name in targets:
-            run(*command, env=dict(os.environ, PAIN_DEMO=str(demo)))
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, PAIN_DEMO=str(demo))
+        if any(t.startswith("test_pctl") and t != "test_pctl_network" for t in targets):
+            fixture = Path(tmp, "host.so")
+            run(*shlex.split(os.getenv("CC") or "cc"), "-shared", "-fPIC",
+                "pctl/tests/host.c", "-ldl", "-o", fixture)
+            # A loader that ignores LD_PRELOAD must never touch the real account.
+            account = subprocess.check_output(
+                ["getent", "passwd", str(os.geteuid())], text=True,
+                env=dict(env, LD_PRELOAD=str(fixture), TEST_ACCOUNT=tmp))
+            if account.split(":")[5] != tmp:
+                raise SystemExit("Cannot isolate the pctl test account")
+            env["PCTL_TEST_HOST"] = str(fixture)
+        if "test_pctl" in targets:
+            cargo(args, "test", "--workspace", env=env)
+        if "test_sdk" in targets:
+            test_sdk(args)
+        for name, command in EXTRA_TESTS.items():
+            if name in targets:
+                run(*command, env=env)
 
 
 def lint_project(args):
@@ -242,16 +260,18 @@ def install_project(args):
     if args.component in ("all", "core"):
         cmake_build(args, ["pain-binary"])
         run("cmake", "--install", f"build/{args.mode}", "--component", "pain-binary", "--prefix", prefix)
-    if args.component in ("all", "pctl"):
+    if args.component != "core":
+        binaries = MANAGEMENT_BINARIES if args.component in ("all", "management") else (args.component,)
         target = Path(os.getenv("CARGO_TARGET_DIR", "pctl/target"))
-        cargo(args, "build", "--package=pctl", "--target-dir", target)
+        cargo(args, "build", *rust_packages(binaries), "--target-dir", target)
         bindir = prefix / "bin"
         bindir.mkdir(parents=True, exist_ok=True)
         # Replace a running manager without truncating its executable.
         with tempfile.TemporaryDirectory(dir=bindir) as stage:
-            staged = Path(stage) / "pctl"
-            shutil.copy(target / "release/pctl", staged)
-            staged.replace(bindir / "pctl")
+            for name in binaries:
+                shutil.copy(target / "release" / name, stage)
+            for name in binaries:
+                (Path(stage) / name).replace(bindir / name)
 
 
 def add_cache(parser):
@@ -291,7 +311,7 @@ if __name__ == "__main__":
     install_parser = subparsers.add_parser('install', aliases=['i'])
     install_parser.set_defaults(func=install_project, mode=INSTALL_PRESET)
     add_cache(install_parser)
-    install_parser.add_argument('component', nargs='?', choices=['core', 'pctl', 'all'], default='all')
+    install_parser.add_argument('component', nargs='?', choices=['core', 'management', *MANAGEMENT_BINARIES, 'all'], default='all')
 
     lint_parser = subparsers.add_parser('lint', aliases=['l'])
     lint_parser.set_defaults(func=lint_project)

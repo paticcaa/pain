@@ -2,6 +2,8 @@
 
 > **待评审，尚未实现。** 讨论基线为 Pain `77b6afe`。本文描述目标架构和数据模型。新增命令和配置分批交付，文末列出每个 PR 的验收条件。
 
+> **实现进展**　[部署文档](../docs/cn/deployment.md#管理-daemon)记录当前管控路径。浏览器只连接 `rinne`。`rinne` 和 `pctl` 在进程内共用 [pctl-control](../pctl/src/management.rs)，分别通过 HTTP 直连目标机的 `pctl-daemon`。本机和远端使用同一套[节点接口](../pctl/daemon/src/server.rs)。纯远程部署允许管理机没有 daemon，后文拟议的事件汇总任务仍需确定由谁持续运行。
+
 管理员批量添加机器，完成准备后分配角色，再部署集群。随后即使停掉 Web，Yama 仍能把 `asura-2` 心跳超时和恢复的两次变化交给本机 pctl daemon。管理员可在命令行查询，重新打开 Rinne 也能看到同一段历史。即使事件都丢了，仍能查服务日志、向 Yama 核实当前状态、从 pctl 查询部署操作的结果。
 
 建议先确定四件事。
@@ -211,7 +213,7 @@ retention_days = 7
 
 ### 供自动化工具使用的只读接口
 
-扩展现有的 [`pctl --json cluster events dev`](../pctl/src/cli.rs)。分析 agent 在管理机上运行，CLI 按部署 ID 查管理库，无需启动 Web 或联系集群。以下命令分别用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。
+扩展现有的 [`pctl --json cluster events dev`](../pctl/cli/src/main.rs)。分析 agent 在管理机上运行，CLI 按部署 ID 查管理库，无需启动 Web 或联系集群。以下命令分别用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。
 
 ```bash
 pctl --json cluster events dev --since 7d --instance asura-2 --level warning --limit 100

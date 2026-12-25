@@ -110,7 +110,6 @@ export function instanceInfo(row) {
 export function systemInfo(info) {
   open(t.systemInfo, `<dl>
      <dt>${t.webConsole}</dt><dd>v${esc(info.web)}</dd>
-     <dt>pctl</dt><dd>v${esc(info.pctl)}</dd>
      <dt>${t.core}</dt><dd>${esc(info.core?.version || (info.core_error ? errorMessage(info.core_error) : t.notInstalled))}</dd>
      <dt>${t.dataDir}</dt><dd>${esc(info.home)}</dd>
     </dl><p class="warning">${icon('alert',20)}<span>${t.authentication}</span></p>`,

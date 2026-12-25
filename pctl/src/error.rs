@@ -56,6 +56,12 @@ pub enum Error {
         status: i32,
         message: String,
     },
+    #[error("pctl-daemon {address}: {message}")]
+    Node {
+        address: std::net::SocketAddrV4,
+        code: String,
+        message: String,
+    },
     #[error("{message}")]
     Startup { message: String, output: String },
     #[error("{reason}. Confirm with --confirm {target}")]
@@ -111,12 +117,16 @@ impl Error {
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
             Self::Core { code, .. } => code,
+            Self::Node { code, .. } => code.as_str(),
             Self::Confirmation { .. } => "confirmation_required",
             Self::Failed(_) | Self::Startup { .. } => "operation_failed",
             Self::Io(_) => "io_error",
             _ => "invalid_data",
         };
         let mut detail = json!({"code": code, "message": self.to_string()});
+        if let Self::Node { address, .. } = self {
+            detail["daemon"] = json!(address);
+        }
         if let Self::Core { status, .. } = self {
             detail["status"] = json!(status);
         }

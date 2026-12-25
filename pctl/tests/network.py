@@ -8,6 +8,7 @@ import unittest
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -17,7 +18,9 @@ def docker(*args):
 
 def readonly_files(agent):
     # Rely on the image's runtime libraries so a debug build fails here too.
-    files = ["pctl"] if agent else ["yama", "asura", "oni", "sad", "pain-core.json", "pctl"]
+    files = ["pctl-daemon"]
+    if not agent:
+        files.extend(["yama", "asura", "oni", "sad", "pain-core.json", "pctl", "rinne"])
     mounts = []
     for name in files:
         source = Path("output/bin", name).resolve(strict=True)
@@ -26,40 +29,85 @@ def readonly_files(agent):
 
 
 class PrivateNetwork(unittest.TestCase):
+    def test_daemons_compete_across_accounts(self):
+        # These accounts have separate passwd homes and share one real kernel
+        # socket namespace. No loopback fixture or host ports are involved.
+        container = docker("run", "--rm", "-d", "--network", "none", "--user", "1000:1000",
+                           "--tmpfs", "/nonexistent:mode=0700,uid=65534,gid=65534",
+                           "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                           *readonly_files(True), "ubuntu:24.04", "sleep", "120")
+        self.addCleanup(docker, "stop", "--timeout", "2", container)
+
+        def daemon(user, *args):
+            result = subprocess.run(["docker", "exec", "--user", f"{user}:{user}", container,
+                                     "/opt/pain/pctl-daemon", "--json", "--home", f"/tmp/{user}", *args],
+                                    capture_output=True, text=True, timeout=30)
+            response = json.loads(result.stdout)
+            self.assertEqual(result.returncode == 0, response["ok"], response)
+            return response
+
+        options = {1000: ["--listen", "127.0.0.1:8881"],
+                   65534: ["--listen", "127.0.0.1:8882", "--manager-id", str(uuid.uuid4())]}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            starts = list(pool.map(lambda uid: daemon(uid, "start", *options[uid]), options))
+        winner, = [uid for uid, response in zip(options, starts) if response["ok"]]
+        loser, = [uid for uid in options if uid != winner]
+        original = daemon(winner, "status")["data"]
+        self.assertTrue(original["healthy"])
+        conflict = daemon(loser, "start", *options[loser])["error"]
+        self.assertEqual(conflict["code"], "conflict")
+        self.assertIn("@pain.pctl.daemon", conflict["message"])
+        self.assertEqual(daemon(loser, "status")["data"], {"running": False})
+        self.assertEqual(daemon(winner, "status")["data"]["pid"], original["pid"])
+        # A crash releases the runtime lock, without transferring either account's registration.
+        docker("exec", "--user", f"{winner}:{winner}", container, "sh", "-c", 'kill -KILL "$1"',
+               "stop-test-daemon", str(original["pid"]))
+        self.assertTrue(daemon(loser, "start", *options[loser])["data"]["healthy"])
+        self.assertFalse(daemon(winner, "start")["ok"])
+        self.assertTrue(daemon(loser, "stop")["ok"])
+        self.assertEqual(daemon(winner, "start")["data"]["machine_id"], original["machine_id"])
+
     def test_private_network(self):
         network = "pctl-test-" + uuid.uuid4().hex
         docker("network", "create", network)
         self.addCleanup(docker, "network", "rm", network)
 
         def machine(agent=False):
-            container = docker("run", "--rm", "-d", "--network", network, "--user", "65534:65534",
+            container = docker("run", "--rm", "-d", "--network", network, "--user", "1000:1000",
                                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                                "-e", "PCTL_HOME=/tmp/pain",
                                *readonly_files(agent), "ubuntu:24.04", "sleep", "300")
             self.addCleanup(docker, "stop", "--timeout", "2", container)
 
+            if agent:
+                self.assertEqual(docker("exec", container, "ls", "-1", "/opt/pain"), "pctl-daemon")
+            binary = "/opt/pain/pctl-daemon" if agent else "/opt/pain/pctl"
+
             def pctl(*args):
-                return json.loads(docker("exec", container, "/opt/pain/pctl", "--json", *args))["data"]
+                return json.loads(docker("exec", container, binary, "--json", *args))["data"]
 
             return pctl
 
         def remote_machine():
             worker = machine(agent=True)
-            self.assertIsNone(worker("version")["core"])
-            addr = urllib.parse.urlsplit(worker("daemon", "start", "--manager-id", manager_id)["url"])
-            self.addCleanup(worker, "daemon", "stop")
-            return {"host": addr.hostname, "pctl_port": addr.port}
+            info = worker("start", "--manager-id", manager_id)
+            addr = urllib.parse.urlsplit(info["url"])
+            self.addCleanup(worker, "stop")
+            return {"host": addr.hostname, "pctl_port": addr.port}, info["machine_id"]
 
         pctl = machine()
         manager_id = pctl("daemon", "start")["manager_id"]
         self.addCleanup(pctl, "daemon", "stop")
-        remote, extra = remote_machine(), remote_machine()
+        remote, remote_id = remote_machine()
+        extra, extra_id = remote_machine()
         pctl("daemon", "stop")
         hosts = [extra, remote]
         options = [arg for m in hosts for arg in ("--machine", f'{m["host"]}:{m["pctl_port"]}')]
         prepared = pctl("machine", "prepare", *options)
-        self.assertEqual(prepared["machines"], [dict(m, ready=True) for m in hosts])
+        self.assertEqual(prepared["machines"], [dict(extra, ready=True, machine_id=extra_id),
+                                                 dict(remote, ready=True, machine_id=remote_id)])
         self.assertEqual(pctl("daemon", "status")["manager_id"], manager_id)
+        self.assertFalse(pctl("daemon", "status")["running"])
         self.assertFalse(pctl("web", "status")["running"])
         info = pctl("web", "start")
         self.addCleanup(pctl, "web", "stop")
@@ -81,6 +129,13 @@ class PrivateNetwork(unittest.TestCase):
                 return payload["data"]
 
         self.assertEqual(request("")["clusters"], [])
+        # Neither client needs a daemon on the management host to run a remote cluster.
+        request("", {"name": "remote", "machines": hosts, "asuras": 1})
+        self.assertEqual(request("/remote/deploy", {})["running"], 3)
+        self.assertEqual(pctl("cluster", "stop", "remote", "--confirm", "remote")["active"], 0)
+        request("/remote/delete", {"confirm": "remote"})
+        self.assertFalse(pctl("daemon", "status")["running"])
+
         machines = [{"host": host}, remote]
         draft = request("", {"name": "dev", "machines": machines,
                              "placements": {"asura-3": remote["host"], "oni-1": remote["host"]},
@@ -124,6 +179,10 @@ class PrivateNetwork(unittest.TestCase):
                                     cwd=tmp, timeout=45, text=True, capture_output=True)
             self.assertEqual(client.returncode, 0, (client.stdout, client.stderr))
             self.assertIn("opened default /hello.txt", client.stdout)
+
+        logs = pctl("instance", "logs", "asura-3", "--cluster", "dev")
+        self.assertEqual((logs["instance"], logs["file"]), ("asura-3", "asura.log"))
+        self.assertEqual(pctl("cluster", "stop", "dev", "--confirm", "dev")["active"], 0)
 
 
 if __name__ == "__main__":

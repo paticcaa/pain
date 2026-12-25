@@ -646,20 +646,44 @@ name = "pctl"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "pctl-control",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "pctl-control"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "clap",
  "flate2",
+ "http-body-util",
  "libc",
  "prost",
  "prost-build",
  "protox",
- "rinne",
  "serde",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "pctl-daemon"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "clap",
+ "pctl-control",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -843,10 +867,10 @@ name = "rinne"
 version = "0.2.0"
 dependencies = [
  "axum",
- "http-body-util",
+ "clap",
+ "pctl-control",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 

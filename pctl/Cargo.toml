@@ -1,22 +1,37 @@
 [workspace]
-members = ["web"]
+members = ["cli", "daemon", "web"]
 resolver = "2"
 
-[package]
-name = "pctl"
+[workspace.package]
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+axum = { version = "0.7", default-features = false, features = ["json", "http1", "tokio", "query"] }
 clap = { version = "4", features = ["derive"] }
+pctl-control = { path = "." }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "fs", "io-util"] }
+
+[package]
+name = "pctl-control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+clap.workspace = true
+http-body-util = "0.1"
+tokio.workspace = true
 flate2 = "1"
 libc = "0.2"
 prost = "0.14"
-rinne = { path = "web" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json.workspace = true
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"

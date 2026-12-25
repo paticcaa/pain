@@ -26,17 +26,14 @@ pub fn run(store: &Store, cluster: &str, id: &str, change: Option<Change>) -> Re
     if !entry.deployment()?.installed {
         return Err(Error::Conflict("Deploy this cluster first".into()));
     }
-    let result = match entry.config.remote(instance) {
-        Some(addr) => node::call(
-            &entry,
-            addr,
-            node::Operation::Flags {
-                id: id.to_owned(),
-                change: change.clone(),
-            },
-        ),
-        None => local(&entry, instance, change.as_ref()),
-    };
+    let result = node::call(
+        &entry,
+        instance.machine,
+        node::Operation::Flags {
+            id: id.to_owned(),
+            change: change.clone(),
+        },
+    );
     if let Some(change) = change {
         events::record(
             &entry,
@@ -126,7 +123,7 @@ fn apply(addr: SocketAddrV4, spec: &Spec, value: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn local(entry: &Entry, instance: &Instance, change: Option<&Change>) -> Result<Value> {
+pub(crate) fn local(entry: &Entry, instance: &Instance, change: Option<&Change>) -> Result<Value> {
     core::check_release(&entry.bin())?;
     let role = instance.role;
     let specs: Vec<_> = flags::specs(role)

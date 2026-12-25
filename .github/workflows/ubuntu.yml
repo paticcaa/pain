@@ -17,12 +17,25 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+      - name: Install the standalone daemon and CLI without frontend tools
+        run: |
+          mkdir "$RUNNER_TEMP/no-node"
+          ln -s /bin/false "$RUNNER_TEMP/no-node/node"
+          ln -s /bin/false "$RUNNER_TEMP/no-node/npm"
+          PATH="$RUNNER_TEMP/no-node:$PATH" DESTDIR="$RUNNER_TEMP/worker" ./z.py install pctl-daemon
+          test "$(ls "$RUNNER_TEMP/worker/bin")" = pctl-daemon
+          "$RUNNER_TEMP/worker/bin/pctl-daemon" --json version
+          PATH="$RUNNER_TEMP/no-node:$PATH" DESTDIR="$RUNNER_TEMP/cli" ./z.py install pctl
+          test "$(ls "$RUNNER_TEMP/cli/bin")" = pctl
+          PCTL_HOME="$RUNNER_TEMP/pctl" "$RUNNER_TEMP/cli/bin/pctl" --json version
       - name: Check the management package without building the core
         run: |
           ./z.py lint pctl
           ./z.py test test_pctl
-          ./z.py install pctl
-          PCTL_HOME="$RUNNER_TEMP/pctl" ./output/bin/pctl --json version
+          ./z.py install management
+          cmp "$RUNNER_TEMP/worker/bin/pctl-daemon" output/bin/pctl-daemon
+          cmp "$RUNNER_TEMP/cli/bin/pctl" output/bin/pctl
+          PCTL_HOME="$RUNNER_TEMP/pctl" ./output/bin/rinne --json version
           ./z.py test test_pctl_package
           git diff --exit-code -- pctl/Cargo.lock
           docker compose -f deploy/monitoring/compose.yml config --quiet

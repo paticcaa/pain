@@ -1,6 +1,4 @@
-//! Independent HTTP surfaces for Rinne and pctl daemons, sharing the JSON CLI transport.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+//! Rinne assets and browser-facing management API.
 
 mod api;
 
@@ -12,34 +10,17 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
-use std::{net::SocketAddrV4, path::PathBuf, sync::Arc};
+use clap::{Parser, Subcommand};
+use pctl_control::{command, error::Result, management, service, store::Store};
+use serde_json::Value;
+use std::{net::TcpListener, process::ExitCode, sync::Arc};
 use tokio::sync::Semaphore;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "role", rename_all = "snake_case")]
-pub enum Service {
-    Web { monitoring: bool },
-    Manager { manager_id: String },
-    Agent { manager_id: String },
-}
-
-impl Service {
-    pub fn command(&self) -> &'static str {
-        match self {
-            Self::Web { .. } => "web",
-            Self::Manager { .. } | Self::Agent { .. } => "daemon",
-        }
-    }
-}
 
 #[derive(Clone)]
 struct Console {
-    home: PathBuf,
-    core: PathBuf,
+    store: Arc<Store>,
     address: String,
-    service: Service,
-    build: String,
-    pctl_version: &'static str,
+    monitoring: bool,
     clients: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
 }
@@ -49,20 +30,9 @@ async fn local_origin(State(app): State<Console>, request: Request, next: Next) 
     let host = headers.get("host").and_then(|s| s.to_str().ok());
     let origin = headers.get("origin");
     let write = request.method() != Method::GET;
-    // The catalog ID prevents accidental cross-catalog calls. It is not a credential.
-    let allowed = match &app.service {
-        Service::Web { .. } => match origin {
-            Some(value) => value == format!("http://{}", app.address).as_str(),
-            None => !write,
-        },
-        Service::Agent { manager_id } => {
-            origin.is_none()
-                && (!write
-                    || headers
-                        .get("x-pctl-manager-id")
-                        .is_some_and(|value| value == manager_id.as_str()))
-        }
-        Service::Manager { .. } => origin.is_none() && !write,
+    let allowed = match origin {
+        Some(value) => value == format!("http://{}", app.address).as_str(),
+        None => !write,
     };
     if host != Some(app.address.as_str())
         || !allowed
@@ -185,61 +155,61 @@ fn web_routes() -> Router<Console> {
         )
 }
 
-fn router(app: Console) -> Router {
-    let routes = match &app.service {
-        Service::Web { .. } => web_routes(),
-        Service::Manager { .. } => Router::new(),
-        Service::Agent { .. } => Router::new()
-            .route("/api/v1/nodes/:key/action", post(api::node_action))
-            .route("/api/v1/nodes/:key/core", post(api::node_install)),
-    };
-    routes
-        .route("/health", get(health))
-        .layer(DefaultBodyLimit::max(16 * 1024))
-        .layer(middleware::from_fn_with_state(app.clone(), local_origin))
-        .with_state(app)
-}
-
-async fn health(State(app): State<Console>) -> Response {
-    match app.service {
-        Service::Agent { manager_id } => (
-            [
-                ("x-pctl-build", app.build),
-                ("x-pctl-version", app.pctl_version.to_owned()),
-                ("x-pctl-service", "agent".to_owned()),
-                ("x-pctl-manager-id", manager_id),
-            ],
-            "OK",
-        )
-            .into_response(),
-        _ => ([("x-pctl-service", app.service.command())], "OK").into_response(),
-    }
-}
-
-pub fn serve(
-    address: SocketAddrV4,
-    home: PathBuf,
-    core: PathBuf,
-    service: Service,
-    build: String,
-    pctl_version: &'static str,
-) -> std::io::Result<()> {
+fn serve(listener: TcpListener, store: Store, monitoring: bool) -> std::io::Result<()> {
     let app = Console {
-        home,
-        core,
-        address: address.to_string(),
-        service,
-        build,
-        pctl_version,
+        store: Arc::new(store),
+        address: listener.local_addr()?.to_string(),
+        monitoring,
         clients: Arc::new(Semaphore::new(12)),
         uploads: Arc::new(Semaphore::new(1)),
     };
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let listener = tokio::net::TcpListener::bind(address).await?;
-            axum::serve(listener, router(app)).await
-        })
+    let router = web_routes()
+        .route(
+            "/health",
+            get(|| async { ([("x-pctl-service", "web")], "OK") }),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), local_origin))
+        .with_state(app);
+    pctl_control::http::serve(listener, router)
+}
+
+#[derive(Parser)]
+#[command(version, about = "Rinne web console")]
+struct Cli {
+    #[command(flatten)]
+    options: command::Options,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Report the running Rinne build and installed Pain version.
+    Version,
+    /// Serve the console with the settings saved by pctl web start.
+    Serve,
+}
+
+fn version(store: &Store) -> Result<Value> {
+    management::version(store, "web", env!("CARGO_PKG_VERSION"))
+}
+
+fn execute(cli: Cli) -> Result<Value> {
+    let store = cli.options.open()?;
+    match cli.command {
+        Command::Version => version(&store),
+        Command::Serve => {
+            let (listener, settings) = service::listen(&store, "web")?;
+            let service::Service::Web { monitoring } = settings.service else {
+                unreachable!()
+            };
+            serve(listener, store, monitoring)?;
+            Ok(Value::Null)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    command::run(execute, command::service_status)
 }

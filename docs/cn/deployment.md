@@ -5,7 +5,7 @@ description: 用 Rinne 或 pctl 部署和扩容。
 
 # 使用 pctl 部署和管理 Pain
 
-在管理机上启动 pctl 自带的 Rinne 控制台，即可管理多个 Linux 集群。下图是单机默认配置。命令行部署见[快速开始](quickstart.md)。
+在管理机上启动 Rinne 控制台，即可管理多个 Linux 集群。下图是单机默认配置。命令行部署见[快速开始](quickstart.md)。
 
 ![单机默认部署一个 Yama、三个 Asura 和一个 Oni，Asura 和 Oni 向 Yama 上报心跳](../images/cluster-topology.svg)
 
@@ -68,9 +68,9 @@ Pain Console  http://127.0.0.1:8080
 
 用 `pctl web status` 查看控制台地址，`pctl web stop` 停止控制台。启动时添加 `--open` 可用 `xdg-open` 打开浏览器。首次访问时按浏览器偏好显示简体中文或英文，之后可在顶部切换语言，集群和筛选条件会保留。
 
-`pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。要使用独立目录，可在启动控制台前设置 `PCTL_HOME`，或向 `pctl` 传入 `--home`。
+`pctl` 默认在 `~/deployment/pain/clusters/` 下查找各集群的 `cluster.toml`，切换代码工作树后仍会看到已保存的集群。点击右上角的 **系统信息** 可查看 **数据目录**。首次启动 daemon 前可用 `PCTL_HOME` 或 `--home` 指定管理目录，登记后始终使用该目录。
 
-Web 和 daemon 各自保存设置、PID 和启动日志。清理管理目录前分别执行 `pctl web stop` 和 `pctl daemon stop`。若运行中丢失 PID 文件，用同一账号、pctl 程序路径和管理目录执行对应的 `status`。pctl 通过 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的进程。设置文件也丢失时，状态会显示 PID 和警告。先停止对应服务，核对地址与角色后再启动。
+Web 和 daemon 各自保存设置、PID 和启动日志。若运行中丢失 PID 文件，用原账号、程序路径和工作目录执行对应的 `status` 命令。管理工具通过 Linux 进程信息核对可执行文件、工作目录、启动参数和 `PCTL_HOME`，只允许停止唯一匹配的进程。设置文件也丢失时，状态会显示 PID 和警告。先停止对应服务，恢复原设置后再启动。
 
 </details>
 
@@ -118,7 +118,15 @@ pctl --json package list
 
 ### 管理 daemon
 
-准备机器时，pctl 会启动或复用管理机 daemon。部署、启动集群和扩容前还会重新检查。只用 CLI 可以完成整个流程。管理机 daemon 默认选用 `127.0.0.1` 上的空闲端口，提供健康检查。Web 需要单独启动。
+管理机将 `pctl`、`rinne` 和 `pctl-daemon` 放在同一目录。`pctl web start` 启动独立的 `rinne` 进程。浏览器只连接 Rinne。Rinne 和 `pctl` 各自在进程内调用 `pctl-control`，共用集群配置、操作锁、部署顺序和风险校验。两者都通过 HTTP 直接访问目标机器的 daemon。
+
+```text
+浏览器 ──HTTP──▶ rinne ─┐
+                        ├─ pctl-control（进程内）──HTTP──▶ 各机 pctl-daemon ──▶ 本机 Pain 进程
+终端或脚本 ────▶ pctl ──┘
+```
+
+选择 **本机** 时，准备阶段会启动或复用本机的 `pctl-daemon`。它默认监听 `127.0.0.1` 上的空闲端口，Pain 服务仍使用机器列表里的 IP。只选择远程机器时，管理机可以不运行本机 daemon。部署、启动集群和扩容前都会重新检查机器。以下命令可独立管理本机 daemon。
 
 ```bash
 pctl daemon start
@@ -126,11 +134,18 @@ pctl --json daemon status
 pctl daemon stop
 ```
 
-运行时，`status` 返回 `role`、`pid`、`url`、`healthy` 和 `manager_id`。管理机的角色为 `manager`，远程节点为 `agent`。首次启动管理机 daemon 时会生成管理端 ID，单独准备机器也会触发这一步。请将 `PCTL_HOME/catalog-id.json` 和集群配置一起保留。ID 用于核对归属，接口仍须限制在受信网络。
+**一台机器只运行一个 daemon**，供同一管理端的所有集群复用。每台机器固定一个普通 Linux 部署账号，无需 root。管理机选择 **本机** 即可部署 Pain。首次启动成功后，账号的本机私有目录 `~/deployment/pain/machine/owner.json` 保存机器 ID、管理端 ID、工作目录和监听地址。这里的 `~` 来自系统账号记录，不受 `HOME` 和 `PCTL_HOME` 影响。停止 daemon 或删除最后一个集群都会保留登记。不要跨机器共享或复制此目录。
+
+运行时，`daemon status` 返回 `role`（`daemon`）、`pid`、`url`、`healthy` 和两个 ID，停止后仍能查到这两个 ID。
+
+- `machine_id` 标识这台机器。重启、升级和加入其他集群都沿用它。
+- `manager_id` 标识所属的管理目录，对应管理机上的 `PCTL_HOME/catalog-id.json`。更换 Web 地址不影响它。
+
+同一个 Linux 网络命名空间内的 daemon 共用一把运行锁。即使换账号或端口，也不能同时启动第二个 daemon。停机后，归属检查依赖原部署账号。遇到冲突时，请核对原账号、目录和地址，恢复缺失的原始登记和设置。旧版按地址和端口安装的 Agent 不支持就地迁移，请在新环境验证。
 
 ### 跨机器部署
 
-例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。准备时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 pctl 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
+例如在 node01 启动 `pctl web start`，在它的控制台添加三台机器。node01 选 **本机**，node02 和 node03 选 **远程机器**。可填写内网 IPv4 或管理机能解析的主机名，pctl 端口默认 8080。准备时固定解析出的 IPv4，服务也使用该 IP。各机器的服务端口以及管理机到各 daemon 的端口需要互通。目标机需具备兼容的 Linux 架构、系统库和磁盘空间。默认安装的 `relwithdbg` 核心不依赖 ASan。若自行打包 `debug+asan` 版本，目标机需要匹配的 ASan 运行库。
 
 **准备机器并继续** 会检查列表里的每一台机器，包括还没分配角色的机器。全部就绪后才能配置角色。某台机器失败时，查看该行的原因并修复，点击 **重试失败项**。返回上一步保留结果。取消向导后，已启动的 daemon 可供后续集群复用。
 
@@ -140,12 +155,12 @@ pctl daemon stop
 pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080
 ```
 
-`--machine` 可重复，单独的地址表示本机，带端口的地址表示远程 Agent。先校验整批地址、网络和端口。成功时 `data.machines` 按输入顺序返回结果。部分失败时命令以非零状态退出，`error.machines` 中每项的 `ready` 表示是否成功，失败项带有 `error`。可只重试失败的地址。每台机器以固定 IPv4 登记，已登记的部署方式和 pctl 端口必须一致。
+`--machine` 可重复，单独的地址表示本机，带端口的地址表示远程 Agent。先校验整批地址、网络和端口。成功时 `data.machines` 按输入顺序返回结果。部分失败时命令以非零状态退出，`error.machines` 中每项的 `ready` 表示是否成功，失败项带有 `error`。可只重试失败的地址。每个成功项都包含 `machine_id`。每台机器只登记一个服务 IPv4 地址，后续须沿用原地址、部署方式和 pctl 端口。
 
 管理机按以下规则准备远端。
 
 - 归属于当前管理端且构建一致的 Agent 可直接复用。构建不同时，先核对自动安装目录并请求升级确认。其他管理端的 Agent、独立控制台或无法核实的服务保留原状。
-- 如果目标端口拒绝连接，管理机通过 OpenSSH 检查远端账号的 `~/deployment/pain/agents/<IPv4>:<端口>/`。首次安装时复制并启动当前 pctl。已停止的同构建 Agent 会直接启动。该目录也是远端 pctl 的数据目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
+- 如果目标端口拒绝连接，管理机通过 OpenSSH 检查远端账号的 `~/deployment/pain/machine/agent/`。首次安装只复制并启动管理包中的 `pctl-daemon`。已停止的同构建 Agent 会直接启动。该目录也是 Agent 的工作目录。安装无需 root，使用管理机运行 pctl 的账号及其 SSH 配置。首次连接接受新主机公钥，拒绝已变化的主机公钥。
 - 需要自动安装或升级时，先确认在 **node01** 上可以通过 `ssh -o BatchMode=yes 10.0.0.12 hostname` 免密登录目标 IP。浏览器不接收密码或私钥。仅查看状态和日志时不会自动安装或升级程序。
 
 下例将 Yama、两个 Asura 和一个 Oni 放在管理端，另一个 Asura 和一个 Oni 放在远程机器。`--place` 指定实例位置，未指定的新实例放在第一台机器。不同机器可使用相同的服务端口。
@@ -158,22 +173,24 @@ pctl cluster deploy east
 pctl --json cluster show east
 ```
 
-自动安装时，Agent 在自己的 `daemon/settings.json` 中保存监听地址和管理端 ID。一个 Agent 归属一个管理目录，该目录中的多个集群按部署 ID 分开。Agent 仅提供健康检查和本机节点接口，不提供控制台或首页跳转。
+每台机器的 daemon 在自己的 `daemon/settings.json` 中保存监听地址和两个 ID。管理端发起节点操作时携带这两个 ID，Agent 核对后才执行。若地址已分配给另一台机器，管理端拒绝覆盖原登记。ID 仅用于核对归属，接口仍须限制在受信网络。一个 Agent 归属一个管理目录，该目录中的多个集群按部署 ID 分开。Agent 仅提供健康检查和本机节点接口，直接接收核心包、启停实例和读取日志。远端无需安装 `pctl`、Rinne 或 Node.js。
 
-手动启动时，在管理机执行 `pctl --json daemon start`，将 `data.manager_id` 作为下方的 `MANAGER_ID`，在远端独立工作目录中执行以下命令。
+手动启动时，在管理机执行 `pctl --json daemon start`，将 `data.manager_id` 作为下方的 `MANAGER_ID`。把同一管理包的 `pctl-daemon` 复制到远端独立工作目录，在该目录执行以下命令。
 
 ```bash
-pctl --home "$PWD" daemon start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
-pctl --home "$PWD" --json daemon status
+./pctl-daemon --home "$PWD" start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
+./pctl-daemon --home "$PWD" --json status
 ```
 
-检查自动安装的 Agent 时，进入它的安装目录，执行 `./pctl --home "$PWD" daemon status`。在同一目录使用 `daemon stop` 和 `daemon start` 可独立启停，重启沿用保存的设置。停止 Agent 后本机核心进程继续运行，管理端显示对应实例状态未知。删除集群也会保留 Agent。
+检查自动安装的 Agent 时，进入它的安装目录，执行 `./pctl-daemon --home "$PWD" --json status`。将 `status` 换成 `stop` 或 `start` 即可独立启停，重启沿用保存的设置。停止任意一台机器的 daemon 后，Pain 进程继续运行，管理端显示该机的实例状态为 `unknown`，无法读取日志、调整运行参数或直接启停实例。用原目录重启 daemon 后即可重新管理这些进程。删除集群会保留 daemon。
 
-### 升级远程 pctl
+### 升级远程 pctl-daemon
 
-管理端用可执行文件的 SHA-256 区分构建，版本号相同也可能需要升级。更换管理机上的 pctl 后，分别重启正在使用的 daemon 和 Web，再刷新浏览器。运行中的服务使用启动时的程序。
+管理端只比较同目录下 `pctl-daemon` 和远端 Agent 的 SHA-256。使用 `pctl-daemon --json version` 查看文件版本与摘要。运行中的 daemon 通过 `/health` 的 `X-Pctl-Version` 和 `X-Pctl-Build` 响应头报告实际构建。版本号相同、摘要不同也需要确认升级。
 
-准备机器、保存草稿、部署、启动或扩容时，如果发现不同构建，Rinne 会列出管理端 ID、目标构建和受影响的机器。取消会保留原配置和当前表单。确认后，管理端在每台受影响的机器上备份并替换远程 pctl，重启对应管理服务，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
+只更新 `pctl` 时，下一次执行 CLI 就会使用新程序。更新 `rinne` 时，等当前操作结束后执行 `pctl web stop` 和 `pctl web start` 加载新版本。两种更新都不会触发 daemon 升级。更换管理机的 `pctl-daemon` 后，使用 `pctl daemon stop` 和 `pctl daemon start` 重启本机 daemon。
+
+准备机器、保存草稿、部署、启动或扩容时，如果发现不同构建，Rinne 会列出管理端 ID、目标构建和受影响的机器。取消会保留原配置和当前表单。确认后，管理端在每台受影响的机器上备份并替换 `pctl-daemon`，重启对应 Agent，再继续原操作。升级本身不重启核心进程，也不替换集群已固定的核心包。
 
 - 只升级归属相符的 Agent。升级不会移动部署目录。已停止的部署仍然预留端口，遇到端口冲突时请核对部署和端口分配。
 - 每台机器在安装目录的 `backups/upgrade-*/` 中保留原程序和 `settings.json`。`machine prepare` 在对应机器的 `backup` 字段返回备份路径。部署、启动或扩容时发生的升级也能在集群 **事件** 中查看。单台机器切换失败时尝试恢复该机原有程序、配置和运行状态。已成功升级的机器保留新构建。
@@ -435,7 +452,7 @@ pctl cluster delete test --confirm test
 
 Pain 定义的 gflags 统一使用 `pain_<模块名>_<参数名>`。手动启动脚本也需更新，旧参数名不再接受。例如 Asura 使用 `--pain_asura_listen_address`、`--pain_asura_log_level` 和 `--pain_asura_idle_timeout_s`。Asura 和 Oni 共用的心跳参数以 `--pain_common_cluster_` 开头。第三方库参数保留原名。`pctl --json cluster show dev` 的 `data.instances[].args` 显示下次启动参数，包括实例重启覆盖值。查询实时值用 `instance flags`。
 
-pctl 将 Yama 地址写入管理端集群目录的 `yama.servers` 供本机实例使用。远程实例通过 `--pain_common_cluster_yama_address` 直接使用 Yama 的 IP 和端口。Asura、Oni 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 Yama 地址发布为独立服务，向 Asura 和 Oni 传入 `--pain_common_cluster_yama_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+管理端将 Yama 地址写入集群目录的 `yama.servers`，供客户端发现 Yama。所有 daemon 通过 `--pain_common_cluster_yama_address` 把 Yama 的 IP 和端口传给 Asura 和 Oni。Asura、Oni 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 Yama 地址发布为独立服务，向 Asura 和 Oni 传入 `--pain_common_cluster_yama_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
 手动向 Yama 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 Asura 和受管 Asura 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
@@ -506,47 +523,53 @@ sad oni query-chunk --host "$oni_address" --chunk-id "$chunk_id"
 
 | 内容 | 版本来源 | 安装或更新 |
 | --- | --- | --- |
-| CLI | [pctl/Cargo.toml](../../pctl/Cargo.toml) | `./z.py install pctl` |
-| Web 服务和静态资源（rinne） | [pctl/web/Cargo.toml](../../pctl/web/Cargo.toml) | 独立版本，嵌入同一管理包，更新后重启 Web |
+| 管控包 | [管控工作区](../../pctl/Cargo.toml) | `./z.py install management` 安装以下三个程序 |
+| 命令行 `pctl` | `pctl --json version` | `./z.py install pctl` |
+| Web 控制台 `rinne` | `rinne --json version` | `./z.py install rinne` |
+| 机器 daemon | `pctl-daemon --json version` | `./z.py install pctl-daemon` |
 | 核心及 sad | [src/pain-core.json](../../src/pain-core.json) | `./z.py install core` |
 
-从源码构建 pctl 或 Rinne 需要 Node.js 和 npm，建议使用 Node.js 20 或更高版本。首次构建自动按锁文件安装前端依赖。管理包内嵌控制台，部署机器无需安装 Node.js。
+三个管控程序分别报告自身版本和 SHA-256 摘要。`GET /api/v1/version` 返回正在运行的 Rinne 版本和摘要。只有编译 `rinne` 时需要 Node.js 和 npm，建议使用 Node.js 20 或更高版本。首次构建自动按锁文件安装前端依赖，静态资源只编译进 `rinne`。运行时无需 Node.js。
 
-`./z.py build rinne` 可单独编译 Web 库。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。`./z.py install pctl` 单独构建并原子替换 `output/bin/pctl`，无需安装核心。Web 静态资源编译进该文件。已启动的控制台继续使用原版本，重启后加载新版本。管理包和核心均可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
+可按名称单独构建，例如 `./z.py build pctl pctl-daemon` 或 `./z.py build rinne`。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。管控程序逐个原子替换，安装时可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
 `pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 7` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
-管理 API 6 和配置格式 3 引入了持久化编号。旧版 UUID 元数据、Raft 组和 Chunk 文件与新版不兼容，暂不提供就地迁移。保留旧数据和配套程序，用独立的 `PCTL_HOME` 创建测试集群。
+集群配置使用 schema 4。旧配置缺少机器 ID，旧版 UUID 元数据、Raft 组和 Chunk 文件也与新版不兼容，暂不提供就地迁移。保留旧数据和配套程序，在独立机器或容器中创建测试集群。
 
-`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索 `pctl` 所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 使用 schema 3，包含部署 ID、集群号、机器列表和每个实例所属的机器。
+`--home` 优先于 `PCTL_HOME`，默认目录为 `~/deployment/pain`。`--core-dir` 优先于 `PCTL_CORE_DIR`，默认搜索当前可执行文件所在目录。Web 在启动时记住两个目录。使用自定义核心包时，应包含同一发行版的 `pain-core.json`、`yama`、`asura`、`oni` 和 `sad`。请使用可信来源的二进制文件。Debug 构建体积较大，管理端和各目标机器均需预留程序副本和数据空间。`cluster.toml` 记录部署 ID、集群号、每台机器的地址和机器 ID，以及实例分配。daemon 按本机 ID 选择实例。
 
 创建或复制配置时，pctl 在管理端的 `PCTL_HOME/cluster-sequence.json` 中预留一个正的 32 位集群号。编辑保留编号，删除后不回收。请和配置一起保留此文件，避免从旧备份单独回退计数器。不同管理目录独立编号，需要互认对象 ID 的集群必须协调编号空间。
 
 ```text
 $PCTL_HOME/
-  catalog-id.json        管理端 ID，供远程 Agent 核对归属
-  machines/<IPv4>/prepared.json  机器地址、pctl 端口和上次准备成功的时间
+  catalog-id.json        管理端 ID，供各机器核对归属
+  machines/<IPv4>/prepared.json  机器 ID、地址、pctl 端口和上次准备成功的时间
   daemon/                守护进程设置、PID 记录和启动日志
   web/                   控制台设置、PID 记录和启动日志
   packages/<sha256>/     管理端保存的已导入部署包
   templates.json         按机器顺序保存的角色配置
-  nodes/<deployment_id>/ 远程机器保存的配置、程序和本机实例目录
   monitoring/targets.json
   clusters/dev/
     cluster.toml         版本化拓扑、模板参数 template_flags 和角色覆盖值 flags
     deployment.json      最近一次操作、步骤时间和错误
     events.json          最近事件和上次观察到的状态
     yama.servers         本集群的 Yama 发现地址
-    bin/                 固定的核心发行版
+    bin/                 管理端锁定的核心发行版
+  nodes/<deployment_id>/ 各机器的 daemon 仅为本机承担的部署创建此目录
+    cluster.toml         核对分配给本机的实例
+    bin/                 用于启动本机实例的核心程序
     yama-1/              PID 记录和日志
     asura-1/             data/<group>/ 下的分片日志、快照与元数据
-      flags.json         可选，仅保存此实例的重启覆盖值，远程实例保存在对应 Agent 的实例目录
+      flags.json         可选，仅保存此实例的重启覆盖值
     asura-2/
     asura-3/
     oni-1/               PID 记录和日志
 ```
 
-控制台只通过白名单内的 `pctl --json` 命令操作集群。部署包校验在 `package.rs`，远程 pctl 接口在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
+管理端把集群元数据放在 `clusters/<名称>/`。所有机器的实例目录都在本机 `nodes/<部署 ID>/` 下。管理机上的 daemon 核对配置后优先用硬链接复用已锁定的核心程序，跨文件系统时复制。远端 daemon 通过 HTTP 接收核心包。
+
+控制台的 HTTP 接口在 `pctl/web/src/api.rs`，CLI 入口在 `pctl/cli/src/main.rs`，共享操作在 `pctl/src/management.rs`。部署包校验在 `package.rs`，daemon 的 HTTP 接口在 `pctl/daemon/src/server.rs`，节点操作在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，配置及端口分配在 `store.rs`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
 
 ## JSON 接口与 AI agent
 
@@ -583,18 +606,18 @@ pctl cluster deploy traced
 
 ## 排查与验证
 
-部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 pctl 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 Asura、Oni。缩容或移动已有实例需要另建集群。
+部署失败时先看详情中的最后一个步骤。检查选中的部署包、远程 Agent 监听地址、目标端口、磁盘空间以及相关进程的两类日志。失败后保留已有目录和已启动进程，排除问题后可以重试部署。若尚未安装核心，可以直接编辑配置。已安装核心后可增加 Asura、Oni。缩容或移动已有实例需要另建集群。
 
-远程状态为 `unknown` 时先检查该机 pctl 是否运行、接口是否可达。再检查 `pid.json`、工作目录和进程身份。`pctl` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
+实例状态为 `unknown` 时先检查该机的 `pctl-daemon` 是否运行、接口是否可达。再检查 `pid.json`、工作目录和进程身份。`pctl-daemon` 在使用 pidfd 发送退出信号前核验系统启动 ID、进程启动时间、程序路径和工作目录。身份不符会拒绝发信号。进程在 15 秒内未退出时返回错误，请检查日志和实际进程状态。
 
 <!-- repository-only -->
 
-在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用独立 Docker 网桥和三个 Ubuntu 24.04 容器，先在两台上部署，再向第三台扩容，最后从宿主机用 SDK 验证，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
+在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用独立 Docker 网桥和三个 Ubuntu 24.04 容器，两台远端只挂载 `pctl-daemon`，验证部署、扩容、SDK 访问、读取日志和停服，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
 
 ```bash
 ./z.py lint pctl  # 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy
 ./z.py test test_pctl
-./z.py install pctl
+./z.py install management
 ./z.py test test_pctl_package  # 单独验证管理包、内嵌资源和运行时替换
 ./z.py install
 ./z.py build pain_demo
@@ -612,4 +635,4 @@ npm install --prefix "$browser_dir" playwright
 NODE_PATH="$browser_dir/node_modules" ./z.py test test_pctl_browser
 ```
 
-默认浏览器回归在本机回环地址启动临时 pctl。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH，或提前在这两台用第一台的管理端 ID 启动 Agent。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已导入的包仍保留。
+默认浏览器回归在本机回环地址启动临时 Rinne 和 daemon。要在三台专用测试机上执行，请在第一台机器使用独立的空数据目录启动 Web，确保测试端口可用，并准备好从第一台到另外两台的免密 SSH，或提前在这两台用第一台的管理端 ID 启动 Agent。设置 `PCTL_BROWSER_NODES=10.0.0.11:8080,10.0.0.12:8080,10.0.0.13:8080`，可选 `PCTL_BROWSER_HOSTS=node01,node02,node03` 测试主机名。该模式会实际部署、建池、扩容、启停并删除本次创建的测试集群，需先执行 `./z.py build pain_demo` 供 SDK 验证。可用 `PCTL_BROWSER_PACKAGE` 指定要实际上传的 .tar.gz 或 .tgz 文件。测试后各机的 pctl 服务和已导入的包仍保留。

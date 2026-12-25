@@ -31,7 +31,7 @@ description: 通过 z.py 运行 Pain 项目的全量或指定模块单元测试�
 | 集群成员、心跳和 Pool 放置 | `test_yama` |
 | 元数据服务 | `test_asura` |
 | 数据存储组件 | `test_oni` |
-| 运维 CLI 和 Web | `test_pctl` |
+| 运维 CLI、独立 daemon 和 Web | `test_pctl` |
 
 覆盖率使用 GCC 和 LCOV 2，报告位于 `build/cov/coverage.lcov`。需要筛选用例时可用 `GTEST_FILTER`，结束后按日志确认实际运行范围。
 
@@ -40,9 +40,9 @@ description: 通过 z.py 运行 Pain 项目的全量或指定模块单元测试�
 按任务单独选择以下目标。需要安装时通过 `./z.py install` 准备。按顺序执行真实进程测试，避免与其他测试争用端口。详见[部署说明](../../../docs/cn/deployment.md)。
 
 - `test_sdk` 在临时目录通过本地 vcpkg port 编译、安装 SDK，并运行独立 C++ 消费项目。
-- `test_pctl_package` 先执行 `./z.py install pctl`，再在回环地址验证无核心时的控制台、静态资源和运行中替换程序。
+- `test_pctl_package` 先执行 `./z.py install management`，再在回环地址验证无核心时的控制台、daemon 安装与升级、移走 CLI 后的 Web 操作和单独更新 Rinne。
 - `test_pctl_integration` 验证本机多集群和 SDK。先运行 `./z.py install` 和 `./z.py build pain_demo`。使用指定预设时，构建 demo 和执行集成测试的预设需一致。
-- `test_pctl_network` 还需 Linux Docker 网桥与 Ubuntu 24.04 容器环境。
+- `test_pctl_network` 还需 Linux Docker 网桥与 Ubuntu 24.04 容器环境。远端只挂载 `pctl-daemon`，验证核心包下发、实例启停和日志读取。
 - `test_pctl_browser` 需要 Playwright 和 Chromium。
 - `test_pctl_monitoring` 需要 Docker Compose 和空闲的 4318、16686、9090 端口。
 - `test_docs` 和 `test_docs_browser` 按[文档 CI](../../../.github/workflows/docs.yml) 准备依赖。

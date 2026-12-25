@@ -5,7 +5,7 @@ description: Deploy and scale with Rinne or pctl.
 
 # Deploy and manage Pain
 
-Use Rinne, the web console built into pctl, to manage Linux clusters. The diagram shows the default single-host setup. For a local CLI deployment, follow the [quickstart](quickstart.md).
+Use Rinne, the standalone web console, to manage Linux clusters. The diagram shows the default single-host setup. For a local CLI deployment, follow the [quickstart](quickstart.md).
 
 ![One Yama, three Asura instances and one Oni on a single host. Asura and Oni send heartbeats to Yama.](../images/cluster-topology.svg)
 
@@ -73,9 +73,11 @@ Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values 
 
 The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
 
-Building pctl or Rinne from source requires Node.js and npm. Use Node.js 20 or later. The first build installs the locked frontend dependencies automatically. The manager embeds the console, so deployed hosts do not need Node.js.
+Run `./z.py install management` to install `pctl`, `rinne` and `pctl-daemon` together. Build or install an individual program by name, for example `./z.py build rinne` or `./z.py install pctl-daemon`. Only building Rinne requires Node.js and npm. Use Node.js 20 or later. The first build installs the locked frontend dependencies automatically and embeds the assets in `rinne`. Deployed hosts need no frontend tools.
 
-Run `./z.py install pctl` to build just the manager. Use `./z.py install core` followed by `scripts/package_core.sh` to package Yama, Asura, Oni, sad and `pain-core.json`. A [release workflow](../../.github/workflows/release.yml) attaches the Linux x86-64 package and its SHA-256 checksum to published releases.
+Each executable reports its own version and SHA-256 with `--json version`. The Web endpoint `GET /api/v1/version` reports the running Rinne build, even after the file has been replaced.
+
+Use `./z.py install core` followed by `scripts/package_core.sh` to package Yama, Asura, Oni, sad and `pain-core.json`. A [release workflow](../../.github/workflows/release.yml) attaches the Linux x86-64 package and its SHA-256 checksum to published releases.
 
 Import archives only from trusted sources. The manager accepts local uploads, HTTP(S) URLs and absolute paths on SSH hosts. It checks the manifest, executables and management API, then deduplicates by SHA-256. The first deployment pins the binaries for that cluster. Reinstalling the default package leaves existing clusters on their pinned versions.
 
@@ -86,7 +88,9 @@ pctl --json package list
 
 ## Deploy to multiple hosts
 
-Preparing machines starts or reuses the manager daemon. Deployment, startup and expansion check it again. It listens on a free loopback port by default and serves health checks. The CLI works without Web. You can control the daemon independently.
+The browser only talks to Rinne. Rinne and `pctl` both call the same Rust library to manage the catalog and coordinate cluster operations. Each calls the daemon on the target machine directly over HTTP. Rinne runs without invoking the CLI for requests. The CLI works with Web stopped.
+
+Preparation starts or reuses a daemon on each selected host. Choose **Local** to run Pain on the management host. Its daemon listens on a free loopback port by default, separate from the service IP. With only remote hosts selected, the management host can leave its daemon stopped. Deployment, startup and expansion recheck the machines. Control the local service independently with these commands.
 
 ```bash
 pctl daemon start
@@ -94,28 +98,41 @@ pctl --json daemon status
 pctl daemon stop
 ```
 
-The first manager daemon start, including one triggered by machine preparation, creates `PCTL_HOME/catalog-id.json`. Keep it with the cluster configuration. The running daemon reports `role`, `manager_id`, `pid`, `url` and `healthy`. The ID identifies the management directory even when the console address changes.
+**Run one daemon per machine** under a fixed, unprivileged Linux account. All clusters managed together share that daemon. Choose the working directory and listening address before the first start. On success, the daemon records both IDs, its working directory and its address in `~/deployment/pain/machine/owner.json`. The path uses the account home from the system user database, independent of `HOME` and `PCTL_HOME`. Keep this directory private and local to the machine, even after stopping the daemon or deleting the last cluster.
+
+The running daemon reports `role` (`daemon`), `pid`, `url`, `healthy` and two IDs. You can still check both IDs with `daemon status` after a stop.
+
+- `machine_id` identifies the machine across restarts, upgrades and deployments.
+- `manager_id` identifies the management directory. Keep the manager's `PCTL_HOME/catalog-id.json` with the cluster configuration. Changing the console address preserves this ID.
+
+Only one daemon can bind the machine socket in each Linux network namespace, even across accounts and ports. After a stop, ownership checks depend on using the original account. On a conflict, check that account, the registered paths and the listening address. Restore any missing registration or settings. Older installations keyed by address and port have no in-place migration. Use fresh machines or isolated containers for testing.
 
 Enter private IPv4 addresses or hostnames. **Prepare and continue** resolves hostnames on the manager and checks every machine, including those without assigned roles. All machines must be ready before you can assign roles. Fix the issue shown on each failed row and select **Retry failed machines**. Going back preserves the results. Canceling the wizard leaves the daemons running for reuse.
 
-**Behavior change.** Creating, editing or copying a draft now prepares all target machines and may install or start remote agents over SSH. To check machines independently, repeat `--machine` for each local host or remote `host:port`. This requires no core package, allocates no cluster number and starts no Yama, Asura or Oni processes.
+**Behavior change.** Creating, editing or copying a draft now prepares all target machines and may install or start remote agents over SSH. To check machines independently, repeat `--machine` for each remote `host:port` and optionally include one local address without a port. This requires no core package, allocates no cluster number and starts no Yama, Asura or Oni processes.
 
 ```bash
 pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080
 ```
 
-The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready` and `error` in `error.machines` and retry just the failed addresses. Each successful preparation records the fixed IPv4 address, agent port and time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
+The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready` and `error` in `error.machines` and retry just the failed addresses. Each successful row includes `machine_id`. The manager records the ID, one fixed IPv4 address per machine, the agent port and the preparation time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
 
-Allow non-interactive SSH from the manager to each remote IP and open the required ports on a trusted network. The manager reuses healthy agents with the same owner and build. If a connection is refused, it checks `~/deployment/pain/agents/<IPv4>:<port>/` on the remote machine, then installs or restarts the agent as needed. It refuses to replace other services and agents belonging to another manager. An agent serves health checks and node operations only. The endpoints have no authentication.
+Allow non-interactive SSH from the manager to each remote IP and open the required ports on a trusted network. The manager reuses healthy agents with the same owner and build. If a connection is refused, it checks `~/deployment/pain/machine/agent/` on the remote machine, then installs or restarts the agent as needed. It refuses to replace other services and agents belonging to another manager. SSH transfers only `pctl-daemon`. The agent directly handles core installation, process control and log reads. Workers need neither the CLI nor the console. The endpoints have no authentication.
 
-To start an agent manually, read `data.manager_id` from `pctl --json daemon start` on the manager. Set `MANAGER_ID` to that value in a separate working directory on the remote host.
+To start an agent manually, read `data.manager_id` from `pctl --json daemon start` on the manager. Copy the same `pctl-daemon` to a dedicated working directory on the remote host, enter that directory and set `MANAGER_ID` to the manager ID.
 
 ```bash
-pctl --home "$PWD" daemon start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
-pctl --home "$PWD" --json daemon status
+./pctl-daemon --home "$PWD" start --listen 10.0.0.12:8080 --manager-id "$MANAGER_ID"
+./pctl-daemon --home "$PWD" --json status
 ```
 
-The agent stores its owner and address in `daemon/settings.json`. Stopping the agent leaves core processes running but their remote status becomes unknown. Restart it with the same home. Before approving an upgrade, check the manager ID, affected machines and builds. For `confirmation_required` with `error.impact.kind` set to `upgrade_agents`, review `error.impact.agents` and repeat the same command with `--confirm <error.confirm>`. A change in operation or inventory requires fresh approval. Each upgraded agent backs up its executable and settings. The `backup` field in the machine preparation result gives the directory. Deployment directories stay in place and their ports remain reserved.
+The management catalog keeps cluster definitions in `$PCTL_HOME/clusters/<name>/`. Schema 4 binds each machine to its ID. All daemons use `nodes/<deployment_id>/` for the local copy of the configuration, executables and instance directories. On the management host, the daemon verifies the saved configuration and hard-links pinned files when possible. Remote daemons receive the package over HTTP.
+
+Each daemon stores both IDs and its address in `daemon/settings.json`. It checks both IDs on every node operation. If a different machine takes over an IP, the manager refuses to overwrite the original registration. Stopping a daemon leaves its Pain processes running. Their status becomes `unknown`, and logs and runtime settings are unavailable until the daemon returns. Restart it with the same home. For an automatic installation, run `./pctl-daemon --home "$PWD" --json status` inside `~/deployment/pain/machine/agent/`. Replace `status` with `stop` or `start` as needed.
+
+The manager compares its sibling `pctl-daemon` with the agent by SHA-256. Check the file with `pctl-daemon --json version`. The running daemon returns its version and digest in the `X-Pctl-Version` and `X-Pctl-Build` headers on `/health`. Replacing `pctl` or `rinne` alone leaves daemons running. Restart Web after replacing `rinne`. After replacing the manager's daemon executable, use `pctl daemon stop` and `pctl daemon start` to load it locally.
+
+Before approving an upgrade, check the manager ID, affected machines and builds. For `confirmation_required` with `error.impact.kind` set to `upgrade_agents`, review `error.impact.agents` and repeat the same command with `--confirm <error.confirm>`. A change in operation or inventory requires fresh approval. Each upgraded agent backs up its executable and settings. The `backup` field in the machine preparation result gives the directory. Deployment directories stay in place and their ports remain reserved.
 
 ## Scale out a local cluster
 
@@ -244,7 +261,7 @@ To remove the override, set the flag back to `role_value` with `--persist`.
 
 ## Data and recovery
 
-pctl uses `~/deployment/pain` by default. Set `PCTL_HOME` before starting the console or pass `--home` to the CLI to choose another directory. Keep the setting consistent across commands.
+pctl uses `~/deployment/pain` by default. Choose a different directory with `PCTL_HOME` or `--home` before starting the daemon for the first time. Use the registered directory for all subsequent commands.
 
 **Keep the original Yama catalog.** Yama persists the cluster number, member IDs, initialization state, pool plans and allocation counters in its instance's `data/` directory. A restart changes the heartbeat session. Wait for new heartbeats and Raft leaders before accessing the pools. If the catalog is missing, restore it along with the corresponding Asura state. A stand-alone Yama needs `--pain_yama_cluster_id` on every start and `--pain_yama_create_if_missing` only on first deployment.
 

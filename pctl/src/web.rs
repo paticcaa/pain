@@ -1,9 +1,8 @@
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::model::default_ip;
-use crate::service::{self, Settings};
+use crate::service::{self, Service, Settings};
 use crate::store::Store;
 use clap::Args;
-use rinne::Service;
 use std::net::SocketAddrV4;
 use std::process::{Command, Stdio};
 
@@ -21,10 +20,12 @@ pub struct Start {
 impl service::Start for Start {
     const NAME: &'static str = "web";
 
+    fn binary() -> Result<std::path::PathBuf> {
+        Ok(std::env::current_exe()?.with_file_name("rinne"))
+    }
+
     fn settings(&self, store: &Store, saved: Option<&Settings>, running: bool) -> Result<Settings> {
-        if crate::daemon::is_agent(&store.home)? {
-            return Err(Error::Conflict("An agent cannot host the console".into()));
-        }
+        crate::daemon::check_catalog(&store.home)?;
         let monitoring = self.monitoring
             || running
                 && saved.is_some_and(|s| matches!(s.service, Service::Web { monitoring: true }));
