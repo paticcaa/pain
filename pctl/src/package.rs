@@ -13,6 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 3 * 1024 * 1024 * 1024;
 const MAX_METADATA: u64 = 64 * 1024;
 const METADATA: &str = "package.json";
@@ -99,7 +100,7 @@ impl<R: Read> Read for ArchiveReader<R> {
 
 fn unpack(input: impl Read, stage: &Path) -> Result<String> {
     let mut reader = BufReader::new(ArchiveReader {
-        input: input.take(rinne::MAX_UPLOAD_BYTES + 1),
+        input: input.take(MAX_UPLOAD_BYTES + 1),
         hash: Sha256::new(),
     });
     let decoder = GzDecoder::new(&mut reader);
@@ -243,12 +244,8 @@ fn fetch(store: &Store, name: &str, cmd: &mut Command, path: Option<&str>) -> Re
             writeln!(input, "{path}")?;
         }
         drop(input);
-        let mut reader = child
-            .stdout
-            .take()
-            .unwrap()
-            .take(rinne::MAX_UPLOAD_BYTES + 1);
-        if io::copy(&mut reader, &mut archive)? > rinne::MAX_UPLOAD_BYTES {
+        let mut reader = child.stdout.take().unwrap().take(MAX_UPLOAD_BYTES + 1);
+        if io::copy(&mut reader, &mut archive)? > MAX_UPLOAD_BYTES {
             return Err(Error::Invalid("Package exceeds 1 GiB".into()));
         }
         Ok(())
@@ -350,12 +347,12 @@ pub fn bundle(entry: &crate::store::Entry) -> Result<File> {
     Ok(file)
 }
 
-pub fn install_bundle(entry: &crate::store::Entry) -> Result<crate::model::Release> {
+pub fn install_bundle(entry: &crate::store::Entry, archive: File) -> Result<crate::model::Release> {
     if entry.bin().exists() {
         return core::check_release(&entry.bin());
     }
     let stage = tempfile::tempdir_in(&entry.dir)?;
-    unpack(io::stdin().lock(), stage.path())?;
+    unpack(archive, stage.path())?;
     let release = core::check_release(stage.path())?;
     if entry
         .config

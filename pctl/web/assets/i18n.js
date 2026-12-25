@@ -49,23 +49,18 @@ export function errorMessage(error) {
   return `${t.errors[error.code]} · ${error.message}`;
 }
 
-// pctl reports the target in its diagnostic, not as a separate field.
-export function errorAddress(message) {
-  return message.match(/\b(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b/)?.[0];
-}
-
-export function errorSummary({code,message}, action, {name,config} = {}) {
+// A node conflict can be a busy Pain port, a stale PID or a registration error.
+export function errorSummary({code,message,daemon}, action, {name} = {}) {
   if (!code) return message;
-  const address = errorAddress(message);
   const failure = t.failed[action];
   const parts = [name,failure];
-  if (code === 'conflict' && config?.machines.some(m => `${m.host}:${m.pctl_port}` === address)) {
-    parts.push(t.agentConflict(address));
+  if (code === 'conflict') {
+    parts.push(message);
   } else {
     if (!failure || code !== 'operation_failed') {
       parts.push(Object.hasOwn(t.errors,code) ? t.errors[code] : t.errors.request_failed);
     }
-    parts.push(address);
+    parts.push(daemon);
   }
   return parts.filter(Boolean).join(' · ');
 }

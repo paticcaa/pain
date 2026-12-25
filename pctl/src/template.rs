@@ -4,21 +4,15 @@ use crate::error::{Error, Result};
 use crate::flags::{self, RoleFlags};
 use crate::model::validate_counts;
 use crate::store::{Store, lock, read_json, write_json};
-use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Subcommand)]
 pub enum Command {
     List,
-    /// Save per-machine role counts as a JSON array, in machine list order.
     Create {
         name: String,
-        #[arg(long)]
-        roles: String,
-        /// Role defaults as JSON, e.g. '{"yama":{"pain_yama_log_level":"warn"}}'.
-        #[arg(long, default_value = "{}")]
-        flags: String,
+        roles: Vec<Roles>,
+        flags: RoleFlags,
     },
     Delete {
         name: String,
@@ -27,7 +21,7 @@ pub enum Command {
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct Roles {
+pub struct Roles {
     yama: u8,
     asura: u8,
     oni: u8,
@@ -60,7 +54,6 @@ pub fn run(store: &Store, command: Command) -> Result<Value> {
             if templates.iter().any(|t| t.name == name) {
                 return Err(Error::Conflict(format!("Template already exists: {name}")));
             }
-            let roles: Vec<Roles> = serde_json::from_str(&roles)?;
             if roles.len() > 96 {
                 return Err(Error::Invalid(
                     "A template can use at most 96 machines".into(),
@@ -71,7 +64,6 @@ pub fn run(store: &Store, command: Command) -> Result<Value> {
                 roles.iter().map(|r| usize::from(r.asura)).sum(),
                 roles.iter().map(|r| usize::from(r.oni)).sum(),
             )?;
-            let flags = flags::parse(&flags)?;
             flags::validate(&flags, &RoleFlags::new())?;
             templates.push(Template { name, roles, flags });
             write_json(&path, &templates)?;

@@ -59,18 +59,45 @@ pub fn install(entry: &Entry, store: &Store) -> Result<()> {
         Some(package) => crate::package::source(store, package)?,
         None => store.core.clone(),
     };
-    let source_release = check_release(&source)?;
-    let stage = entry.dir.join(".staging");
-    fs::create_dir_all(&stage)?;
-    for name in BINARIES.into_iter().chain([MANIFEST]) {
-        fs::copy(source.join(name), stage.join(name))?;
+    pin(entry, &source, false)
+}
+
+/// On a colocated node the daemon can publish the already pinned files
+/// without sending a compressed copy through the loopback interface.
+pub fn install_local(entry: &Entry, store: &Store) -> Result<()> {
+    let catalog = store.get(&entry.config.name)?;
+    if catalog.config != entry.config {
+        return Err(Error::Conflict(
+            "Local deployment does not match its catalog".into(),
+        ));
     }
-    if source_release != check_release(&stage)? || check_release(&source)? != source_release {
+    if !entry.bin().exists() {
+        pin(entry, &catalog.bin(), true)?;
+    }
+    Ok(())
+}
+
+fn pin(entry: &Entry, source: &Path, link: bool) -> Result<()> {
+    let release = check_release(source)?;
+    let stage = tempfile::tempdir_in(&entry.dir)?;
+    for name in BINARIES.into_iter().chain([MANIFEST]) {
+        let from = source.join(name);
+        let to = stage.path().join(name);
+        if link {
+            match fs::hard_link(&from, &to) {
+                Ok(()) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        fs::copy(from, to)?;
+    }
+    if release != check_release(stage.path())? || check_release(source)? != release {
         return Err(Error::Conflict(
             "Core distribution changed during install".into(),
         ));
     }
-    fs::rename(stage, entry.bin())?;
+    fs::rename(stage.path(), entry.bin())?;
     Ok(())
 }
 
@@ -92,12 +119,10 @@ pub fn args(entry: &Entry, instance: &Instance, overrides: Values) -> Vec<String
             entry.config.cluster_id
         ));
     } else {
-        let address = if entry.config.remote(instance).is_some() {
-            entry.config.yama().to_string()
-        } else {
-            format!("file://{}", entry.dir.join(DISCOVERY).display())
-        };
-        args.push(format!("--pain_common_cluster_yama_address={address}"));
+        args.push(format!(
+            "--pain_common_cluster_yama_address={}",
+            entry.config.yama()
+        ));
     }
     let mut values = flags::resolve(
         instance.role,

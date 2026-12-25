@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Seek;
-use std::net::SocketAddrV4;
 use std::process::Command;
 use std::time::Duration;
 
@@ -20,7 +19,9 @@ pub enum Operation {
         config: Box<Cluster>,
         save: bool,
     },
-    Install,
+    // Only the binary upload route can supply an archive.
+    #[serde(skip)]
+    Install(File),
     Status,
     Start {
         id: String,
@@ -41,7 +42,7 @@ pub enum Operation {
     Delete,
 }
 
-pub fn ssh(host: &str) -> Command {
+pub(crate) fn ssh(host: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.args([
         "-T",
@@ -58,7 +59,7 @@ pub fn ssh(host: &str) -> Command {
     cmd
 }
 
-pub fn http(timeout: u64) -> ureq::Agent {
+pub(crate) fn http(timeout: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -69,30 +70,33 @@ pub fn http(timeout: u64) -> ureq::Agent {
         .into()
 }
 
-fn request(entry: &Entry, addr: SocketAddrV4, op: Operation, file: Option<&File>) -> Result<Value> {
+pub(crate) fn call(entry: &Entry, index: usize, op: Operation) -> Result<Value> {
     let key = &entry.config.deployment_id;
     let manager = crate::daemon::manager_id(entry.home())?;
+    let target = &entry.config.machines[index];
+    let addr = crate::machine::endpoint(entry.home(), target, &manager)?;
+    let machine = &target.machine_id;
     let timeout = match op {
-        Operation::Install => 600,
+        Operation::Install(_) | Operation::Check { save: true, .. } => 600,
         Operation::Start { .. } | Operation::Stop { .. } => 45,
         _ => 10,
     };
     let agent = http(timeout);
-    let path = if file.is_some() { "core" } else { "action" };
-    let req = || {
+    let req = |path: &str| {
         agent
             .post(format!("http://{addr}/api/v1/nodes/{key}/{path}"))
             .header("X-Pctl-Manager-Id", &manager)
+            .header("X-Pctl-Machine-Id", machine)
             .header("X-Pctl", "1")
     };
-    let failure = |err: ureq::Error| Error::Failed(format!("pctl {addr}: {err}"));
-    let mut response = match file {
-        Some(file) => req()
+    let failure = |err: ureq::Error| Error::Failed(format!("pctl-daemon {addr}: {err}"));
+    let mut response = match op {
+        Operation::Install(file) => req("core")
             .header("Content-Type", "application/octet-stream")
-            .send(file),
-        None => {
+            .send(&file),
+        op => {
             let body = serde_json::to_vec(&op)?;
-            req()
+            req("action")
                 .header("Content-Type", "application/json")
                 .send(&body[..])
         }
@@ -100,7 +104,7 @@ fn request(entry: &Entry, addr: SocketAddrV4, op: Operation, file: Option<&File>
     .map_err(failure)?;
     if response.status().as_u16() == 403 {
         return Err(Error::Conflict(format!(
-            "pctl {addr} is not a worker of manager {manager}"
+            "pctl-daemon {addr} does not match machine {machine} and manager {manager}"
         )));
     }
     let bytes = response
@@ -111,71 +115,55 @@ fn request(entry: &Entry, addr: SocketAddrV4, op: Operation, file: Option<&File>
         .map_err(failure)?;
     let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| {
         Error::Failed(format!(
-            "Invalid pctl response from {addr} ({})",
+            "Invalid pctl-daemon response from {addr} ({})",
             response.status()
         ))
     })?;
-    if result["api_version"] != crate::model::API_VERSION || result["ok"] != true {
+    if result["api_version"] != crate::model::API_VERSION {
+        return Err(Error::Failed(format!(
+            "Incompatible pctl-daemon API on {addr}"
+        )));
+    }
+    if result["ok"] != true {
         let error = &result["error"];
-        let detail = format!(
-            "pctl {addr}: {}",
-            error["message"]
-                .as_str()
-                .unwrap_or("Incompatible pctl response")
-        );
+        let (Some(code), Some(message)) = (error["code"].as_str(), error["message"].as_str())
+        else {
+            return Err(Error::Failed(format!(
+                "Invalid pctl-daemon error from {addr}"
+            )));
+        };
         if let Some(output) = error["output"].as_str() {
             return Err(Error::Startup {
-                message: detail,
+                message: format!("pctl-daemon {addr}: {message}"),
                 output: output.to_owned(),
             });
         }
-        return Err(match error["code"].as_str() {
-            Some("conflict") => Error::Conflict(detail),
-            Some("invalid_argument") => Error::Invalid(detail),
-            Some("not_found") => Error::NotFound(detail),
-            _ => Error::Failed(detail),
+        return Err(Error::Node {
+            address: addr,
+            code: code.to_owned(),
+            message: message.to_owned(),
         });
     }
     Ok(result["data"].take())
 }
 
-pub fn call(entry: &Entry, addr: SocketAddrV4, op: Operation) -> Result<Value> {
-    request(entry, addr, op, None)
+pub(crate) fn machines(instances: &[Instance]) -> BTreeSet<usize> {
+    instances.iter().map(|i| i.machine).collect()
 }
 
-pub fn machines(entry: &Entry, instances: &[Instance]) -> BTreeSet<SocketAddrV4> {
-    instances
-        .iter()
-        .filter_map(|i| entry.config.remote(i))
-        .collect()
-}
-
-pub fn statuses(entry: &Entry, addr: SocketAddrV4) -> Result<Vec<Status>> {
+pub(crate) fn statuses(entry: &Entry, index: usize) -> Result<Vec<Status>> {
     Ok(serde_json::from_value(call(
         entry,
-        addr,
+        index,
         Operation::Status,
     )?)?)
 }
 
-pub fn preflight(
-    store: &Store,
-    entry: &Entry,
-    instances: &[Instance],
-    action: &str,
-    confirm: Option<&str>,
-) -> Result<()> {
-    crate::machine::prepare(
-        store,
-        &entry.config.machines,
-        (action, &entry.config),
-        Some(entry),
-        confirm,
-    )?;
-    for addr in machines(entry, instances) {
+pub(crate) fn preflight(entry: &Entry, instances: &[Instance]) -> Result<()> {
+    for index in machines(instances) {
         call(
             entry,
-            addr,
+            index,
             Operation::Check {
                 config: Box::new(entry.config.clone()),
                 save: false,
@@ -185,12 +173,12 @@ pub fn preflight(
     Ok(())
 }
 
-pub fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
+pub(crate) fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
     let mut bundle = None;
-    for addr in machines(entry, instances) {
+    for index in machines(instances) {
         let mut release = call(
             entry,
-            addr,
+            index,
             Operation::Check {
                 config: Box::new(entry.config.clone()),
                 save: true,
@@ -202,28 +190,40 @@ pub fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
                 None => bundle.insert(package::bundle(entry)?),
             };
             file.rewind()?;
-            release = request(entry, addr, Operation::Install, Some(file))?;
+            release = call(entry, index, Operation::Install(file.try_clone()?))?;
         }
         if core::check_release(&entry.bin())? != serde_json::from_value(release)? {
-            return Err(Error::Conflict(format!("Different Pain release on {addr}")));
+            return Err(Error::Conflict(format!(
+                "Different Pain release on {}",
+                entry.config.machines[index].machine.host
+            )));
         }
     }
     Ok(())
 }
 
-fn assigned(config: &Cluster, addr: SocketAddrV4) -> impl Iterator<Item = &Instance> {
-    config
-        .instances
+fn assignment(config: &Cluster, machine_id: &str) -> Result<usize> {
+    let index = config
+        .machines
         .iter()
-        .filter(move |i| config.remote(i) == Some(addr))
+        .position(|node| node.machine_id == machine_id)
+        .ok_or_else(|| Error::Conflict("Deployment is assigned to another machine".into()))?;
+    if assigned(config, index).next().is_none() {
+        return Err(Error::Invalid(format!(
+            "No processes assigned to {machine_id}"
+        )));
+    }
+    Ok(index)
 }
 
-fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Entry>) -> Result<()> {
+fn assigned(config: &Cluster, index: usize) -> impl Iterator<Item = &Instance> {
+    config.instances.iter().filter(move |i| i.machine == index)
+}
+
+fn check(store: &Store, entry: &Entry, index: usize, previous: Option<&Entry>) -> Result<()> {
     let config = &entry.config;
-    config.validate(&config.name)?;
-    if assigned(config, addr).next().is_none() {
-        return Err(Error::Invalid(format!("No processes assigned to {addr}")));
-    }
+    let host = config.machines[index].machine.host;
+    crate::model::check_ip(host)?;
     if let Some(old) = previous
         && (old.config.name != config.name
             || old.config.cluster_id != config.cluster_id
@@ -233,14 +233,14 @@ fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Ent
             || old.config.template_flags != config.template_flags
             || old.config.flags != config.flags
             || !config.machines.starts_with(&old.config.machines)
-            || assigned(&old.config, addr).any(|i| !config.instances.contains(i)))
+            || assigned(&old.config, index).any(|i| !config.instances.contains(i)))
     {
         return Err(Error::Conflict(
             "Deployed machine assignments cannot change".into(),
         ));
     }
     let reserved = store.reserved_ports(Some(config))?;
-    for i in assigned(config, addr) {
+    for i in assigned(config, index) {
         let exists = previous.is_some_and(|e| e.config.instances.contains(i));
         let dir = entry.work(i);
         if dir.is_symlink() || (!exists && dir.try_exists()?) {
@@ -251,7 +251,7 @@ fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Ent
         }
         if reserved.contains(&config.endpoint(i))
             || (process::inspect(&dir, &entry.bin().join(i.role.binary()))?.is_none()
-                && !crate::store::available(*addr.ip(), i.port))
+                && !crate::store::available(host, i.port))
         {
             return Err(Error::Conflict(format!(
                 "Port {} for {} is occupied",
@@ -263,7 +263,7 @@ fn check(store: &Store, entry: &Entry, addr: SocketAddrV4, previous: Option<&Ent
 }
 
 /// Worker operations never invoke the coordinator or access other machines.
-pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Result<Value> {
+pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<Value> {
     validate_name(key)?;
     let root = store.home.join("nodes");
     ensure_directory(&root)?;
@@ -272,7 +272,7 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
         return Err(Error::Invalid("Unexpected worker directory link".into()));
     }
     let _catalog = if matches!(op, Operation::Check { .. } | Operation::Delete) {
-        Some(lock(&store.directory())?)
+        Some(lock(&root)?)
     } else {
         None
     };
@@ -283,7 +283,7 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
     };
     let previous = if dir.join("cluster.toml").try_exists()? {
         let entry = Entry::read(dir.clone())?;
-        if entry.config.deployment_id != key || assigned(&entry.config, addr).next().is_none() {
+        if entry.config.deployment_id != key {
             return Err(Error::Conflict(
                 "Worker deployment identity mismatch".into(),
             ));
@@ -300,9 +300,14 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
             dir,
             config: *config,
         };
-        check(store, &entry, addr, previous.as_ref())?;
+        entry.config.validate(&entry.config.name)?;
+        let index = assignment(&entry.config, machine_id)?;
+        check(store, &entry, index, previous.as_ref())?;
         if save {
             ensure_directory(&entry.dir)?;
+            if entry.config.machines[index].machine.remote().is_none() {
+                core::install_local(&entry, store)?;
+            }
             entry.save_config()?;
         }
         return Ok(json!(core::release(&entry.bin())?));
@@ -314,19 +319,19 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
             _ => Err(Error::NotFound(format!("Unknown deployment {key}"))),
         };
     };
+    let index = assignment(&entry.config, machine_id)?;
     let instance = |id: &str| {
-        assigned(&entry.config, addr)
+        assigned(&entry.config, index)
             .find(|i| i.id == id)
-            .ok_or_else(|| Error::NotFound(format!("Unknown instance {id} on {addr}")))
+            .ok_or_else(|| Error::NotFound(format!("Unknown instance {id} on {machine_id}")))
     };
     match op {
-        Operation::Install => return Ok(json!(package::install_bundle(&entry)?)),
+        Operation::Install(file) => return Ok(json!(package::install_bundle(&entry, file)?)),
         Operation::Status => {
-            return Ok(json!(
-                assigned(&entry.config, addr)
-                    .map(|i| lifecycle::local_status(&entry, i))
-                    .collect::<Vec<_>>()
-            ));
+            let rows = crate::machine::parallel(8, assigned(&entry.config, index), |i| {
+                lifecycle::local_status(&entry, i)
+            });
+            return Ok(json!(rows));
         }
         Operation::Start { id, bootstrap } => {
             core::check_release(&entry.bin())?;
@@ -340,7 +345,7 @@ pub fn run(store: &Store, addr: SocketAddrV4, key: &str, op: Operation) -> Resul
             return lifecycle::local_logs(&entry, instance(&id)?, stdout, lines);
         }
         Operation::Delete => {
-            for i in assigned(&entry.config, addr) {
+            for i in assigned(&entry.config, index) {
                 lifecycle::require_stopped(&entry, i)?;
             }
             fs::remove_dir_all(&entry.dir)?;

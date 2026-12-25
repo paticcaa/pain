@@ -19,7 +19,7 @@ Pain 的设计参考了 [Windows Azure Storage 论文第 4 节中的 Stream Laye
 
 ## 从空集群到可用的 Pool
 
-1. 部署时确定非零 `cluster_id`，Yama 在每次启动时生成新的心跳 `session_id`。pctl 为本机实例将 Yama 地址发布到集群专属的 `yama.servers` 文件，远程实例直接使用 Yama 的监听地址。
+1. 部署时确定非零 `cluster_id`，Yama 在每次启动时生成新的心跳 `session_id`。管理端将 Yama 地址发布到集群专属的 `yama.servers` 文件供客户端使用。各台机器上的 Asura 和 Oni 都直接使用 Yama 的监听地址。
 2. 管理员按角色和监听地址向 Yama 注册 Asura 和 Oni。同一地址重复注册相同角色会返回原编号，注册不同角色会返回冲突。
 3. 启动 Asura 和 Oni。节点通过服务发现找到 Yama，确认自己的角色和地址已经注册，再直接向 Yama 发送心跳。Yama 校验集群号、会话、角色、成员编号和地址后更新在线状态。
 4. 集群至少包含一个 Asura 和一个 Oni，且所有已注册成员都在线时，Yama 才允许完成初始化。此时集群中没有 Pool。

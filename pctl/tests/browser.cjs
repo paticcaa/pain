@@ -67,11 +67,15 @@ async function topology() {
     return {url:`http://${host}:${port}`,nodes};
   }
   // Redirect the SSH transport to a disposable loopback home.
+  assert(process.env.PCTL_TEST_HOST, 'Run via ./z.py test test_pctl_browser');
+  env.LD_PRELOAD = process.env.PCTL_TEST_HOST;
+  env.TEST_ACCOUNT = home;
   env.HOME = home;
   env.PATH = home + ':' + env.PATH;
   writeFileSync(join(home,'ssh'), `#!/usr/bin/python3
 import os, sys
 assert sys.argv[-2] in ['127.0.0.2','127.0.0.3']
+os.environ['TEST_ACCOUNT'] = os.path.join(os.environ['HOME'],sys.argv[-2])
 os.execl('/bin/sh','sh','-c',sys.argv[-1])
 `, {mode:0o700});
   const {url} = pctl('web','start','--listen','127.0.0.1:' + await port());
@@ -80,13 +84,14 @@ os.execl('/bin/sh','sh','-c',sys.argv[-1])
   for (const host of ['127.0.0.2','127.0.0.3']) {
     const listen = String(await port(host));
     const addr = host + ':' + listen;
-    const root = join(home,'deployment','pain','agents',addr);
-    mkdirSync(root,{recursive:true});
-    const program = join(root,'pctl');
-    copyFileSync(binary,program);
+    const account = join(home,host);
+    const root = join(account,'deployment','pain','machine','agent');
+    mkdirSync(root,{recursive:true,mode:0o700});
+    const program = join(root,'pctl-daemon');
+    copyFileSync(resolve('output/bin/pctl-daemon'),program);
     if (host === '127.0.0.3') appendFileSync(program,'another build');
     const daemon = (...args) => JSON.parse(execFileSync(program,
-      ['--home',root,'--core-dir',join(home,'missing'),'--json','daemon',...args],{env,encoding:'utf8'})).data;
+      ['--home',root,'--core-dir',join(home,'missing'),'--json',...args],{env:{...env, TEST_ACCOUNT:account},encoding:'utf8'})).data;
     daemon('start','--listen',addr,'--manager-id',manager_id);
     workers.push({daemon,program});
     nodes.push({host,port:listen});
@@ -219,7 +224,7 @@ async function verify(page) {
     appendFileSync(program,'previous build');
     const {manager_id} = pctl('daemon','status');
     await button('部署并启动').click();
-    await page.getByRole('dialog',{name:/升级远程 pctl/}).waitFor();
+    await page.getByRole('dialog',{name:/升级远程 pctl-daemon/}).waitFor();
     await modal.getByText(new RegExp(manager_id)).waitFor();
     assert(await button('取消',modal).evaluate(el => el === document.activeElement));
     await shot('upgrade');
@@ -232,6 +237,7 @@ async function verify(page) {
     await page.setViewportSize({width:1360,height:900});
     await language('en');
     await button('Deploy and start').click();
+    await page.getByRole('dialog',{name:/Upgrade remote pctl-daemon/}).waitFor();
     await button('Upgrade and deploy',modal).waitFor();
     await shot('upgrade-en');
     await checkMobile();
@@ -258,12 +264,12 @@ async function verify(page) {
     await status('待部署');
     const top = await panelTop();
     const agent = second.host + ':' + second.port;
-    const error = {code:'conflict',message:`Cannot verify pctl ownership on ${agent}.`};
+    const error = {code:'conflict',daemon:agent,message:`pctl-daemon ${agent}: Port 8102 for oni-3 is occupied`};
     await page.route('**/clusters/staging/deploy', route =>
       route.fulfill({status:409,json:{api_version:1,ok:false,error}}),{times:1});
     await button('部署并启动').click();
     const toast = page.locator('#toast .snowui-toast');
-    await toast.getByText(`staging · 部署失败 · 请核对 ${agent} 上 pctl 的归属和版本`,{exact:true}).waitFor();
+    await toast.getByText(`staging · 部署失败 · 操作冲突 · ${error.message}`,{exact:true}).waitFor();
     await page.setViewportSize({width:320,height:844});
     await settle();
     assert(await toast.evaluate(el => el.clientHeight > 36 && el.scrollHeight === el.clientHeight));
@@ -590,11 +596,12 @@ async function verify(page) {
     await shot('placement');
     await button('保存配置',modal).click();
     await status('待部署');
-    assert.equal((await clusters('/dev')).active,0);
+    const draft = await clusters('/dev');
+    assert.equal(draft.active,0);
     assert.equal(await row('asura-2').locator('td').count(),3);
     assert.equal(await height('.process-table tbody tr'),40);
     await button('启动参数', row('asura-2')).click();
-    await modal.getByText(/--pain_common_cluster_yama_address=file:/).waitFor();
+    await modal.getByText('--pain_common_cluster_yama_address=' + draft.endpoint).waitFor();
     await button('知道了', modal).click();
     await page.locator('.page-title .menu button').click();
     await option('编辑配置').click();
@@ -720,6 +727,8 @@ async function verify(page) {
     assert.equal(await modal.locator('dd span').filter({hasText:'Leader'}).count(),12);
     await shot('partitions');
     await button('知道了',modal).click();
+    // The dialog restores focus to its trigger when the exit animation ends.
+    await page.locator('.snowui-dialog').waitFor({state:'detached'});
     assert.equal(await panelTop(),draftTop);
     assert.equal(await height('.toolbar .search .snowui-input'),28);
     assert.equal(await height('.toolbar'),44);
@@ -776,7 +785,7 @@ async function verify(page) {
     await page.locator('.event-table').waitFor();
     await page.locator('.event-table').getByText('已创建 Pool').waitFor();
     if (workers.length) {
-      await button('远程 pctl 已升级').click();
+      await button('远程 pctl-daemon 已升级').click();
       await page.locator('#drawer').getByText(/backups\/upgrade-/).waitFor();
       await shot('upgrade-event');
       await page.keyboard.press('Escape');

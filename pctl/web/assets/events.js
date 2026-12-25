@@ -1,4 +1,4 @@
-import { duration, errorAddress, locale, stepMessage, t, when } from './i18n.js';
+import { duration, locale, stepMessage, t, when } from './i18n.js';
 import { badge, button, esc, icon, snow } from './ui.js';
 
 function operationLabel(op) {
@@ -35,12 +35,12 @@ export function progress(c) {
 function failure(op) {
   if (!op.error) return '';
   const step = op.steps.at(-1);
-  const bootstrap = step?.kind === 'bootstrap';
-  if (!bootstrap && step?.kind !== 'start') return `<p class="alert">${icon('alert')}${esc(op.error)}</p>`;
-  const title = bootstrap
-    ? [t.bootstrapFailed,errorAddress(op.error)].filter(Boolean).join(' · ')
-    : t.startupFailed(step.instance);
-  const hint = bootstrap ? t.checkAgent : op.output ? t.inspectOutput : t.noOutput;
+  if (step?.kind === 'bootstrap') {
+    return `<div class="failure"><strong>${icon('alert')} ${t.bootstrapFailed}</strong><p>${esc(op.error)}</p></div>`;
+  }
+  if (step?.kind !== 'start') return `<p class="alert">${icon('alert')}${esc(op.error)}</p>`;
+  const title = t.startupFailed(step.instance);
+  const hint = op.output ? t.inspectOutput : t.noOutput;
   return `<div class="failure">
     <strong>${icon('alert')} ${esc(title)}</strong>
     <p>${hint}</p>

@@ -1,36 +1,49 @@
 //! Exercise the actual CLI contract without a Pain install, SSH or Docker.
 use serde_json::Value;
 use std::fs::{self, File};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tempfile::TempDir;
 
-struct Catalog(TempDir);
+struct Catalog {
+    home: TempDir,
+    host: String,
+}
 
 impl Drop for Catalog {
     fn drop(&mut self) {
-        if self.0.path().join("daemon/pid.json").exists() {
-            let _ = Command::new(env!("CARGO_BIN_EXE_pctl"))
-                .args(["daemon", "stop"])
-                .env("PCTL_HOME", self.0.path())
-                .output();
+        if self.home.path().join("daemon/pid.json").exists() {
+            let _ = self.command().args(["daemon", "stop"]).output();
         }
     }
 }
 
 impl Catalog {
     fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
+        // Parallel catalogs also probe the same default Pain ports. Keep
+        // those real TCP binds separate from each other and the test agents.
+        static NEXT: AtomicU32 = AtomicU32::new(Ipv4Addr::new(127, 1, 0, 1).to_bits());
+        Self {
+            home: tempfile::tempdir().unwrap(),
+            host: Ipv4Addr::from_bits(NEXT.fetch_add(1, Ordering::Relaxed)).to_string(),
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pctl"));
+        cmd.env("PCTL_HOME", self.home.path())
+            .env("PCTL_CORE_DIR", self.home.path().join("core"))
+            .env(
+                "LD_PRELOAD",
+                std::env::var_os("PCTL_TEST_HOST").expect("run ./z.py test test_pctl"),
+            )
+            .env("TEST_ACCOUNT", self.home.path());
+        cmd
     }
 
     fn run(&self, args: &[&str], success: bool) -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_pctl"))
-            .arg("--json")
-            .args(args)
-            .env("PCTL_HOME", self.0.path())
-            .env("PCTL_CORE_DIR", self.0.path().join("core"))
-            .output()
-            .unwrap();
+        let output = self.command().arg("--json").args(args).output().unwrap();
         let response: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("Invalid response to {args:?}: {output:?}"));
         assert_eq!(response["api_version"], 1);
@@ -51,23 +64,22 @@ impl Catalog {
     }
 
     fn draft(&self) -> Value {
-        self.ok(&["cluster", "create", "dev", "--machine", "127.0.0.1"])
+        self.ok(&["cluster", "create", "dev", "--machine", &self.host])
     }
 }
 
 #[test]
-fn version_reports_each_package_without_a_core() {
+fn version_reports_the_running_cli_without_a_core() {
     let version = Catalog::new().ok(&["version"]);
-    for (key, manifest) in [
-        ("pctl", include_str!("../Cargo.toml")),
-        ("web", include_str!("../web/Cargo.toml")),
-    ] {
-        let package: toml::Table = toml::from_str(manifest).unwrap();
-        assert_eq!(
-            version[key],
-            package["package"]["version"].as_str().unwrap()
-        );
-    }
+    let manifest: toml::Table = toml::from_str(include_str!("../../Cargo.toml")).unwrap();
+    assert_eq!(
+        version["pctl"],
+        manifest["workspace"]["package"]["version"]
+            .as_str()
+            .unwrap()
+    );
+    assert_eq!(version["build"].as_str().unwrap().len(), 64);
+    assert!(version.get("web").is_none());
     assert!(version["core"].is_null());
 }
 
@@ -85,7 +97,7 @@ fn cluster_ids_survive_edits_and_are_not_recycled() {
         cat.ok(&["cluster", "delete", name, "--confirm", name]);
     }
     assert!(cat.draft()["config"]["cluster_id"].as_u64().unwrap() > copied);
-    let sequence = cat.0.path().join("cluster-sequence.json");
+    let sequence = cat.home.path().join("cluster-sequence.json");
     std::fs::write(&sequence, "0").unwrap();
     cat.fails(&["cluster", "copy", "dev", "stale"], "operation_failed");
     std::fs::remove_file(&sequence).unwrap();
@@ -239,21 +251,36 @@ fn machines_reserve_endpoints_and_copies_preserve_role_placement() {
         assert_eq!(instance["machine"], original["machine"]);
         assert_ne!(instance["port"], original["port"]);
     }
-    assert!(!cat.0.path().join("nodes").exists());
+    assert!(!cat.home.path().join("nodes").exists());
 }
 
 #[test]
 fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
     let cat = Catalog::new();
     let draft = cat.draft();
-    let path = cat.0.path().join("clusters/dev/cluster.toml");
+    let path = cat.home.path().join("clusters/dev/cluster.toml");
     let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(draft["config"]["schema"], 3);
-    assert_eq!(draft["config"]["machines"][0]["host"], "127.0.0.1");
-    for key in ["deployment_id", "cluster_id", "machines", "machine"] {
+    assert_eq!(draft["config"]["schema"], 4);
+    assert_eq!(draft["config"]["machines"][0]["host"], cat.host);
+    assert_eq!(
+        draft["config"]["machines"][0]["machine_id"],
+        cat.ok(&["daemon", "status"])["machine_id"]
+    );
+    for key in [
+        "deployment_id",
+        "cluster_id",
+        "machines",
+        "machine",
+        "machine_id",
+    ] {
         let mut incomplete = config.clone();
-        if key == "machine" {
-            incomplete["instances"].as_array_mut().unwrap()[0]
+        if matches!(key, "machine" | "machine_id") {
+            let table = if key == "machine" {
+                "instances"
+            } else {
+                "machines"
+            };
+            incomplete[table].as_array_mut().unwrap()[0]
                 .as_table_mut()
                 .unwrap()
                 .remove(key);
@@ -321,12 +348,12 @@ fn draft_is_editable_and_copy_uses_fresh_ports_and_directories() {
 fn conflicting_ports_and_locks_preserve_the_previous_draft() {
     let cat = Catalog::new();
     let old = cat.draft();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind((cat.host.as_str(), 0)).unwrap();
     let spec = format!("asura-1={}", listener.local_addr().unwrap().port());
     cat.fails(&["cluster", "edit", "dev", "--port", &spec], "conflict");
     let same = format!("asura-1={}", old["instances"][0]["port"]);
     cat.fails(&["cluster", "edit", "dev", "--port", &same], "conflict");
-    let lock = File::open(cat.0.path().join("clusters/dev")).unwrap();
+    let lock = File::open(cat.home.path().join("clusters/dev")).unwrap();
     lock.try_lock().unwrap();
     cat.fails(&["cluster", "edit", "dev", "--asuras", "1"], "conflict");
     cat.fails(&["cluster", "deploy", "dev"], "conflict");
@@ -346,12 +373,12 @@ fn missing_or_incompatible_core_fails_before_any_instance_starts() {
     assert_eq!(cat.ok(&["daemon", "status"])["healthy"], true);
     cat.fails(&["cluster", "deploy", "dev"], "operation_failed");
     let manager = cat.ok(&["daemon", "status"]);
-    assert_eq!(manager["role"], "manager");
+    assert_eq!(manager["role"], "daemon");
     assert_eq!(manager["healthy"], true);
     assert_eq!(cat.ok(&["web", "status"])["running"], false);
-    fs::create_dir(cat.0.path().join("core")).unwrap();
+    fs::create_dir(cat.home.path().join("core")).unwrap();
     fs::write(
-        cat.0.path().join("core/pain-core.json"),
+        cat.home.path().join("core/pain-core.json"),
         r#"{"version":"future","management_api":42}"#,
     )
     .unwrap();
@@ -361,7 +388,7 @@ fn missing_or_incompatible_core_fails_before_any_instance_starts() {
     assert_eq!(failed["editable"], true);
     assert_eq!(failed["active"], 0);
     assert!(failed["error"].as_str().unwrap().contains("42"));
-    assert!(!cat.0.path().join("clusters/dev/bin").exists());
+    assert!(!cat.home.path().join("clusters/dev/bin").exists());
     let repaired = cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
     assert_eq!(repaired["state"], "draft");
     assert!(repaired["error"].is_null());
@@ -442,10 +469,10 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
     let cat = Catalog::new();
     cat.draft();
     cat.ok(&["cluster", "copy", "dev", "future"]);
-    let config = cat.0.path().join("clusters/future/cluster.toml");
+    let config = cat.home.path().join("clusters/future/cluster.toml");
     let content = fs::read_to_string(&config)
         .unwrap()
-        .replace("schema = 3", "schema = 99");
+        .replace("schema = 4", "schema = 99");
     fs::write(config, content).unwrap();
     let list = cat.ok(&["cluster", "list"]);
     assert_eq!(list["clusters"][0]["name"], "dev");
@@ -454,7 +481,11 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
         &["cluster", "delete", "future", "--confirm", "future"],
         "invalid_argument",
     );
-    std::os::unix::fs::symlink(cat.0.path(), cat.0.path().join("clusters/dev/asura-1")).unwrap();
+    std::os::unix::fs::symlink(
+        cat.home.path(),
+        cat.home.path().join("clusters/dev/asura-1"),
+    )
+    .unwrap();
     cat.fails(
         &["instance", "logs", "asura-1", "--cluster", "dev"],
         "invalid_argument",
@@ -463,16 +494,29 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
         &["cluster", "delete", "dev", "--confirm", "dev"],
         "invalid_argument",
     );
-    assert!(cat.0.path().join("clusters/dev/cluster.toml").exists());
+    assert!(cat.home.path().join("clusters/dev/cluster.toml").exists());
 }
 
 #[test]
 fn instance_logs_only_expose_permitted_files() {
     let cat = Catalog::new();
-    cat.draft();
+    let draft = cat.draft();
     let logs = ["instance", "logs", "asura-1", "--cluster", "dev"];
+    cat.fails(&logs, "not_found");
+    // Populate only the daemon's deployment, without installing a core.
+    let node = cat
+        .home
+        .path()
+        .join("nodes")
+        .join(draft["config"]["deployment_id"].as_str().unwrap());
+    fs::create_dir_all(&node).unwrap();
+    fs::copy(
+        cat.home.path().join("clusters/dev/cluster.toml"),
+        node.join("cluster.toml"),
+    )
+    .unwrap();
     assert_eq!(cat.ok(&logs)["text"], "");
-    let dir = cat.0.path().join("clusters/dev/asura-1");
+    let dir = node.join("asura-1");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("asura.log"), "first\nsecond\nthird\n").unwrap();
     fs::write(dir.join("stdout.log"), "hello").unwrap();
@@ -519,7 +563,7 @@ fn role_flags_resolve_once_and_survive_edit_and_copy_without_a_core() {
         "create",
         "dev",
         "--machine",
-        "127.0.0.1",
+        &cat.host,
         "--template-flags",
         &values.to_string(),
         "--flags",
