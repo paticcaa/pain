@@ -180,7 +180,7 @@ async function verify(page) {
       await page.setViewportSize({width,height:844});
       await settle();
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body')].filter(el =>
+        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .machine-options, #machine-list, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
@@ -212,11 +212,92 @@ async function verify(page) {
     assert(response.ok(),await response.text());
     return (await response.json()).data;
   };
-  async function machine(node, add = false) {
-    if (add) await button('添加机器',modal).click();
-    await choose(modal.locator('.mode').last(),node.port ? 'remote' : 'local');
-    await modal.locator('input[name=host]').last().fill(node.name || node.host);
-    if (node.port) await modal.locator('input[name=pctl_port]').last().fill(node.port);
+  const remote = modal.locator('textarea[name=remote]');
+  const localHost = modal.locator('input[name=host]');
+  const preview = modal.locator('#machine-list');
+  async function machine(node) {
+    const value = node.name || node.host;
+    if (node.port) await remote.fill(value + ':' + node.port);
+    else await localHost.fill(value);
+    await preview.getByText(value,{exact:true}).waitFor();
+  }
+  async function batchPreview() {
+    const include = modal.locator('[name=include_local]');
+    const error = modal.locator('#machine-error');
+    const summary = modal.locator('#machine-summary');
+    const requests = [];
+    const track = req => { if (req.url().endsWith('/machines/prepare')) requests.push(req); };
+    page.on('request',track);
+    await include.press('Space');
+    await error.getByText(/请输入远程机器列表/).waitFor();
+    await modal.locator('[name=pctl_port]').fill('8082');
+    await remote.fill('node[01-02]:8181, node03\n10.0.0.12-14，NODE01:8181 node03');
+    await summary.getByText(/6 台机器.*2 个重复项/).waitFor();
+    assert.deepEqual(await preview.locator('.machine > code').allTextContents(),
+      ['node01','node02','node03','10.0.0.12','10.0.0.13','10.0.0.14']);
+    assert.deepEqual(await preview.locator('.machine-port').allTextContents(),
+      ['8181','8181','8082','8082','8082','8082']);
+    assert(await remote.evaluate(el => el === document.activeElement));
+    await shot('batch-preview');
+    await checkMobile();
+    await preview.scrollIntoViewIfNeeded();
+    await shot('mobile-batch-preview');
+    await page.setViewportSize({width:1440,height:960});
+    await button('移除机器 node02',modal).press('Enter');
+    await summary.getByText(/5 台机器/).waitFor();
+    assert.equal(await preview.getByText('node02').count(),0);
+    // Deleting one entry must not convert an explicit port to a default.
+    await remote.fill('node01:8082 node02 node03');
+    await summary.getByText('3 台机器').waitFor();
+    await button('移除机器 node03',modal).click();
+    await modal.locator('[name=pctl_port]').fill('8083');
+    await preview.getByText('8083',{exact:true}).waitFor();
+    assert.deepEqual(await preview.locator('.machine-port').allTextContents(),['8082','8083']);
+    // Let an older preview finish last. It must not replace newer edits.
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const endpoint = '**/api/v1/machines/preview';
+    await page.route(endpoint,async route => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    },{times:1});
+    const delayed = page.waitForRequest(endpoint);
+    await remote.fill('earlier');
+    const earlier = await delayed;
+    await remote.fill('latest');
+    await preview.getByText('latest').waitFor();
+    release();
+    await (await earlier.response()).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await preview.locator('.machine > code').allTextContents(),['latest']);
+    await remote.fill('node[01-96]');
+    await summary.getByText(/96 台机器/).waitFor();
+    assert.equal(await preview.locator('.machine').count(),96);
+    await include.check();
+    await error.getByText(/最多可添加 96 台/).waitFor();
+    await remote.fill('node01\nnode[03-01]');
+    await button('准备机器并继续',modal).click();
+    await error.getByText(/从小到大/).waitFor();
+    assert.match(await error.textContent(),/第 2 行/);
+    await page.waitForFunction(() => document.activeElement.tagName === 'TEXTAREA');
+    assert.equal(await remote.evaluate(el => el.value.slice(el.selectionStart,el.selectionEnd)),'node[03-01]');
+    await remote.fill('10.0.0.1:70000');
+    await error.getByText(/1024 到 65535/).waitFor();
+    await remote.fill('10.0.0.254-256');
+    await error.getByText(/不能超过 255/).waitFor();
+    await remote.fill('node01:8080, node01:8081');
+    await error.getByText(/已在列表中/).waitFor();
+    await remote.clear();
+    await modal.locator('[name=pctl_port]').fill('8080');
+    await summary.getByText('1 台机器').waitFor();
+    await preview.getByRole('button').click();
+    assert(!await include.isChecked());
+    assert(await localHost.isDisabled());
+    await include.check();
+    await preview.getByText(first.name || first.host,{exact:true}).waitFor();
+    page.off('request',track);
+    assert.deepEqual(requests,[]);
   }
   async function previewUpgrade() {
     const {daemon,program} = workers[0];
@@ -355,6 +436,9 @@ async function verify(page) {
     await button('Prepare and continue',modal).click();
     assert.match(await name.evaluate(input => input.validationMessage), /Use letters/);
     await name.fill('dev');
+    await modal.getByLabel('Remote machine list').fill('node[1-97]');
+    await modal.getByText(/Use at most 96/).waitFor();
+    await remote.clear();
     await modal.locator('input[name=host]').fill('127.invalid');
     await button('Prepare and continue',modal).click();
     await modal.getByText(/Enter a machine IPv4/).waitFor();
@@ -389,25 +473,62 @@ async function verify(page) {
     await button('准备机器并继续',modal).click();
     await modal.getByText(/请输入机器的 IPv4/).waitFor();
     await machine(first);
-    await machine(second,true);
-    await modal.locator('input[name=host]').last().fill(first.name || first.host);
+    await batchPreview();
+    await remote.fill(first.name || first.host);
     await button('准备机器并继续',modal).click();
     await modal.getByText(/已在列表中/).waitFor();
-    await modal.locator('input[name=host]').last().fill(second.name || second.host);
+    await machine(second);
     if (workers.length) {
       // A different service on the agent port must block placement, not overwrite the host.
       workers[0].daemon('stop');
-      const other = http.createServer((_,res) => res.end('other'));
+      let unidentified = true;
+      const other = http.createServer((_,res) => {
+        if (unidentified) res.setHeader('x-pctl-version','0.2.0');
+        res.end(unidentified ? 'OK' : 'other');
+      });
       await new Promise(resolve => other.listen(Number(second.port),second.host,resolve));
       try {
+        const layout = () => preview.evaluate(list => [list.offsetHeight,list.scrollTop,
+          ...Array.from(list.children,row => row.offsetHeight)]);
+        const before = await layout();
+        const issue = page.locator('.machine-popover');
         await button('准备机器并继续',modal).click();
-        await modal.locator('.machine[data-state=failed]').getByText(/准备失败/).waitFor();
+        const identity = button('无法确认身份',preview);
+        await identity.waitFor();
         assert(await modal.locator('#roles-step').isHidden());
         assert.equal(await modal.locator('#machine-summary').textContent(),'1/2 台已就绪');
+        assert.deepEqual(await layout(),before);
+        assert.doesNotMatch(await preview.ariaSnapshot(),/已有 pctl|Cannot verify/);
+        await identity.press('Enter');
+        await issue.getByText(/无法核实这台机器的 daemon 身份/).waitFor();
+        await issue.getByText(/Cannot verify pctl-daemon ownership/).waitFor();
+        assert.equal(await identity.getAttribute('aria-expanded'),'true');
+        assert.deepEqual(await layout(),before);
+        await shot('machine-identity');
+        await page.keyboard.press('Escape');
+        await issue.waitFor({state:'hidden'});
+        assert(await identity.evaluate(el => el === document.activeElement));
+        assert.deepEqual(await layout(),before);
+        unidentified = false;
+        await button('重试失败项',modal).click();
+        const occupied = button('端口被占用',preview);
+        await occupied.waitFor();
+        assert.deepEqual(await layout(),before);
+        await modal.getByLabel('仅看异常').press('Space');
+        assert.equal(await preview.locator('.machine:visible').count(),1);
         await shot('machine-failure');
         await checkMobile();
-        await modal.locator('.machine[data-state=failed]').scrollIntoViewIfNeeded();
+        await occupied.scrollIntoViewIfNeeded();
+        const mobile = await layout();
+        await occupied.click();
+        await issue.getByText(/其他服务正在使用这个端口/).waitFor();
+        await issue.getByText(/Another service/).waitFor();
+        assert.deepEqual(await layout(),mobile);
         await shot('mobile-machine-failure');
+        await page.mouse.click(4,4);
+        await issue.waitFor({state:'hidden'});
+        assert.equal(await occupied.getAttribute('aria-expanded'),'false');
+        assert.deepEqual(await layout(),mobile);
       } finally {
         await new Promise(resolve => other.close(resolve));
       }
@@ -467,7 +588,8 @@ async function verify(page) {
     await heartbeat.fill('1000');
     await choose(roleField('asura','pain_asura_log_level'),'warn');
     await button('上一步',modal).click();
-    assert.equal(await modal.locator('.machine[data-state=ready]').count(),2);
+    assert.equal(await preview.locator('.machine[data-state=ready]:visible').count(),2);
+    assert(await modal.locator('[name=failed]').isHidden());
     await shot('machines-ready');
     await button('继续配置角色',modal).click();
     assert.equal(await selected(roleField('asura','pain_asura_log_level')),'warn');
@@ -573,7 +695,7 @@ async function verify(page) {
     assert.equal(await selected(modal.locator('#template')),'0');
     assert(await modal.isVisible());
     await button('上一步',modal).click();
-    await machine(second,true);
+    await machine(second);
     await shot('machines');
     await button('准备机器并继续',modal).click();
     await choose(modal.locator('#template'),'2');
@@ -940,8 +1062,9 @@ async function verify(page) {
     assert.equal(before.instances.find(i => i.id === 'asura-3').endpoint.split(':')[0],second.host);
     sdk(before,true);
     await button('扩容').click();
-    assert.equal(await modal.locator('input[name=host]:disabled').count(),2);
-    await machine(third,true);
+    await preview.locator('.machine[data-locked]').nth(1).waitFor();
+    assert.equal(await preview.locator('.machine[data-locked] button').count(),0);
+    await machine(third);
     assert(await page.locator('#toast').isHidden());
     await shot('scale-machines');
     await checkMobile();
@@ -955,7 +1078,7 @@ async function verify(page) {
       await page.keyboard.press('Escape');
       await approval.waitFor({state:'hidden'});
       assert(await modal.locator('#roles-step').isHidden());
-      assert.equal(await modal.locator('input[name=host]').last().inputValue(),third.host);
+      assert.equal(await remote.inputValue(),third.host + ':' + third.port);
       await button('准备机器并继续',modal).click();
       await button('升级并继续准备',approval).click();
     }

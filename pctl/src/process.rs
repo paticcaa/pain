@@ -19,10 +19,18 @@ pub struct Process {
     fd: OwnedFd,
 }
 
+// Even with a pidfd, a child can exit and lose its /proc entries between
+// reading stat and resolving exe or cwd. Keep other errors visible.
+fn proc_entry<T>(result: std::io::Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => Ok(None),
+        other => Ok(Some(other?)),
+    }
+}
+
 fn ticks(pid: u32) -> Result<Option<u64>> {
-    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        other => other?,
+    let Some(stat) = proc_entry(fs::read_to_string(format!("/proc/{pid}/stat")))? else {
+        return Ok(None);
     };
     // Fields after the final ')' start at state (#3), even for commands
     // whose names contain spaces and parentheses. starttime is field 22.
@@ -95,8 +103,12 @@ pub fn inspect(dir: &Path, binary: &Path) -> Result<Option<Process>> {
     if ticks(pid)? != Some(record.start_ticks) {
         return Ok(None);
     }
-    let exe = fs::read_link(format!("/proc/{pid}/exe"))?;
-    let cwd = fs::read_link(format!("/proc/{pid}/cwd"))?;
+    let Some(exe) = proc_entry(fs::read_link(format!("/proc/{pid}/exe")))? else {
+        return Ok(None);
+    };
+    let Some(cwd) = proc_entry(fs::read_link(format!("/proc/{pid}/cwd")))? else {
+        return Ok(None);
+    };
     if !matches_path(&exe, binary) || cwd != dir {
         return Err(Error::Conflict(format!(
             "Identity mismatch for pid {pid}, refusing to signal"
@@ -116,10 +128,8 @@ pub fn inspect_service(home: &Path, binary: &Path, name: &str) -> Result<Option<
     let uid = fs::metadata("/proc/self")?.uid();
     let is_server = |pid| -> Result<bool> {
         let path = std::path::PathBuf::from(format!("/proc/{pid}"));
-        // A short-lived child can exit between listing /proc and reading cmdline.
-        let args = match fs::read(path.join("cmdline")) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            other => other?,
+        let Some(args) = proc_entry(fs::read(path.join("cmdline")))? else {
+            return Ok(false);
         };
         if args.splitn(2, |&b| b == 0).nth(1) != Some(b"serve\0") {
             return Ok(false);
@@ -386,6 +396,17 @@ mod tests {
         assert!(!healthy("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nO"));
         assert!(!healthy("HTTP/1.1 200 OK\r\n\r\nOK"));
         assert!(!healthy("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nOK!"));
+    }
+
+    #[test]
+    fn proc_reads_distinguish_process_exit_from_access_errors() {
+        let read = |errno| proc_entry::<()>(Err(std::io::Error::from_raw_os_error(errno)));
+        for errno in [libc::ENOENT, libc::ESRCH] {
+            assert!(read(errno).unwrap().is_none());
+        }
+        assert!(
+            matches!(read(libc::EACCES), Err(Error::Io(e)) if e.kind() == ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

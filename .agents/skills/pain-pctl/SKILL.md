@@ -33,7 +33,7 @@ pctl --json cluster show dev
 | 导入本地部署包 | `pctl --json package import --name pain-core.tar.gz < pain-core.tar.gz` |
 | 从管理机可访问的 URL 或 SSH 主机导入 | `pctl --json package import --url https://example.com/pain-core.tar.gz`、`pctl --json package import --host build-host --path /srv/releases/pain-core.tar.gz` |
 | 查询最近 500 条集群事件 | `pctl --json cluster events dev` |
-| 单独准备机器 | `pctl --json machine prepare --machine 10.0.0.11 --machine 10.0.0.12:8080` |
+| 单独准备机器 | `pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080'` |
 | 准备本机并保存待部署配置 | `pctl --json cluster create dev` |
 | 指定机器和实例位置 | `pctl --json cluster create east --machine 10.0.0.11 --machine 10.0.0.12:8080 --place asura-3=10.0.0.12` |
 | 编辑未部署配置 | `pctl --json cluster edit dev --asuras 3 --port asura-1=8501` |
@@ -52,7 +52,9 @@ pctl --json cluster show dev
 
 集群部署会先按角色和监听地址注册 Asura 和 Oni，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
 
-`machine prepare` 先检查整批地址，再准备所有机器。单独的地址表示本机，带端口表示远程 Agent。准备期间可能通过 SSH 安装或启动 Agent，已准备的 daemon 保留供其他集群复用。成功时按顺序核对 `data.machines` 的 `ready` 和 `machine_id`。部分失败时检查 `error.machines` 各行的 `error`，修复后只重试失败地址。准备本身不分配集群号。
+`--machine` 可重复。单独的地址表示本机，远程 Agent 使用 `主机:端口`，支持 `'10.0.0.12-14:8080'` 和 `'node[01-03]:8181'`。范围按顺序展开，重复项保留第一项。含本机最多 96 台。Rinne 的 **远程机器列表** 还支持粘贴多行或用逗号、空格分隔，省略端口时使用界面上的默认值。
+
+`machine prepare` 先检查整批地址，随后按需通过 SSH 安装或启动 Agent，已准备的 daemon 保留供其他集群复用。成功时按顺序核对 `data.machines` 的 `ready` 和 `machine_id`。部分失败时检查 `error.machines` 各行的 `error` 和可选的 `issue`，修复后只重试失败地址。如遇 `identity`、`owner`、`directory` 或 `registered`，保留原部署，核对现有 daemon 的归属、目录和登记信息。每台机器只能运行一个 daemon。准备本身不分配集群号。
 
 `cluster create`、`cluster edit` 和 `cluster copy` 保存草稿前都会准备全部机器，包括未分配角色的机器。不要把创建请求扩展成部署。创建或编辑时可用 `--package <ID>` 指定导入的包。Web 和核心进程互相独立，启动 Web 会提供免登录的 HTTP 管理入口，允许上传和部署可执行文件。仅在受信网络开放。排查单个实例时将 `--source` 改为 `service` 获取服务日志。
 

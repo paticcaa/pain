@@ -44,6 +44,12 @@ pub enum Impact {
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    #[error("{first} and {second} both resolve to {address}")]
+    Alias {
+        first: String,
+        second: String,
+        address: std::net::Ipv4Addr,
+    },
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
@@ -67,6 +73,12 @@ pub enum Error {
     #[error("{reason}. Confirm with --confirm {target}")]
     Confirmation { reason: Impact, target: String },
     #[error("{source}")]
+    Machine {
+        host: String,
+        issue: &'static str,
+        source: Box<Error>,
+    },
+    #[error("{source}")]
     Preparation {
         source: Box<Error>,
         machines: Vec<crate::machine::Outcome>,
@@ -82,6 +94,14 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn on_machine(self, host: impl ToString, issue: &'static str) -> Self {
+        Self::Machine {
+            host: host.to_string(),
+            issue,
+            source: Box::new(self),
+        }
+    }
+
     pub fn from_status(status: i32, message: String) -> Self {
         use ErrorCode::*;
 
@@ -107,13 +127,24 @@ impl Error {
     }
 
     pub fn detail(&self) -> Value {
+        if let Self::Machine {
+            host,
+            issue,
+            source,
+        } = self
+        {
+            let mut detail = source.detail();
+            detail["host"] = json!(host);
+            detail["issue"] = json!(issue);
+            return detail;
+        }
         if let Self::Preparation { source, machines } = self {
             let mut detail = source.detail();
             detail["machines"] = json!(machines);
             return detail;
         }
         let code = match self {
-            Self::Invalid(_) => "invalid_argument",
+            Self::Invalid(_) | Self::Alias { .. } => "invalid_argument",
             Self::NotFound(_) => "not_found",
             Self::Conflict(_) => "conflict",
             Self::Core { code, .. } => code,
@@ -126,6 +157,16 @@ impl Error {
         let mut detail = json!({"code": code, "message": self.to_string()});
         if let Self::Node { address, .. } = self {
             detail["daemon"] = json!(address);
+        }
+        if let Self::Alias {
+            first,
+            second,
+            address,
+        } = self
+        {
+            detail["issue"] = json!("alias");
+            detail["hosts"] = json!([first, second]);
+            detail["host"] = json!(address);
         }
         if let Self::Core { status, .. } = self {
             detail["status"] = json!(status);

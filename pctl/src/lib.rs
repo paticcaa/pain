@@ -10,6 +10,7 @@ pub mod host;
 pub mod http;
 pub mod lifecycle;
 pub mod machine;
+pub mod machine_list;
 pub mod management;
 pub mod model;
 pub mod node;

@@ -71,13 +71,14 @@ pub struct Install {
 fn conflict(addr: SocketAddrV4) -> Error {
     Error::Conflict(format!(
         "Cannot verify pctl-daemon ownership on {addr}. Check its manager and installation directory."
-    ))
+    )).on_machine(addr.ip(), "identity")
 }
 
 fn local_manager(addr: SocketAddrV4) -> Error {
     Error::Conflict(format!(
         "pctl-daemon {addr} is this manager. Select the local machine without a pctl port."
     ))
+    .on_machine(addr.ip(), "registered")
 }
 
 const DIRECTORY: &str = r#"
@@ -136,24 +137,31 @@ fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
         Ok(response) => response,
         Err(ureq::Error::Io(e)) if e.kind() == ErrorKind::ConnectionRefused => return Ok(None),
         Err(e) => {
-            return Err(Error::Failed(format!(
-                "Cannot reach pctl-daemon {addr}: {e}"
-            )));
+            return Err(
+                Error::Failed(format!("Cannot reach pctl-daemon {addr}: {e}"))
+                    .on_machine(addr.ip(), "unreachable"),
+            );
         }
     };
     let ok = response.body_mut().with_config().limit(8).read_to_vec();
-    if response.status() != 200 || ok.as_deref().ok() != Some(b"OK") {
-        return Err(conflict(addr));
-    }
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
-    if header("x-pctl-service") != Some("daemon") {
+    let is_daemon = header("x-pctl-service") == Some("daemon");
+    if !is_daemon && header("x-pctl-version").is_none() {
+        return Err(Error::Conflict(format!(
+            "Another service is listening on {addr}. Check the pctl-daemon address and port."
+        ))
+        .on_machine(addr.ip(), "occupied"));
+    }
+    if !is_daemon || response.status() != 200 || ok.as_deref().ok() != Some(b"OK") {
         return Err(conflict(addr));
     }
     let owner = header("x-pctl-manager-id").ok_or_else(|| conflict(addr))?;
+    daemon::validate_id(owner).map_err(|_| conflict(addr))?;
     if owner != manager {
         return Err(Error::Conflict(format!(
-            "pctl-daemon {addr} belongs to {owner}. Choose an agent of {manager}."
-        )));
+            "pctl-daemon {addr} belongs to {owner}. Check the deployment account and manager."
+        ))
+        .on_machine(addr.ip(), "owner"));
     }
     let machine_id = header("x-pctl-machine-id").ok_or_else(|| conflict(addr))?;
     daemon::validate_id(machine_id).map_err(|_| conflict(addr))?;
@@ -190,12 +198,27 @@ pub fn probe(addr: SocketAddrV4, manager: &str, local: Option<&str>, target: &st
         .arg(format!("{DIRECTORY}{INVENTORY}"))
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| Error::Failed(format!("Cannot inspect pctl-daemon {addr} over SSH: {e}")))?;
+        .map_err(|e| {
+            Error::Failed(format!("Cannot inspect pctl-daemon {addr} over SSH: {e}"))
+                .on_machine(addr.ip(), "ssh")
+        })?;
     if !output.status.success() {
-        return Err(Error::Conflict(format!(
-            "Cannot inspect the agent directory on {addr}. Check passwordless SSH and the existing installation. {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let (issue, message) = if output.status.code() == Some(255) {
+            (
+                "ssh",
+                format!("Cannot connect to {addr} over SSH. {}", detail.trim()),
+            )
+        } else {
+            (
+                "directory",
+                format!(
+                    "Cannot safely use ~/deployment/pain/machine/agent on {addr}. Check the existing installation and permissions. {}",
+                    detail.trim()
+                ),
+            )
+        };
+        return Err(Error::Conflict(message).on_machine(addr.ip(), issue));
     }
     let mut install = Install {
         addr,
@@ -222,7 +245,8 @@ pub fn probe(addr: SocketAddrV4, manager: &str, local: Option<&str>, target: &st
             return Err(Error::Conflict(format!(
                 "Machine {addr} is already registered at {}. Use the registered address.",
                 owner.settings.listen
-            )));
+            ))
+            .on_machine(addr.ip(), "registered"));
         }
         _ => {}
     }
