@@ -213,6 +213,8 @@ Oni currently tracks numbers in memory. Retry `add-disk` after restarting it. No
 
 ## Inspect a deployment
 
+Choose **View details** to follow the current attempt. **Operation history** lists deployments, expansions, starts, stops and restarts. Each retry gets a new `operation_id`. Use **Copy operation ID** to look up the same attempt in the CLI. Open a row or its associated event to inspect the configuration revision, ordered steps, durations and errors. If a launch fails, the manager saves up to 40 lines and 8 KiB from that attempt's standard output. These records survive event loss and stay until you delete the deployment.
+
 In **Events**, filter by **Success**. The newest events appear first. Look for the creation of `streams` just above the completed deployment of `dev`.
 
 [![Successful events from creating the cluster configuration through startup, initialization and pool creation][events]][events]
@@ -234,10 +236,17 @@ Cluster 1   initialized=true   pools=1
 | --- | --- |
 | Deployment steps and heartbeats | `pctl --json cluster show dev` |
 | [Partitions and leaders](pools.md#check-readiness) | `pctl --json pool show streams --cluster dev` |
+| Recent operations | `pctl --json cluster operations dev --limit 10` |
+| Older operations | `pctl --json cluster operations dev --cursor "$next_cursor"` |
+| One attempt | `pctl --json cluster operation dev "$operation_id"` |
 | Cluster events | `pctl --json cluster events dev` |
 | Service logs | `pctl instance logs asura-1 --cluster dev --tail 80` |
 | Startup output | `pctl instance logs asura-1 --cluster dev --source stdout` |
 | Runtime flags | `pctl --json instance flags asura-1 --cluster dev` |
+
+`GET /api/v1/clusters/dev/operations` returns the same `data.operations` as the CLI, ordered by start time and ID, newest first. Use `limit` for a page size of 1 to 100 (default 25). Pass `data.next_cursor` as `cursor` until it is null. Cursors belong to one deployment. Use `GET /api/v1/clusters/dev/operations/{operation_id}` for steps and output. The `deployment` field in `cluster show` mirrors the latest operation shown in Rinne. It is null when no attempt is shown. Editing a draft clears the preview. A successful stop after a partial deployment keeps the original failure visible.
+
+Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `error`. The end time is null while `running`. The final status is `succeeded`, `failed` or `interrupted`. Operations also record the configuration `revision` used for that attempt, the `action`, the target `instance` and any `error_code`. Details include `steps` in `step_no` order and any captured `output`.
 
 ### Change runtime settings
 
@@ -291,9 +300,11 @@ Relative paths start at `PCTL_HOME`. The management account must own the regular
 
 The MySQL example uses a CA certificate at `root_cert_path` on the manager. The PostgreSQL example verifies the server against the bundled public roots.
 
-Run `pctl --json cluster list` to check the connection. A new catalog returns an empty list. Use one management host per database. Keep the database, `catalog-id.json` and the management directory together. If the database goes missing or the ID does not match, restore the original database and directory. Connection errors never trigger a fallback to SQLite. File-based catalogs require a separate migration, which is outside this release.
+Run `pctl --json cluster list` to check the connection. A new catalog returns an empty list. Use one management host per database. Keep the database, `catalog-id.json` and the management directory together. If the database goes missing or the ID does not match, restore the original database and directory. Connection errors never trigger a fallback to SQLite. Use an empty management directory, an empty database and unregistered machines to test management schema 2. There is no in-place migration from previous catalogs or file-based storage.
 
-The database holds machine registrations, cluster numbers, layouts, ports, templates, persistent flags, package metadata and pinned versions. Preparation commits each machine independently. Configuration changes reserve ports in the same transaction. Stopped deployments retain their ports. Deletion releases names and ports and retains the machines. Each edit, expansion or persistent flag change increments `revision`. Temporary flag changes affect only the live process. The latest operation and recent events remain in `clusters/<name>/deployment.json` and `events.json`.
+The database holds machine registrations, cluster numbers, layouts, ports, templates, persistent flags, package metadata and pinned versions. Preparation commits each machine independently. Configuration changes reserve ports in the same transaction. Stopped deployments retain their ports. Deletion releases names and ports and retains the machines. Each edit, expansion or persistent flag change increments `revision`. Temporary flag changes affect only the live process. Expansion commits the desired layout, revision and operation together. Operations and steps live in the database. The latest 500 events stay in `clusters/<name>/events.json`.
+
+An interrupted command may already have taken effect on a worker. Only a new owner of the deployment lock can mark an unfinished attempt and its active step as `interrupted`. No command is replayed automatically. Check process IDs, membership, heartbeats and pools with `pctl --json cluster show dev`. After fixing the cause, retry an incomplete first deployment with `pctl cluster deploy dev`. For an interrupted expansion with a committed layout, `pctl cluster start dev` starts missing instances while preserving running processes.
 
 ## Data and recovery
 

@@ -104,6 +104,24 @@ pub fn prepare(
     entry: Option<&Entry>,
     confirmation: Option<&str>,
 ) -> Result<Vec<Outcome>> {
+    plan(store, machines, request, confirmation)?.apply(store, entry)
+}
+
+// Retain the machine locks between approval and execution. A confirmation
+// preview drops the locks without opening a lifecycle operation.
+pub(crate) struct Preparation {
+    _guards: Vec<File>,
+    machines: Vec<Machine>,
+    plans: Vec<Result<agent::Plan>>,
+    build: String,
+}
+
+pub(crate) fn plan(
+    store: &Store,
+    machines: &[Machine],
+    request: impl Serialize,
+    confirmation: Option<&str>,
+) -> Result<Preparation> {
     validate_machines(machines)?;
     daemon::check_catalog(&store.home)?;
     let manager = store.catalog.manager()?;
@@ -187,43 +205,54 @@ pub fn prepare(
         }
     }
     agent::approve(&plans, &manager, &build, (request, machines), confirmation)?;
-    let results = parallel(4, plans, |plan| plan?.apply(&build, entry));
-    let mut failure = None;
-    let mut rows = Vec::new();
-    for (&machine, result) in machines.iter().zip(results) {
-        let mut row = Outcome {
-            machine,
-            machine_id: None,
-            ready: result.is_ok(),
-            error: None,
-            issue: None,
-            backup: None,
-        };
-        let result = result.and_then(|(machine_id, backup)| {
-            store.catalog.register(&machine_id, machine)?;
-            Ok((machine_id, backup))
-        });
-        match result {
-            Ok((id, backup)) => {
-                row.machine_id = Some(id);
-                row.backup = backup;
-            }
-            Err(e) => {
-                row.ready = false;
-                row.error = Some(e.to_string());
-                if let Error::Machine { issue, .. } = &e {
-                    row.issue = Some(issue);
+    Ok(Preparation {
+        _guards: guards,
+        machines: machines.to_vec(),
+        plans,
+        build,
+    })
+}
+
+impl Preparation {
+    pub fn apply(self, store: &Store, entry: Option<&Entry>) -> Result<Vec<Outcome>> {
+        let results = parallel(4, self.plans, |plan| plan?.apply(&self.build, entry));
+        let mut failure = None;
+        let mut rows = Vec::new();
+        for (&machine, result) in self.machines.iter().zip(results) {
+            let mut row = Outcome {
+                machine,
+                machine_id: None,
+                ready: result.is_ok(),
+                error: None,
+                issue: None,
+                backup: None,
+            };
+            let result = result.and_then(|(machine_id, backup)| {
+                store.catalog.register(&machine_id, machine)?;
+                Ok((machine_id, backup))
+            });
+            match result {
+                Ok((id, backup)) => {
+                    row.machine_id = Some(id);
+                    row.backup = backup;
                 }
-                failure.get_or_insert(e);
+                Err(e) => {
+                    row.ready = false;
+                    row.error = Some(e.to_string());
+                    if let Error::Machine { issue, .. } = &e {
+                        row.issue = Some(issue);
+                    }
+                    failure.get_or_insert(e);
+                }
             }
+            rows.push(row);
         }
-        rows.push(row);
+        if let Some(source) = failure {
+            return Err(Error::Preparation {
+                source: Box::new(source),
+                machines: rows,
+            });
+        }
+        Ok(rows)
     }
-    if let Some(source) = failure {
-        return Err(Error::Preparation {
-            source: Box::new(source),
-            machines: rows,
-        });
-    }
-    Ok(rows)
 }

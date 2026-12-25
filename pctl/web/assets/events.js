@@ -2,8 +2,12 @@ import { duration, locale, stepMessage, t, when } from './i18n.js';
 import { badge, button, esc, icon, snow } from './ui.js';
 
 function operationLabel(op) {
-  const labels = op.error ? t.failed : op.finished_at_ms ? t.completed : t.executing;
-  return labels[op.action];
+  const labels = {running:t.executing, succeeded:t.completed, failed:t.failed, interrupted:t.interrupted};
+  return labels[op.status][op.action];
+}
+
+function level(op) {
+  return {running:'info', succeeded:'success', failed:'error', interrupted:'warning'}[op.status];
 }
 
 function elapsed(op) {
@@ -12,27 +16,39 @@ function elapsed(op) {
 }
 
 function summary(op) {
-  const step = op.steps.at(-1);
-  if (op.finished_at_ms && !op.error) return [op.instance,t.stepsDone(op.steps.length)].filter(Boolean).join(' · ');
+  const step = op.steps?.at(-1) ?? op.step;
+  const count = op.steps?.length ?? op.step_count;
+  if (op.status === 'succeeded') return [op.instance,t.stepsDone(count)].filter(Boolean).join(' · ');
   if (!step) return op.instance || t.recent;
-  const label = op.error && step.kind === 'start' ? t.startupFailed(step.instance) : stepMessage(step);
-  return t.stepNumber(op.steps.length) + ' · ' + label;
+  const label = op.status === 'failed' && step.kind === 'start' ? t.startupFailed(step.instance) : stepMessage(step);
+  return t.stepNumber(count) + ' · ' + label;
 }
 
 export function progress(c) {
   const op = c.deployment;
-  const active = op.action && !op.finished_at_ms;
-  const level = op.error ? 'error' : !op.action || active ? 'info' : 'success';
-  const label = op.action ? operationLabel(op) : t.recent;
-  const detail = op.action ? summary(op) : c.state === 'draft' ? t.reserved : t.idle;
-  return `<section class="panel progress ${level}" aria-label="${t.recent}">
-    <div><h2 role="status">${badge(level,label,true)}</h2>${op.action ? `<small>${elapsed(op)}</small>` : ''}</div>
+  const state = op ? level(op) : 'info';
+  const label = op ? operationLabel(op) : t.recent;
+  const detail = op ? summary(op) : c.state === 'draft' ? t.reserved : t.idle;
+  return `<section class="panel progress ${state}" aria-label="${t.recent}">
+    <div><h2 role="status">${badge(state,label,true)}</h2>${op ? `<small>${elapsed(op)}</small>` : ''}</div>
     <p title="${esc(detail)}">${esc(detail)}</p>
-    ${op.action ? button('operation',t.viewDetails,null,'secondary') : ''}
+    <div class="actions">
+      ${button('history',t.operationHistory,'clock','ghost')}
+      ${op ? button('operation',t.viewDetails,null,'secondary') : ''}
+    </div>
   </section>`;
 }
 
+export function operationRows(rows) {
+  return rows.map(op => `<div class="operation-row">
+    ${badge(level(op),operationLabel(op))}
+    <code>${esc(op.instance || t.revision(op.revision))}</code>
+    ${button('attempt',when(op.started_at_ms,'medium'),'right','link','',op.operation_id)}
+  </div>`).join('');
+}
+
 function failure(op) {
+  if (op.status === 'interrupted') return `<p class="warning">${icon('alert')}${t.interruption}</p>`;
   if (!op.error) return '';
   const step = op.steps.at(-1);
   if (step?.kind === 'bootstrap') {
@@ -49,19 +65,21 @@ function failure(op) {
 }
 
 export function operationDetails(cluster, op) {
-  const level = op.error ? 'failed' : op.finished_at_ms ? 'running' : 'starting';
-  const steps = op.steps.map((step,index) => {
-    const end = op.steps[index + 1]?.started_at_ms ?? op.finished_at_ms;
-    const last = index === op.steps.length - 1;
-    const glyph = last && op.error ? 'alert' : end == null ? 'clock' : 'circle';
+  const steps = op.steps.map(step => {
+    const end = step.finished_at_ms;
+    const glyph = step.status === 'succeeded' ? 'circle' : step.status === 'running' ? 'clock' : 'alert';
     const seconds = (Math.max(0,(end ?? Date.now()) - step.started_at_ms) / 1000).toFixed(1);
     return `<li class="step-${glyph}">${icon(glyph)}${esc(stepMessage(step))}<code>${seconds} s</code></li>`;
   }).join('');
   return `<div class="operation-head">
-      ${badge(level,operationLabel(op))}
+      ${badge(level(op),operationLabel(op))}
       <code>${esc(cluster)}${op.instance ? ' / ' + esc(op.instance) : ''}</code><small>${elapsed(op)}</small>
     </div>
     <small class="operation-time">${when(op.started_at_ms,'medium')} – ${op.finished_at_ms ? when(op.finished_at_ms,'medium') : t.working}</small>
+    <div class="operation-reference">
+      <small>${t.revision(op.revision)}</small>
+      ${button('copy',t.copyOperationId,'copy','link','',op.operation_id)}
+    </div>
     ${failure(op)}
     ${steps ? `<h3>${t.stepList}</h3><ol>${steps}</ol>` : ''}
     ${op.output ? `<div class="line"><h3>${t.startupOutput}</h3><code>stdout.log</code>
@@ -70,9 +88,7 @@ export function operationDetails(cluster, op) {
 }
 
 function object(name, event) {
-  const op = event.operation;
-  return event.agent || event.instance || event.step?.instance || op?.instance ||
-    (op?.error && op.steps.at(-1)?.instance) || event.pool || name;
+  return event.agent || event.instance || event.step?.instance || event.pool || name;
 }
 
 function description(event) {
@@ -80,7 +96,7 @@ function description(event) {
   switch (event.kind) {
     case 'begin': return t.began[event.action];
     case 'step': return stepMessage(event.step);
-    case 'finish': return operationLabel(event.operation) + ' · ' + summary(event.operation);
+    case 'finish': return operationLabel(event) + ' · ' + summary(event);
     case 'copy': return labels.copy(event.source);
     case 'flag': return labels.flag(event.flag,event.persist,event.error);
     case 'health': return labels.health(t.states[event.health]);
@@ -96,7 +112,6 @@ function levelLabel(level) {
 }
 
 export function eventDetails(name, event) {
-  if (event.operation) return operationDetails(name,event.operation);
   return `<dl>
     <dt>${t.eventTime}</dt><dd>${when(event.time_ms,'medium')}</dd>
     <dt>${t.eventLevel}</dt><dd>${levelLabel(event.level)}</dd>

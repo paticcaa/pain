@@ -214,7 +214,17 @@ pctl --json cluster show east
 
 ### 操作详情与事件
 
-在集群详情的最近操作区域点击 **查看详情**，可查看步骤、耗时和完整错误。启动失败时若能读取标准输出，管理端会保留当次 `stdout.log` 末尾最多 40 行、8 KiB，后续重试不会覆盖已记录的事件。
+在集群详情点 **查看详情** 跟踪当前操作，或点 **操作历史** 查看以往的部署、扩容、启动、停止和重启。每次尝试有独立的 `operation_id`。点 **复制操作 ID** 可在 CLI 中查询同一次尝试。详情显示当时的配置版本、各步骤的结果和耗时。启动失败时若能读取标准输出，管理库保留当次 `stdout.log` 末尾最多 40 行、8 KiB。重试会产生新记录，原记录保留到删除集群。
+
+| 查询 | CLI | HTTP GET |
+| --- | --- | --- |
+| 最近的操作 | `pctl --json cluster operations dev --limit 10` | `/api/v1/clusters/dev/operations?limit=10` |
+| 更早的操作 | `pctl --json cluster operations dev --cursor "$next_cursor"` | `/api/v1/clusters/dev/operations?cursor={next_cursor}` |
+| 单次详情 | `pctl --json cluster operation dev "$operation_id"` | `/api/v1/clusters/dev/operations/{operation_id}` |
+
+`data.operations` 按开始时间和操作 ID 倒序排列。每页默认 25 条，可选 1 到 100 条。把 `data.next_cursor` 原样传给下一页，为 `null` 时已读完。游标只适用于同一部署。点击关联事件也可直接查看该次操作。事件丢失或过期时仍可按 ID 查询详情。
+
+如果操作中断，先用 `pctl --json cluster show dev` 核实各机的进程、成员心跳和 Pool 状态。管理端取得部署锁后才会将遗留的操作和未完成步骤标为 `interrupted`。已下发的命令可能生效。管理端不会自动重放。排除故障后，首次部署未完成可重试 `pctl cluster deploy dev`。扩容已提交的目标布局会保留，用 `pctl cluster start dev` 可启动缺失实例，已运行的实例保持原 PID。
 
 在 **事件** 里把级别切到 **完成**。最新记录在上方，能看到 `dev` 部署完成和 `streams` 创建成功。
 
@@ -553,9 +563,9 @@ url_file = "manager-db.url"
 
 MySQL 示例中的 `root_cert_path` 指向管理机上的 CA 证书。PostgreSQL 示例使用程序内置的公共根证书验证服务器。
 
-用 `pctl --json cluster list` 检查连接，新库返回空列表。每个库只供一台管理机使用。保管好数据库、`catalog-id.json`、管理目录下的程序和部署文件。连接失败、身份不符、丢库或发现旧格式时，恢复原库和对应目录。程序不会自动另建空库接管已有部署。当前不支持从文件目录就地迁移。
+用 `pctl --json cluster list` 检查连接，新库返回空列表。每个库只供一台管理机使用。保管好数据库、`catalog-id.json`、管理目录下的程序和部署文件。连接失败、身份不符、丢库或发现旧格式时，恢复原库和对应目录。程序不会自动另建空库接管已有部署。管理库使用 schema 2，旧库和文件目录不支持就地迁移。测试新版本请使用空管理目录、空库和未登记的机器。
 
-库中保存机器登记、集群号、布局、实例端口、模板、持久参数、部署包信息和锁定版本。准备机器逐台提交。保存集群配置时同时预留端口，停机不释放端口。删除集群完成后释放名称和端口，保留机器登记。配置的 `revision` 在编辑、扩容或更改持久参数时递增，各机 daemon 只缓存提交后的配置。临时参数不写库。操作步骤与最近事件仍保存在管理目录中。
+库中保存机器登记、集群号、布局、实例端口、模板、持久参数、部署包信息和锁定版本。准备机器逐台提交。保存集群配置时同时预留端口，停机不释放端口。删除集群完成后释放名称和端口，保留机器登记。配置的 `revision` 在编辑、扩容或更改持久参数时递增，各机 daemon 只缓存提交后的配置。临时参数不写库。扩容的目标布局、配置版本和操作记录在同一事务中提交。操作与步骤的记录独立于最近 500 条事件。
 
 ## 版本与目录
 
@@ -590,7 +600,6 @@ $PCTL_HOME/
   packages/<sha256>/     管理端保存的已导入部署包
   monitoring/targets.json
   clusters/dev/
-    deployment.json      最近一次操作、步骤时间和错误
     events.json          最近事件和上次观察到的状态
     yama.servers         本集群的 Yama 发现地址
     bin/                 管理端锁定的核心发行版
@@ -620,7 +629,7 @@ $PCTL_HOME/
 
 `GET /api/v1/clusters/dev/instances/asura-1/flags` 返回 `pid` 和 `flags`。每项包含参数名、可选值、当前值 `value`、下次启动值 `startup`、角色值 `role_value` 和在线修改能力 `reloadable`。向同一路径 POST 时，提交 `name`、`value`、布尔值 `persist`、读取时的 `pid` 和原值 `expected`。进程或原值变化时返回 HTTP 409，请重新读取后核对。
 
-`deployment.action` 表示最近一次操作，`started_at_ms` 和 `finished_at_ms` 是起止时间。操作期间结束时间为 `null`。`deployment.steps` 按执行顺序记录每一步的 `kind` 和 `started_at_ms`，启动和停止步骤还包含 `instance`。失败时查询 `deployment.error` 和可用的 `deployment.output`。
+`deployment` 对应控制台展示的最近操作，没有记录时为 `null`。其中的 `revision` 是执行时的配置版本。编辑草稿会清空最近操作的展示。部署失败后停止残留进程仍保留原失败信息。完整记录见[操作历史](#操作详情与事件)。每次操作还有 `operation_id`、`action` 和可选的 `instance`。`steps` 按 `step_no` 排序，含步骤类型 `kind` 和涉及的实例。操作与步骤都有 `status`、`started_at_ms`、`finished_at_ms` 和 `error`。执行中为 `running`，结束时间为 `null`。结束后为 `succeeded`、`failed` 或 `interrupted`。操作详情另含 `error_code` 和可用的 `output`。
 
 集群和实例的 `stop_warning` 说明停机风险，`stop_impact` 提供对应的类型和参数。需要二次确认时，`error.reason` 和 `error.impact` 包含执行前重新核对的风险。控制台据此用当前语言显示提示，保留日志、命令行参数和底层诊断原文。
 

@@ -28,13 +28,34 @@ pub fn list(store: &Store) -> Result<Value> {
     for name in store.names()? {
         match store
             .get(&name)
-            .and_then(|entry| lifecycle::view(&entry, false))
+            .and_then(|entry| lifecycle::view(store, &entry, false))
         {
             Ok(view) => rows.push(view),
             Err(err) => unavailable.push(json!({"name": name, "error": err.detail()})),
         }
     }
     Ok(json!({"clusters": rows, "unavailable": unavailable}))
+}
+
+pub fn operations(
+    store: &Store,
+    name: &str,
+    limit: Option<usize>,
+    cursor: Option<&str>,
+) -> Result<Value> {
+    let entry = store.get(name)?;
+    store.progress(&entry)?;
+    store
+        .catalog
+        .operations(&entry.config.deployment_id, limit.unwrap_or(25), cursor)
+}
+
+pub fn operation(store: &Store, name: &str, id: &str) -> Result<Value> {
+    let entry = store.get(name)?;
+    store.progress(&entry)?;
+    Ok(json!(
+        store.catalog.operation(&entry.config.deployment_id, id)?
+    ))
 }
 
 pub fn configure(
@@ -44,7 +65,11 @@ pub fn configure(
     source: Option<&str>,
     confirm: Option<&str>,
 ) -> Result<Value> {
-    lifecycle::view(&store.configure(name, settings, source, confirm)?, true)
+    lifecycle::view(
+        store,
+        &store.configure(name, settings, source, confirm)?,
+        true,
+    )
 }
 
 pub fn copy(store: &Store, source: &str, name: &str, confirm: Option<&str>) -> Result<Value> {

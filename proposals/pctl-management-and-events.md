@@ -4,8 +4,8 @@
 
 | 进度 | 范围 |
 | --- | --- |
-| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
-| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[操作持久化](#操作和外部副作用)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)和[操作持久化](#操作和外部副作用)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
 
 事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开控制台，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
@@ -167,9 +167,9 @@ pctl --json daemon upgrade
 
 ## 哪些数据进库
 
-[管理数据库](../docs/cn/deployment.md#管理数据库)已接入 CLI 和 Rinne。每个 `PCTL_HOME` 对应一个库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。[最近操作](../pctl/src/lifecycle.rs)和[事件历史](../pctl/src/events.rs)仍在 JSON 文件中，`events.json` 每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
+[管理数据库](../docs/cn/deployment.md#管理数据库)已接入 CLI 和 Rinne。每个 `PCTL_HOME` 对应一个库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。[操作和步骤](../pctl/src/catalog/operations.rs)保存在管理库中，可独立查询。当前[事件历史](../pctl/src/events.rs)仍使用 `events.json`，每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
 
-**以下操作与事件的入库流程为后续设计。** 管理操作先提交结果，再尝试追加事件。事件写入失败或历史过期不改变操作结果。
+管理操作先提交结果，再尝试追加带 `operation_id` 的事件摘要。事件存储切换到管理库留给任务 7。事件写入失败或历史过期不改变操作结果。
 
 | 数据 | 负责方 | 保存和读取方式 |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 
 沿用 [Cluster](../pctl/src/model.rs) 的两个编号。`cluster_id` 是进入 Pain 对象 ID 的非零 32 位集群号。`deployment_id` 是 pctl 创建的 UUID，也是管理表的关联键和各机部署目录的标识。编辑、扩容和重启保留两者，复制配置与同名重建都分配新值。
 
-共规划十张表。[现有七张表](../pctl/src/catalog/schema.sql)保存管理配置，`operations`、`operation_steps` 和 `events` 留给后续任务。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
+共规划十张表。[现有九张表](../pctl/src/catalog/schema.sql)保存管理配置、操作和步骤。`events` 留给任务 7。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
 
 | 表 | 主要字段 | 约束和用途 |
 | --- | --- | --- |
@@ -227,7 +227,7 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 3. 先记录步骤，再在事务外分发配置、注册并启动新增实例、等待心跳。每步完成后记录结果。各机 daemon 按部署和版本拒绝旧配置，相同版本只接受相同内容。
 4. 成功或失败写入 `operations`，再尝试记录事件摘要。扩容失败仍保留目标布局，方便补齐缺失实例。
 
-进程退出会释放操作锁。下一次持锁发现遗留的 `running` 操作或步骤时，将它们标为 `interrupted`，再查询目标机 daemon 和 Yama 核实实际结果。超时或缺少事件都不能证明远程操作没有生效。操作中途无法记录进度时，停止下发后续步骤。数据库不可用时拒绝新的管理变更，已经运行的存储服务继续工作。
+进程退出会释放操作锁。下一次持锁发现遗留的 `running` 操作或步骤时，将它们标为 `interrupted`。查询历史无需连接目标机。重试前查询目标机 daemon，并在 Yama 运行时核实拓扑和集群号。超时或缺少事件都不能证明远程操作没有生效。操作中途无法记录进度时，停止下发后续步骤。数据库不可用时拒绝新的管理变更，已经运行的存储服务继续工作。
 
 ## 三种数据库如何共用实现
 
@@ -378,7 +378,7 @@ OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` �
 
 Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/main.rs)，与 CLI 共用查询逻辑，复用[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)和[现有筛选](../pctl/web/assets/events.js)。只在事件页可见时[增量刷新](../pctl/web/assets/app.js)，可向前翻页，历史受限时提示用户。按字符串匹配事件 ID，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。
 
-拟为操作历史增加两个只读接口。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
+CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --json cluster operation dev "$operation_id"` 查看单次详情。Rinne 通过两个只读接口查询。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
 
 ## 已验证的设计假设
 
@@ -407,7 +407,8 @@ Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/
 | 2. 机器准备 | [#46](https://github.com/paticcaa/pain/pull/46) 在分配角色前准备全部机器，包含远程安装、复用、升级确认和部分失败处理 | [准备与回滚测试](../pctl/tests/integration.py) |
 | 2a、2b、4、4a. 机器归属与管控程序拆分 | [#49](https://github.com/paticcaa/pain/pull/49) 实现一机一个 daemon、三个可执行文件和共享管理逻辑。Rinne 和 CLI 直接调用各机 daemon | [跨账号和跨机测试](../pctl/tests/network.py)、[独立构建检查](../.github/workflows/ubuntu.yml) |
 | 3. 批量添加 | [#50](https://github.com/paticcaa/pain/pull/50) 统一范围解析和顺序，支持异常筛选、错误浮窗与失败重试 | [解析用例](../pctl/src/machine_list.rs)、[浏览器回归](../pctl/tests/browser.cjs) |
-| 5. 管理数据库 | [统一存储层](../pctl/src/catalog/)保存机器登记、编号、配置、端口、模板、部署包和持久参数。默认 SQLite，支持 MySQL 和 PostgreSQL | [三后端共用测试](../pctl/src/catalog/tests.rs)、[部署回归](../pctl/tests/integration.py) |
+| 5. 管理数据库 | [#51](https://github.com/paticcaa/pain/pull/51) 的[统一存储层](../pctl/src/catalog/)保存机器登记、编号、配置、端口、模板、部署包和持久参数。默认 SQLite，支持 MySQL 和 PostgreSQL | [三后端共用测试](../pctl/src/catalog/tests.rs)、[部署回归](../pctl/tests/integration.py) |
+| 6. 操作与步骤 | [管理库](../pctl/src/catalog/operations.rs)保存每次部署、扩容和启停的详情，CLI 和 Rinne 可独立翻页查询。中断后核实远端状态再重试 | [三后端共用测试](../pctl/src/catalog/tests.rs)、[扩容中断与恢复](../pctl/tests/integration.py)、[历史详情](../pctl/tests/browser.cjs) |
 
 后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
 
@@ -415,7 +416,6 @@ Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/
 | --- | --- | --- |
 | 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
 | 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
-| 6. 操作与步骤 | 5 | 保存操作进度和详情，验证中断恢复、重试和远端状态核实 |
 | 7. 事件存储与 CLI 查询 | 6 | 用管理操作摘要验证短事务、按天清理、分页、增量查询和同名重建。写事件失败不影响操作结果 |
 | 8. 本机 OTLP 与事件汇总 | 7 | 先确定由哪个进程持续拉取和清理。模拟发送端，覆盖纯远程集群、管理机也部署 Pain、关闭 Web、部署隔离、超时丢弃和限频日志 |
 | 9. Yama 心跳事件 | 8 | 本机和远端各验证一次离线与恢复。接收端停止时诊断日志仍在。正常心跳及大量成功或失败的 I/O 均不增加事件数 |

@@ -2,6 +2,7 @@
 //! transactions. No network probes, file transfers or process waits belong here.
 mod clusters;
 mod machines;
+mod operations;
 mod resources;
 mod sql;
 #[cfg(test)]
@@ -18,7 +19,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const SCHEMA: i32 = 1;
+const SCHEMA: i32 = 2;
 const SQLITE: &str = "pctl.sqlite3";
 
 #[derive(Deserialize)]
@@ -116,6 +117,11 @@ impl Db {
         }
         for ddl in include_str!("schema.sql").split_terminator(';') {
             if !ddl.trim().is_empty() {
+                let suffix = if ddl.trim_start().starts_with("CREATE TABLE") {
+                    suffix
+                } else {
+                    ""
+                };
                 self.batch(&(ddl.replace("binary_name", collation) + suffix))?;
             }
         }
@@ -165,9 +171,10 @@ impl Db {
             // succeed. No rows are read and none of the schema is repaired.
             db.batch(
                 "SELECT c.last_cluster_id, m.prepared_ms, t.roles_json, p.management_api,
-                        d.revision, cm.ordinal, i.overrides_json
+                        d.revision, cm.ordinal, i.overrides_json, o.output_tail, s.step_no
                  FROM catalog c, machines m, templates t, packages p,
-                      clusters d, cluster_machines cm, instances i WHERE 1=0",
+                      clusters d, cluster_machines cm, instances i,
+                      operations o, operation_steps s WHERE 1=0",
             )
             .map_err(|_| invalid())?;
         }

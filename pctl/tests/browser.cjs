@@ -180,7 +180,7 @@ async function verify(page) {
       await page.setViewportSize({width,height:844});
       await settle();
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .machine-options, #machine-list, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body')].filter(el =>
+        [...document.querySelectorAll('body, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .machine-options, #machine-list, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body, .operation-row, .progress, .progress .actions')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
@@ -389,15 +389,45 @@ async function verify(page) {
     const {events} = await clusters('/staging/events');
     const failures = events.filter(e => e.level === 'error');
     assert.equal(failures.length,2);
-    assert.equal(failures[1].operation.started_at_ms,op.started_at_ms);
-    assert.equal(failures[1].operation.output,op.output);
-    assert.doesNotMatch(failures[0].operation.output,/old attempt only/);
+    assert.equal(failures[1].operation_id,op.operation_id);
+    assert(!failures[1].operation);
+    const retry = await clusters('/staging/operations/' + failures[0].operation_id);
+    assert.notEqual(retry.operation_id,op.operation_id);
+    assert.doesNotMatch(retry.output,/old attempt only/);
     await page.getByRole('tab',{name:'事件'}).click();
     await choose(page.locator('#level'),'error');
     await page.locator('.event-table tr:visible button').last().click();
     assert.equal(await page.locator('#drawer #output').textContent(),op.output);
     await page.keyboard.press('Escape');
+    // The operation log must remain independently accessible without any events.
+    rmSync(join(failure.directory,'events.json'));
+    await page.getByText('暂无事件').waitFor();
+    const history = '**/clusters/staging/operations';
+    await page.route(history, route => route.continue({url:route.request().url() + '?limit=1'}));
+    await button('操作历史').press('Enter');
+    await button('加载更早的操作').click();
+    const attempts = page.locator('.operation-row button');
+    await attempts.nth(1).waitFor();
+    assert.deepEqual(await attempts.evaluateAll(items => items.map(b => b.dataset.id)),
+      [retry.operation_id,op.operation_id]);
+    await checkMobile();
+    await shot('mobile-operation-history');
+    await attempts.last().press('Enter');
+    assert.equal(await page.locator('#drawer #output').textContent(),op.output);
+    // Check the value passed to the clipboard without touching the host clipboard.
+    await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{
+      configurable:true, value:{writeText:async text => { window.copiedId = text; }},
+    }));
+    await button('复制操作 ID').click();
+    assert.equal(await page.evaluate(() => window.copiedId),op.operation_id);
+    await page.evaluate(() => { delete navigator.clipboard; delete window.copiedId; });
+    await button('返回操作历史').click();
+    assert(await attempts.last().evaluate(el => el === document.activeElement));
     await page.setViewportSize({width:1440,height:960});
+    await shot('operation-history');
+    await page.keyboard.press('Escape');
+    assert(await button('操作历史').evaluate(el => el === document.activeElement));
+    await page.unroute(history);
     await page.locator('.page-title .menu button').click();
     await option('删除集群').click();
     await confirm('staging');
@@ -743,6 +773,9 @@ async function verify(page) {
     await language('en');
     await status('Draft');
     await shot('draft-en');
+    await button('Operation history').click();
+    await page.locator('#drawer').getByText('No operations yet').waitFor();
+    await page.keyboard.press('Escape');
     await language('zh-CN');
     if (workers.length) await previewUpgrade();
     await button('部署并启动').click();
@@ -921,7 +954,7 @@ async function verify(page) {
     assert.equal(await page.locator('tr[data-key]:visible').count(),1);
     const event = page.locator('tr[data-key]:visible button');
     await event.click();
-    await page.locator('#drawer').getByText('事件详情').waitFor();
+    await page.locator('#drawer').getByText('操作详情').waitFor();
     await page.keyboard.press('Escape');
     assert(await event.evaluate(el => el === document.activeElement));
     await page.locator('#events-tab').press('ArrowLeft');
@@ -972,6 +1005,9 @@ async function verify(page) {
     await page.route(events, route => route.fulfill({status:503}));
     await button('立即刷新').click();
     await page.getByText('无法加载事件').waitFor();
+    await button('操作历史').click();
+    await page.locator('.operation-row').first().waitFor();
+    await page.keyboard.press('Escape');
     await page.unroute(events);
     await button('重试').click();
     await page.locator('.event-table').waitFor();
@@ -1055,7 +1091,9 @@ async function verify(page) {
     await page.waitForFunction(() => document.querySelector('#toast')?.textContent.includes('重启完成'));
     assert.equal(await page.locator('#toast svg[aria-hidden=true]').count(),1);
     assert.equal(await height('#toast .snowui-toast'),36);
-    assert.equal(await page.locator('.progress svg').count(),0);
+    // The history control is the only icon in the progress panel.
+    assert.equal(await page.locator('.progress [data-action="history"] svg').count(),1);
+    assert.equal(await page.locator('.progress svg').count(),1);
     await shot('notification');
     const before = await clusters('/dev');
     assert.equal(before.endpoint.split(':')[0],first.host);

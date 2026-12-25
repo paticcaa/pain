@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use crate::flags::{self, Spec};
 use crate::model::Instance;
-use crate::store::{Entry, Store};
+use crate::store::{Entry, Phase, Store};
 use crate::{core, events, node, process};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ pub struct Change {
 pub fn run(store: &Store, cluster: &str, id: &str, change: Option<Change>) -> Result<Value> {
     let (entry, _guard) = store.exclusive(cluster)?;
     let instance = entry.config.instance(id)?;
-    if !entry.deployment()?.installed {
+    if entry.phase != Phase::Installed {
         return Err(Error::Conflict("Deploy this cluster first".into()));
     }
     let result = update(store, &entry, instance, change.as_ref());

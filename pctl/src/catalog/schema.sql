@@ -65,3 +65,34 @@ CREATE TABLE instances (
     FOREIGN KEY (deployment_id, machine_id)
         REFERENCES cluster_machines(deployment_id, machine_id) ON DELETE CASCADE
 );
+
+CREATE TABLE operations (
+    operation_id VARCHAR(36) PRIMARY KEY,
+    deployment_id VARCHAR(36) NOT NULL,
+    revision BIGINT NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    instance_id VARCHAR(48),
+    status VARCHAR(16) NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+    started_ms BIGINT NOT NULL,
+    finished_ms BIGINT,
+    error_code VARCHAR(64),
+    error TEXT,
+    output_tail TEXT,
+    FOREIGN KEY (deployment_id) REFERENCES clusters(deployment_id) ON DELETE CASCADE
+);
+
+CREATE INDEX operations_history ON operations (deployment_id, started_ms, operation_id);
+CREATE INDEX operations_state ON operations (deployment_id, status);
+
+CREATE TABLE operation_steps (
+    operation_id VARCHAR(36) NOT NULL,
+    step_no INTEGER NOT NULL CHECK (step_no > 0),
+    kind VARCHAR(32) NOT NULL,
+    instance_id VARCHAR(48),
+    status VARCHAR(16) NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+    started_ms BIGINT NOT NULL,
+    finished_ms BIGINT,
+    error TEXT,
+    PRIMARY KEY (operation_id, step_no),
+    FOREIGN KEY (operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
+);

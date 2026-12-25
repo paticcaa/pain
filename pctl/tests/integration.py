@@ -1,5 +1,6 @@
 """Opt-in test of the installed release and real processes, on loopback only."""
 
+import fcntl
 import hashlib
 import http.client
 import http.server
@@ -817,6 +818,7 @@ class ManagementPackage(InstalledManager):
         preview = self.post("/clusters/dev/deploy", {}, 409)
         self.assertEqual(preview["code"], "confirmation_required")
         self.assertEqual(preview["impact"]["kind"], "upgrade_agents")
+        self.assertEqual(self.get("/clusters/dev/operations")["operations"], [])
         agents = preview["impact"]["agents"]
         self.assertEqual([a["addr"] for a in agents], [first_addr, second_addr])
         machine_ids = [first_daemon("status")["machine_id"], daemon("status")["machine_id"]]
@@ -1246,6 +1248,80 @@ class LocalClusters(InstalledManager):
         self.assertNotEqual(live["pid"], row["pid"])
         level = next(f for f in live["flags"] if f["name"] == "pain_asura_log_level")
         self.assertEqual((level["value"], level["startup"]), ("debug", "debug"))
+
+    def test_interrupted_scale_and_retry(self):
+        manager = self.ssh_home(with_core=True)
+        remote, worker, addr = self.start_agent("127.0.0.2", manager)
+        self.addCleanup(self.shutdown)  # Stop the cluster before stopping the remote worker.
+        self.call("cluster", "create", "dev", "--machine", addr, "--asuras", "1")
+        before = self.deploy("dev")
+        directory = Path(before["directory"])
+        snapshot = remote / "nodes" / before["config"]["deployment_id"] / "cluster.json"
+        old = snapshot.read_bytes()
+        scale = ("cluster", "scale", "dev", "--onis", "3")
+        self.sql("""CREATE TRIGGER reject_scale BEFORE INSERT ON operations
+                    WHEN NEW.action='scale' BEGIN SELECT RAISE(ABORT,'reject'); END""")
+        self.call(*scale, error="conflict")
+        self.sql("DROP TRIGGER reject_scale")
+        self.assertEqual(self.get("/clusters/dev")["config"], before["config"])
+        self.assertEqual(snapshot.read_bytes(), old)
+        self.assertEqual(len(self.get("/clusters/dev/operations")["operations"]), 1)
+
+        # The worker starts one new instance, but the manager loses the write
+        # recording its success. Do not start the next one or revert the layout.
+        self.sql("""CREATE TRIGGER reject_result BEFORE UPDATE ON operation_steps
+                    WHEN NEW.instance_id='oni-2' AND NEW.status='succeeded'
+                    BEGIN SELECT RAISE(ABORT,'reject'); END""")
+        self.call(*scale, error="conflict")
+        self.sql("DROP TRIGGER reject_result")
+        [(attempt, revision)] = self.sql("SELECT operation_id, revision FROM operations WHERE status='running'")
+        self.assertEqual(revision, before["config"]["revision"] + 1)
+        self.assertEqual(json.loads(snapshot.read_text())["revision"], revision)
+        path = "/clusters/dev/operations/" + attempt
+        # A live holder keeps the progress visible. Only a new lock owner may
+        # persist the interruption, and only once across the CLI and Rinne.
+        guard = os.open(directory, os.O_RDONLY)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            self.assertEqual(self.get(path)["steps"][-1]["status"], "running")
+            self.call("cluster", "start", "dev", error="conflict")
+        finally:
+            os.close(guard)
+        interrupted = self.get(path)
+        self.assertEqual(interrupted["status"], "interrupted")
+        self.assertEqual(interrupted["steps"][-1]["instance"], "oni-2")
+        self.assertEqual(interrupted["steps"][-1]["status"], "interrupted")
+        self.assertEqual(self.call("cluster", "operation", "dev", attempt), interrupted)
+        view = self.get("/clusters/dev")
+        pids = {i["id"]: i["pid"] for i in view["instances"]}
+        self.assertTrue(pids["oni-2"])
+        self.assertIsNone(pids["oni-3"])
+        events = self.get("/clusters/dev/events")["events"]
+        self.assertEqual([e["operation_id"] for e in events if e.get("status") == "interrupted"], [attempt])
+
+        # No event log and no Yama response. Do not silently retry a mutation.
+        (directory / "events.json").write_text("damaged")
+        sad = directory / "bin/sad"
+        original = sad.rename(sad.with_suffix(".real"))
+        try:
+            sad.write_text("#!/bin/sh\nexit 1\n")
+            sad.chmod(0o700)
+            err = self.call("cluster", "start", "dev", error="operation_failed")
+            self.assertIn("get-cluster", err["message"])
+            self.assertEqual(self.get(path), interrupted)
+        finally:
+            original.replace(sad)
+        self.assertEqual(len(self.get("/clusters/dev/operations")["operations"]), 2)
+        repaired = self.call("cluster", "start", "dev")
+        self.assertEqual(repaired["state"], "running")
+        self.assertEqual(repaired["config"], view["config"])
+        for row in repaired["instances"]:
+            if pids[row["id"]]:
+                self.assertEqual(row["pid"], pids[row["id"]])
+        self.assertNotEqual(repaired["deployment"]["operation_id"], attempt)
+        self.assertEqual(repaired["deployment"]["status"], "succeeded")
+        self.assertEqual(self.get(path), interrupted)
+        self.assertTrue(worker("status")["healthy"])
 
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.
@@ -1770,6 +1846,19 @@ class LocalClusters(InstalledManager):
             self.call("cluster", "deploy", "dev", error="conflict")
             self.assertEqual(self.get("/clusters/dev")["state"], "failed")
         dev = self.deploy("dev")
+        self.assertFalse((Path(dev["directory"]) / "deployment.json").exists())
+        path = "/clusters/dev/operations"
+        page = self.get(path + "?limit=1")
+        self.assertEqual(page, self.call("cluster", "operations", "dev", "--limit", "1"))
+        self.assertEqual(page["operations"][0]["operation_id"], dev["deployment"]["operation_id"])
+        older = self.get(path + "?cursor=" + page["next_cursor"])
+        self.assertIsNone(older["next_cursor"])
+        attempt = older["operations"][0]["operation_id"]
+        failed = self.get(path + "/" + attempt)
+        self.assertEqual(failed, self.call("cluster", "operation", "dev", attempt))
+        self.assertEqual(failed["steps"][-1]["kind"], "checkPorts")
+        self.assertEqual(failed["steps"][-1]["status"], "failed")
+        self.assertEqual(failed["error_code"], "conflict")
         self.assertEqual(len(json.loads(targets.read_text())), 5)
         self.assertIn("内存数据", dev["instances"][-1]["stop_warning"])
         self.assertEqual(dev["instances"][-1]["stop_impact"],
@@ -1888,11 +1977,22 @@ class LocalClusters(InstalledManager):
         self.assertEqual(self.get("/clusters/test")["instances"][-1]["health"], "exited")
         self.assertEqual(self.call("cluster", "start", "test")["running"], 5)
         self.call("cluster", "stop", "dev", error="confirmation_required")
-        self.assertEqual(self.call("cluster", "stop", "dev", "--confirm", "dev")["state"], "stopped")
+        stopped = self.call("cluster", "stop", "dev", "--confirm", "dev")
+        self.assertEqual(stopped["state"], "stopped")
+        finish = self.get("/clusters/dev/events")["events"][0]
+        self.assertEqual(finish["kind"], "finish")
+        self.assertEqual(finish["operation_id"], stopped["deployment"]["operation_id"])
+        self.assertIsNone(finish["instance"])
+        self.assertNotIn("step", finish)
         self.check_diagnostics("dev")
         self.call("cluster", "delete", "dev", error="confirmation_required")
         self.call("cluster", "delete", "dev", "--confirm", "dev")
         self.assertFalse((self.root / "clusters" / "dev").exists())
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
+        self.assertEqual(self.get("/clusters/dev/operations")["operations"], [])
+        self.call("cluster", "operation", "dev", attempt, error="not_found")
+        self.call("cluster", "operations", "dev", "--cursor", page["next_cursor"], error="invalid_argument")
+        self.call("cluster", "delete", "dev", "--confirm", "dev")
         self.assertEqual({t["labels"]["cluster"] for t in json.loads(targets.read_text())}, {"test"})
         self.assertEqual(self.get("/clusters/test")["running"], 5)
         # Exercise restart with a real Raft snapshot even if there have been

@@ -1,5 +1,5 @@
 import { duration, t } from './i18n.js';
-import { eventDetails, operationDetails } from './events.js';
+import { eventDetails, operationDetails, operationRows } from './events.js';
 import { $, button, copyText, esc, input, lastHeartbeat, memberStatus, processStatus, request, snow, tabs, toast } from './ui.js';
 
 const tail = 200;
@@ -36,17 +36,93 @@ export function closeDrawer() {
 }
 
 export function showDetails(trigger, cluster, event) {
-  const op = cluster.deployment;
-  const html = event ? eventDetails(cluster.name,event) : operationDetails(cluster.name,op);
-  const current = openDrawer(trigger,event ? t.eventDetail : t.operationDetails,
-    `<div class="detail-body">${html}</div>`,'detail-panel');
-  // Follow only this attempt. Historical event snapshots remain unchanged.
-  if (!event && !op.finished_at_ms) current.started = op.started_at_ms;
+  const history = trigger.dataset.action === 'history';
+  const id = event ? event.operation_id : cluster.deployment?.operation_id;
+  const title = history ? t.operationHistory : id ? t.operationDetails : t.eventDetail;
+  const current = openDrawer(trigger,title,'<div class="detail-body"></div>','detail-panel');
+  const body = $('.detail-body',drawer);
+  const heading = $('#drawer-title',drawer);
+  const path = `/clusters/${cluster.name}/operations`;
+  const rows = [];
+  let cursor, scroll = 0, sequence = 0;
+
+  function list(focus) {
+    heading.textContent = t.operationHistory;
+    body.innerHTML = (rows.length ? operationRows(rows) : `<p class="muted">${t.idle}</p>`) +
+      (cursor ? button('earlier',t.earlier,null,'ghost') : '');
+    body.scrollTop = scroll;
+    if (focus) $(`[data-id="${focus}"]`,body)?.focus({preventScroll:true});
+  }
+
+  async function load() {
+    const token = ++sequence;
+    const next = $('[data-action="earlier"]',body);
+    if (next) next.disabled = true;
+    else body.textContent = t.loading;
+    try {
+      const data = await request(path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+      if (current !== session || token !== sequence) return;
+      scroll = body.scrollTop;
+      rows.push(...data.operations);
+      cursor = data.next_cursor;
+      list(next && data.operations[0]?.operation_id);
+    } catch (err) {
+      if (current !== session || token !== sequence) return;
+      if (next) {
+        next.disabled = false;
+        toast(err.message,true);
+      } else body.innerHTML = `<p class="alert">${esc(err.message)}</p>${button('earlier',t.retry)}`;
+    }
+  }
+
+  function attempt(id) {
+    const token = ++sequence;
+    scroll = body.scrollTop;
+    heading.textContent = t.operationDetails;
+    body.innerHTML = (history ? button('back',t.toHistory,'back','ghost','',id) : '') +
+      `<div class="attempt">${t.loading}</div>`;
+    body.scrollTop = 0;
+    if (history) $('[data-action="back"]',body).focus({preventScroll:true});
+    const pane = $('.attempt',body);
+    let loading = false;
+    async function render(latest) {
+      if (loading) return;
+      loading = true;
+      try {
+        // Follow this operation ID even if another attempt has since started.
+        const op = latest?.operation_id === id ? latest : await request(path + '/' + id);
+        if (current !== session || token !== sequence) return;
+        const restore = pane.contains(document.activeElement);
+        pane.innerHTML = operationDetails(cluster.name,op);
+        if (restore) $('[data-action="copy"]',pane).focus({preventScroll:true});
+        current.update = op.status === 'running' ? render : null;
+        const row = rows.findIndex(item => item.operation_id === id);
+        if (row >= 0) rows[row] = op;
+      } catch (err) {
+        pane.innerHTML = `<p class="alert">${esc(err.message)}</p>${button('attempt',t.retry,null,'','',id)}`;
+      } finally {
+        loading = false;
+      }
+    }
+    render();
+  }
+
   drawer.onclick = e => {
-    const action = e.target.closest('[data-action]')?.dataset.action;
-    if (action === 'dismiss') closeDrawer();
-    if (action === 'copy') copyText($('#output',drawer).textContent).catch(e => toast(e.message,true));
+    const data = e.target.closest('[data-action]')?.dataset;
+    if (!data) return;
+    if (data.action === 'dismiss') closeDrawer();
+    if (data.action === 'earlier') load();
+    if (data.action === 'attempt') attempt(data.id);
+    if (data.action === 'back') {
+      sequence++;
+      current.update = null;
+      list(data.id);
+    }
+    if (data.action === 'copy') copyText(data.id || $('#output',drawer).textContent).catch(e => toast(e.message,true));
   };
+  if (history) load();
+  else if (id) attempt(id);
+  else body.innerHTML = eventDetails(cluster.name,event);
 }
 
 function processInfo(cluster, row) {
@@ -58,11 +134,7 @@ function processInfo(cluster, row) {
 }
 
 export function updateDrawer(cluster) {
-  if (session?.started != null && cluster.deployment.started_at_ms === session.started) {
-    const body = $('.detail-body',drawer);
-    body.innerHTML = operationDetails(cluster.name,cluster.deployment);
-    if (cluster.deployment.finished_at_ms) delete session.started;
-  }
+  session?.update?.(cluster.deployment);
   if (!session || session.cluster !== cluster.name) return;
   const row = cluster.instances.find(i => i.id === session.id);
   if (!row) return closeDrawer();

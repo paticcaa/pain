@@ -345,6 +345,9 @@ pub fn wait_healthy(dir: &Path, binary: &Path, addr: SocketAddrV4) -> Result<()>
 }
 
 /// Limit both line count and byte count, even with a single unbroken log line.
+pub const STARTUP_LINES: usize = 40;
+pub const STARTUP_BYTES: usize = 8 * 1024;
+
 pub fn tail(path: &Path, lines: usize) -> Result<String> {
     tail_from(path, lines, 0, 512 * 1024)
 }
@@ -370,10 +373,22 @@ pub fn tail_from(path: &Path, lines: usize, offset: u64, max_bytes: u64) -> Resu
     ))?;
     let mut bytes = Vec::new();
     file.take(max_bytes).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut last: Vec<_> = text.lines().rev().take(lines).collect();
+    Ok(text_tail(
+        &String::from_utf8_lossy(&bytes),
+        lines,
+        max_bytes as usize,
+    ))
+}
+
+// Lossy UTF-8 decoding may expand a byte into a three-byte replacement.
+pub(crate) fn text_tail(text: &str, lines: usize, max_bytes: usize) -> String {
+    let mut start = text.len().saturating_sub(max_bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut last: Vec<_> = text[start..].lines().rev().take(lines).collect();
     last.reverse();
-    Ok(last.join("\n"))
+    last.join("\n")
 }
 
 #[cfg(test)]

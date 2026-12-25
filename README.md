@@ -327,6 +327,7 @@ pctl pool list --cluster dev
 pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
+pctl --json cluster operations dev --limit 10
 pctl --json cluster events dev
 pctl instance logs asura-2 --cluster dev --tail 80
 pctl instance restart asura-2 --cluster dev
@@ -339,8 +340,12 @@ one Asura instance, pass `--replicas 1`. To choose initial range boundaries, rep
 `--split-key` in increasing order. Retrying with the same name and settings
 reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 
-The management database stores cluster definitions and port reservations.
-The management host keeps pinned binaries and recent operations under
+The management database stores cluster definitions, port reservations and
+the steps of each deployment, expansion and process operation. Use the
+`operation_id` from the list with `pctl --json cluster operation dev "$operation_id"`
+to inspect one attempt, including startup output. Management schema 2 requires
+a fresh catalog. Keep existing deployments with their original binaries.
+The management host keeps pinned binaries and recent events under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
 processes, data and logs under `nodes/<deployment_id>/` in its own home. `pctl web stop` only stops
 the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop
