@@ -92,7 +92,7 @@ export default {
   errors: {
     invalid_argument: '参数无效', not_found: '未找到资源', conflict: '操作冲突',
     operation_failed: '操作失败', io_error: '读写出错', invalid_data: '数据无效',
-    request_failed: '请求失败',
+    request_failed: '请求失败', cursor_expired: '事件查询已失效，请重新查询',
   },
 
   totalClusters: '集群总数',

@@ -279,8 +279,8 @@ impl Db {
         if config.revision == 1 {
             self.exec(
                 "INSERT INTO clusters (deployment_id, cluster_id, name, revision, created_ms,
-                        phase, tracing, package_sha256, template_flags_json, flags_json)
-                     VALUES (?, ?, ?, 1, ?, 'draft', ?, ?, ?, ?)",
+                        phase, tracing, package_sha256, template_flags_json, flags_json, observed_json)
+                     VALUES (?, ?, ?, 1, ?, 'draft', ?, ?, ?, ?, '{}')",
                 &[
                     id,
                     &i64::from(config.cluster_id),

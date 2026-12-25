@@ -54,7 +54,7 @@ class InstalledManager(unittest.TestCase):
         result = subprocess.run([program or self.bin / "pctl", "--json", *args], capture_output=True,
                                 text=True, env=env or self.env, timeout=180)
         body = json.loads(result.stdout)
-        self.assertEqual(body["api_version"], 1)
+        self.assertEqual(body["api_version"], 2)
         self.assertEqual(result.returncode == 0, body["ok"])
         if error:
             self.assertEqual(body.get("error", {}).get("code"), error, body)
@@ -208,6 +208,50 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
 
 
 class ManagementPackage(InstalledManager):
+    def test_event_pages_are_shared_by_rinne_and_cli(self):
+        self.start_console()
+        path = "/clusters/dev/events"
+        create = ("cluster", "create", "dev", "--machine", "127.0.0.1")
+        key = self.call(*create)["config"]["deployment_id"]
+        edit = ("cluster", "edit", "dev", "--asuras", "1")
+        self.call(*edit)
+        page = self.get(path + "?limit=1&since=7d&source=pctl&level=success&object=dev")
+        self.assertEqual(page["deployment_id"], key)
+        self.assertEqual(page["events"][0]["id"], "2")
+        self.assertIsNone(page["checkpoint"])
+        self.call(*edit)
+        self.call(*edit)
+        more = self.call("cluster", "events", "dev", "--cursor", page["next_cursor"])
+        self.assertEqual([e["id"] for e in more["events"]], ["1"])
+        self.assertIsNone(more["next_cursor"])
+        delta = self.get(path + "?after=" + more["checkpoint"])
+        self.assertEqual([e["id"] for e in delta["events"]], ["4"])
+        self.assertIsNone(delta["checkpoint"])
+        delta = self.get(path + "?cursor=" + delta["next_cursor"])
+        self.assertEqual([e["id"] for e in delta["events"]], ["3"])
+        self.assertIsNone(delta["next_cursor"])
+        self.assertEqual(self.get(path + "?after=" + delta["checkpoint"])["events"], [])
+        self.assertEqual(self.get(path + "?kind=edit")["events"],
+                         self.call("cluster", "events", "dev", "--kind", "edit")["events"])
+        self.assertEqual(self.get(path + "?instance=asura-1")["events"], [])
+        self.assertEqual(self.get(path + "?level=warning")["events"], [])
+        self.assertEqual(self.get(path + "?object=Dev")["events"], [])
+        self.assertEqual(self.get(path + "?source=pctl%27%20OR%201%3D1")["events"], [])
+
+        def reject(query, status, code):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.get(path + "?" + query)
+            self.assertEqual(error.exception.code, status)
+            self.assertEqual(json.load(error.exception)["error"]["code"], code)
+
+        for query in ("limit=0", "limit=abc", "level=bad", "since=bad", "unknown=1",
+                      "cursor=bad", "kind=edit&after=" + delta["checkpoint"]):
+            reject(query, 400, "invalid_argument")
+        self.call("cluster", "delete", "dev", "--confirm", "dev")
+        self.call(*create)
+        reject("after=" + more["checkpoint"], 410, "cursor_expired")
+        reject("cursor=" + page["next_cursor"], 410, "cursor_expired")
+
     def test_daemon_and_web_have_independent_lifecycles(self):
         self.call("web", "start", "--manager", "127.0.0.1:8888", error="invalid_argument")
         self.call("daemon", "start", "--manager-id", "not-a-uuid", error="invalid_argument")
@@ -854,7 +898,7 @@ class ManagementPackage(InstalledManager):
             self.assertFalse(list(root.glob(".pctl-daemon.*")))
         upgrades = [e for e in self.get("/clusters/dev/events")["events"] if e["kind"] == "agent_upgrade"]
         self.assertEqual([e["level"] for e in upgrades], ["success", "success"])
-        self.assertEqual({e["agent"]: e["backup"] for e in upgrades}[first_addr], str(backup))
+        self.assertEqual({e["object"]: e["attributes"]["backup"] for e in upgrades}[first_addr], str(backup))
 
     def test_upgrade_rolls_back_program_and_settings_on_start_failure(self):
         manager = self.ssh_home()
@@ -1202,7 +1246,7 @@ class LocalClusters(InstalledManager):
         # Only registration after the live level change should reach spdlog.
         self.check_registration_log(after, expected=1)
         events = self.get("/clusters/dev/events")["events"]
-        self.assertTrue(any(e["kind"] == "flag" and e["instance"] == "asura-1" and e["persist"]
+        self.assertTrue(any(e["kind"] == "flag" and e["instance"] == "asura-1" and e["attributes"]["persist"]
                             and e["level"] == "success" for e in events))
 
     def test_instance_flag_storage_failures(self):
@@ -1297,10 +1341,11 @@ class LocalClusters(InstalledManager):
         self.assertTrue(pids["oni-2"])
         self.assertIsNone(pids["oni-3"])
         events = self.get("/clusters/dev/events")["events"]
-        self.assertEqual([e["operation_id"] for e in events if e.get("status") == "interrupted"], [attempt])
+        self.assertEqual([e["operation_id"] for e in events if e["attributes"].get("status") == "interrupted"], [attempt])
 
         # No event log and no Yama response. Do not silently retry a mutation.
-        (directory / "events.json").write_text("damaged")
+        self.sql("DELETE FROM events WHERE deployment_id=?", before["config"]["deployment_id"])
+        self.assertEqual(self.call("cluster", "events", "dev")["events"], [])
         sad = directory / "bin/sad"
         original = sad.rename(sad.with_suffix(".real"))
         try:
@@ -1448,20 +1493,26 @@ class LocalClusters(InstalledManager):
             self.assertEqual(next(i for i in offline if i["id"] == "oni-1")["args"], [])
         events = self.get("/clusters/dev/events")["events"]
         lost = [e for e in events if e["kind"] == "health" and e["instance"] == "yama-1"]
-        self.assertEqual([(e["health"], e["level"]) for e in lost], [("unknown", "warning")])
-        self.assertTrue(any(e["kind"] == "pool" and e["pool"] == "new" for e in events))
+        self.assertEqual([(e["attributes"]["health"], e["level"]) for e in lost], [("unknown", "warning")])
+        self.assertTrue(any(e["kind"] == "pool" and e["object"] == "new" for e in events))
         worker("start", "--listen", addr)
         self.assertEqual(self.get("/clusters/dev")["cluster_id"], before["cluster_id"])
-        self.assertTrue(any(e["kind"] == "health" and e["instance"] == "yama-1" and e["health"] == "running"
+        self.assertTrue(any(e["kind"] == "health" and e["instance"] == "yama-1" and e["attributes"]["health"] == "running"
                             for e in self.call("cluster", "events", "dev")["events"]))
-        # An unreadable timeline must not interfere with process control.
-        history = self.root / "clusters/dev/events.json"
-        history.write_text("invalid")
+        # A damaged event or a rejected batch cannot change the result of a stop.
+        self.sql("UPDATE events SET attributes_json='invalid' WHERE deployment_id=?", key)
         self.call("cluster", "events", "dev", error="invalid_data")
         self.assertEqual(self.get("/clusters/dev")["state"], "running")
-        self.call("cluster", "stop", "dev", "--confirm", "dev")
+        high_water = "SELECT last_event_id FROM clusters WHERE deployment_id=?"
+        checkpoint = self.sql(high_water, key)
+        self.sql("""CREATE TRIGGER reject_event BEFORE INSERT ON events
+                    BEGIN SELECT RAISE(ABORT, 'events disabled'); END""")
+        stop = self.call("cluster", "stop", "dev", "--confirm", "dev")
         self.assertEqual(self.get("/clusters/dev")["active"], 0)
-        self.assertEqual(history.read_text(), "invalid")
+        self.assertEqual(self.sql(high_water, key), checkpoint)
+        recorded = self.call("cluster", "operation", "dev", stop["deployment"]["operation_id"])
+        self.assertEqual(recorded["status"], "succeeded")
+        self.sql("DROP TRIGGER reject_event")
         self.call("cluster", "scale", "dev", "--onis", "4", error="conflict")
         self.call("cluster", "delete", "dev", "--confirm", "dev")
         self.assertFalse((remote / "nodes" / key).exists())
@@ -1982,8 +2033,9 @@ class LocalClusters(InstalledManager):
         finish = self.get("/clusters/dev/events")["events"][0]
         self.assertEqual(finish["kind"], "finish")
         self.assertEqual(finish["operation_id"], stopped["deployment"]["operation_id"])
-        self.assertIsNone(finish["instance"])
-        self.assertNotIn("step", finish)
+        self.assertNotIn("instance", finish)
+        self.assertEqual(finish["object"], "dev")
+        self.assertNotIn("step", finish["attributes"])
         self.check_diagnostics("dev")
         self.call("cluster", "delete", "dev", error="confirmation_required")
         self.call("cluster", "delete", "dev", "--confirm", "dev")

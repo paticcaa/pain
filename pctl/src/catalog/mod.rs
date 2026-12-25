@@ -1,6 +1,7 @@
 //! One manager owns a catalog. CLI and Rinne share the schema and use short
 //! transactions. No network probes, file transfers or process waits belong here.
 mod clusters;
+mod events;
 mod machines;
 mod operations;
 mod resources;
@@ -19,13 +20,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const SCHEMA: i32 = 2;
+const SCHEMA: i32 = 3;
 const SQLITE: &str = "pctl.sqlite3";
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
-    database: Database,
+    database: Option<Database>,
+    events: Option<EventSettings>,
 }
 
 #[derive(Deserialize)]
@@ -34,18 +36,39 @@ struct Database {
     url_file: PathBuf,
 }
 
-fn url(home: &Path) -> Result<Option<String>> {
-    let path = home.join("pctl.toml");
-    if !path.try_exists()? && !path.is_symlink() {
-        return Ok(None);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventSettings {
+    retention_days: i64,
+}
+
+impl Settings {
+    fn load(home: &Path) -> Result<Self> {
+        let path = home.join("pctl.toml");
+        if !path.try_exists()? && !path.is_symlink() {
+            return Ok(Self::default());
+        }
+        // Never include the TOML source or driver error in diagnostics.
+        toml::from_str(&fs::read_to_string(path)?).map_err(|_| {
+            Error::Invalid(
+                "Check [database] url_file and [events] retention_days in pctl.toml".into(),
+            )
+        })
     }
-    // Never include the TOML source or driver error in diagnostics.
-    let config: Settings = toml::from_str(&fs::read_to_string(path)?)
-        .map_err(|_| Error::Invalid("Expected [database] and url_file in pctl.toml".into()))?;
+
+    fn retention_ms(&self) -> Result<i64> {
+        let days = self.events.as_ref().map_or(7, |e| e.retention_days);
+        days.checked_mul(86_400_000)
+            .filter(|&ms| ms > 0)
+            .ok_or_else(|| Error::Invalid("Expected a positive retention_days in pctl.toml".into()))
+    }
+}
+
+fn url(home: &Path, database: Database) -> Result<String> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(home.join(config.database.url_file))?;
+        .open(home.join(database.url_file))?;
     let meta = file.metadata()?;
     if !meta.is_file()
         || meta.mode() & 0o7777 != 0o600
@@ -60,7 +83,7 @@ fn url(home: &Path) -> Result<Option<String>> {
     if value.len() > 8192 || value.lines().count() != 1 {
         return Err(Error::Invalid("Expected one database URL".into()));
     }
-    Ok(Some(value.trim().to_owned()))
+    Ok(value.trim().to_owned())
 }
 
 fn invalid() -> Error {
@@ -147,8 +170,10 @@ impl Db {
         daemon::check_catalog(home)?;
         let new = fresh(home)?;
         let path = home.join(SQLITE);
-        let mut db = if let Some(url) = url(home)? {
-            Self::remote(&url)?
+        let settings = Settings::load(home)?;
+        settings.retention_ms()?;
+        let mut db = if let Some(database) = settings.database {
+            Self::remote(&url(home, database)?)?
         } else {
             if new {
                 File::options()
@@ -171,10 +196,11 @@ impl Db {
             // succeed. No rows are read and none of the schema is repaired.
             db.batch(
                 "SELECT c.last_cluster_id, m.prepared_ms, t.roles_json, p.management_api,
-                        d.revision, cm.ordinal, i.overrides_json, o.output_tail, s.step_no
+                        d.revision, d.last_event_id, d.events_from_ms, d.observed_json,
+                        cm.ordinal, i.overrides_json, o.output_tail, s.step_no, e.received_ms
                  FROM catalog c, machines m, templates t, packages p,
                       clusters d, cluster_machines cm, instances i,
-                      operations o, operation_steps s WHERE 1=0",
+                      operations o, operation_steps s, events e WHERE 1=0",
             )
             .map_err(|_| invalid())?;
         }
@@ -201,6 +227,14 @@ impl Db {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Read,
+    Write,
+    // Event writers serialize on their deployment, not the catalog counter.
+    Events,
+}
+
 // Created lazily: a remote pctl-daemon must not open a management database.
 // One connection per Store serializes local writes without holding a database
 // transaction during a management operation.
@@ -217,7 +251,7 @@ impl Catalog {
         }
     }
 
-    fn transaction<T>(&self, write: bool, run: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+    fn transaction<T>(&self, access: Access, run: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
         let mut slot = self.connection.lock().map_err(|_| invalid())?;
         let mut db = match slot.take() {
             Some(db) => db,
@@ -225,12 +259,10 @@ impl Catalog {
         };
         db.verify_file(&self.home.join(SQLITE))?;
         let manager = daemon::manager_id(&self.home)?;
-        db.batch(match (&db, write) {
-            (Db::Sqlite(..), true) => "BEGIN IMMEDIATE",
-            (Db::Postgres(_), false) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
-            _ => "BEGIN",
-        })?;
-        let result = db.verify(&manager, write).and_then(|_| run(&mut db));
+        db.begin(access)?;
+        let result = db
+            .verify(&manager, access == Access::Write)
+            .and_then(|_| run(&mut db));
         if result.is_ok() {
             db.batch("COMMIT")?;
             *slot = Some(db);
@@ -241,11 +273,11 @@ impl Catalog {
     }
 
     fn read<T>(&self, run: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-        self.transaction(false, run)
+        self.transaction(Access::Read, run)
     }
 
     fn write<T>(&self, run: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-        self.transaction(true, run)
+        self.transaction(Access::Write, run)
     }
 
     pub fn manager(&self) -> Result<String> {

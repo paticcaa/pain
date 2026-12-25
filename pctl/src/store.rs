@@ -2,6 +2,7 @@
 //! while waiting for cluster readiness. Each cluster has its own lock.
 use crate::catalog::Catalog;
 use crate::error::{Error, Result};
+use crate::events::{self, Event};
 use crate::model::{
     Cluster, Instance, Layout, Machine, OperationSummary, Release, Role, SCHEMA_VERSION, Settings,
     check_ip, default_ip, now, validate_counts, validate_machines, validate_name,
@@ -232,7 +233,7 @@ impl Store {
 
     fn recover(&self, entry: &Entry) -> Result<()> {
         if let Some(id) = self.catalog.interrupt(&entry.config.deployment_id)? {
-            crate::events::finish(self, entry, &id);
+            events::finish(self, entry, &id);
         }
         Ok(())
     }
@@ -396,11 +397,14 @@ impl Store {
             pinned: None,
         };
         let event = match source {
-            None => json!({"kind":"create"}),
-            Some(_) if editing => json!({"kind":"edit"}),
-            Some(from) => json!({"kind":"copy","source":from}),
+            None => Event::new("create", "success", name),
+            Some(_) if editing => Event::new("edit", "success", name),
+            Some(from) => Event {
+                attributes: json!({"source":from}),
+                ..Event::new("copy", "success", name)
+            },
         };
-        crate::events::record(&entry, "success", event);
+        events::record(self, &entry, event);
         Ok(entry)
     }
 

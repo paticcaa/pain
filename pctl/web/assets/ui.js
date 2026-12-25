@@ -71,7 +71,7 @@ export async function request(path, body, signal) {
 }
 
 function responseData(result, status) {
-  if (result?.api_version !== 1 || typeof result.ok !== 'boolean' ||
+  if (result?.api_version !== 2 || typeof result.ok !== 'boolean' ||
       (!result.ok && typeof result.error?.message !== 'string')) {
     throw new Error(t.invalidResponse(status));
   }

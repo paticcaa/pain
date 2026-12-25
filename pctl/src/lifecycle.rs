@@ -172,7 +172,12 @@ pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
                 (s.instance.id.clone(), (s.health, online))
             })
             .collect();
-        events::observe(entry, observed);
+        events::observe(
+            store,
+            entry,
+            latest.map(|op| op.operation_id.as_str()),
+            observed,
+        );
     }
     let mut data = json!({
         "name": config.name, "endpoint": config.yama(),
@@ -636,6 +641,16 @@ fn perform(
         id: store.catalog.begin(&entry.config, action, instance)?,
         step_no: 0,
     };
+    events::record(
+        store,
+        entry,
+        events::Event {
+            operation_id: Some(&op.id),
+            instance,
+            attributes: json!({"action":action.name()}),
+            ..events::Event::new("begin", "info", instance.unwrap_or(&entry.config.name))
+        },
+    );
     execute(&mut op)?;
     let install =
         (action == Action::Deploy && entry.phase != Phase::Installed).then_some(&entry.config);

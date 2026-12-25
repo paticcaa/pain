@@ -107,9 +107,11 @@ enum ClusterCommand {
     Show {
         name: String,
     },
-    /// Recent operations and observed changes, newest first.
+    /// Read retained events in descending event ID order.
     Events {
         name: String,
+        #[command(flatten)]
+        query: events::Query,
     },
     /// Lifecycle attempts, newest first. Pass next_cursor to read older operations.
     Operations {
@@ -368,7 +370,7 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
     match command {
         List => management::list(store),
         Show { name } => lifecycle::view(store, &store.get(&name)?, true),
-        Events { name } => events::list(store, &store.get(&name)?),
+        Events { name, query } => events::list(store, &name, query),
         Operations {
             name,
             limit,

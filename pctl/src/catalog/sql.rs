@@ -1,4 +1,5 @@
 //! Driver-specific code. Catalog SQL binds text, i32, i64 and nullable values.
+use super::Access;
 use crate::error::{Error, Result};
 use mysql::prelude::{FromValue, Queryable};
 use postgres::types::{FromSql, ToSql};
@@ -6,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
+
+const SQLITE_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) trait Bind: rusqlite::ToSql + ToSql + Sync {
     fn mysql(&self) -> mysql::Value;
@@ -120,7 +123,7 @@ impl Db {
             F::SQLITE_OPEN_READ_WRITE | F::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sqlite)?;
-        c.busy_timeout(Duration::from_secs(5)).map_err(sqlite)?;
+        c.busy_timeout(SQLITE_WAIT).map_err(sqlite)?;
         c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
             .map_err(sqlite)?;
         let mode = if new {
@@ -185,6 +188,25 @@ impl Db {
             Err(Error::Invalid(
                 "Expected a mysql:// or postgresql:// database URL".into(),
             ))
+        }
+    }
+
+    pub(super) fn begin(&mut self, access: Access) -> Result<()> {
+        match (self, access) {
+            // Don't queue a best-effort event behind a long management write.
+            (Self::Sqlite(c, _), Access::Events) => {
+                c.busy_timeout(Duration::from_millis(250)).map_err(sqlite)?;
+                c.execute_batch("BEGIN IMMEDIATE").map_err(sqlite)?;
+                c.busy_timeout(SQLITE_WAIT).map_err(sqlite)
+            }
+            (db @ Self::Sqlite(..), Access::Write) => db.batch("BEGIN IMMEDIATE"),
+            (db @ Self::Postgres(_), Access::Read) => {
+                db.batch("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            }
+            (db @ Self::Postgres(_), Access::Events) => {
+                db.batch("BEGIN; SET LOCAL lock_timeout = '250ms'")
+            }
+            (db, _) => db.batch("BEGIN"),
         }
     }
 

@@ -70,7 +70,11 @@ impl Catalog {
     }
 
     pub fn templates(&self, command: Command) -> Result<Vec<Template>> {
-        self.transaction(!matches!(command, Command::List), |db| {
+        let access = match command {
+            Command::List => super::Access::Read,
+            _ => super::Access::Write,
+        };
+        self.transaction(access, |db| {
             match command {
                 Command::List => {}
                 Command::Create { name, roles, flags } => {

@@ -156,11 +156,15 @@ pub async fn show(State(app): State<Console>, Path(name): Path<String>) -> Reply
         .await
 }
 
-pub async fn events(State(app): State<Console>, Path(name): Path<String>) -> Reply {
-    if !ident(&name) {
-        return invalid();
-    }
-    app.call(move |store| events::list(store, &store.get(&name)?))
+pub async fn events(
+    State(app): State<Console>,
+    Path(name): Path<String>,
+    query: std::result::Result<Query<events::Query>, axum::extract::rejection::QueryRejection>,
+) -> Reply {
+    let Ok(Query(query)) = query else {
+        return reply(envelope(Err(Error::Invalid("Invalid event query".into()))));
+    };
+    app.call(move |store| events::list(store, &name, query))
         .await
 }
 

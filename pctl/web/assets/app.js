@@ -99,7 +99,7 @@ async function refresh(manual = false) {
     if (token !== revision) return;
     if (name && tab === 'events') {
       // A timeline error must not disable cluster management or the process tab.
-      const history = await request(base + '/' + name + '/events').catch(e => ({error:e.message}));
+      const history = await request(base + '/' + name + '/events?limit=500').catch(e => ({error:e.message}));
       if (token !== revision) return;
       timeline = history;
     }
@@ -185,7 +185,7 @@ async function handleAction(el, {action, name, id}) {
   }
   if (action === 'operation' || action === 'history') return showDetails(el,current);
   if (action === 'event') {
-    const event = displayedEvents.find(item => item.id === Number(id));
+    const event = displayedEvents.find(item => item.id === id);
     const trigger = el.matches('button') ? el : $('button',el);
     if (event) showDetails(trigger,current,event);
     return;

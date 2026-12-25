@@ -232,7 +232,33 @@ pctl --json cluster show east
 
 [events]: ../images/rinne/cn/events.png
 
-列表保留最近 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。健康和心跳变化在查询时记录，两次查询之间的短暂变化可能无法捕获。CLI 用 `pctl --json cluster events dev`，HTTP 用 `GET /api/v1/clusters/dev/events`。
+Rinne 显示保留期内最新的 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。健康和心跳变化在查询集群状态时记录，两次查询之间的短暂变化可能无法捕获。
+
+### 查询事件
+
+在管理机运行以下命令。查询只读管理库，无需启动 Web、各机 daemon 或 Yama。后两条命令中的变量取自上一次成功响应的 `data`，仅在相应值非空时使用。
+
+```bash
+pctl --json cluster events dev --since 24h --level error --limit 50
+pctl --json cluster events dev --cursor "$next_cursor"
+pctl --json cluster events dev --after "$checkpoint"
+```
+
+`GET /api/v1/clusters/dev/events` 使用相同参数，去掉开头的 `--`。例如 `?since=24h&level=error&limit=50`。
+
+| 参数 | 用法 |
+| --- | --- |
+| `--since`、`--until` | 按管理机接收时间 `received_ms` 查询，包含起点、不含终点。两者支持 Unix 毫秒值，起点也接受 `30m`、`24h`、`7d` 等正整数时长。默认查询整个保留期 |
+| `--level`、`--source`、`--instance`、`--kind`、`--object` | 各条件须同时精确匹配。级别为 `info`、`success`、`warning` 或 `error`。管理事件的来源是 `pctl`。用 `--kind finish` 查看操作结果 |
+| `--limit` | 每页 1 到 500 条，默认 100 条。`data.events` 按事件号从大到小排列 |
+| `--cursor` | 翻到下一页，沿用本轮起始时的事件号上界、时间范围、筛选和页大小 |
+| `--after` | 从上一轮的编号上界之后查询。沿用筛选和页大小，包含翻页期间新增的记录 |
+
+先核对退出码、`api_version` 为 2 和 `ok` 为 `true`。逐页处理 `data.events`，直到 `next_cursor` 为 `null`。仅最后一页返回可保存的 `checkpoint`，没有命中也会推进。指定 `--until` 的查询不生成检查点。续读时单独传 `--cursor` 或 `--after`，不要再传其他筛选或页大小。
+
+事件的 `id` 是十进制字符串，按 `(deployment_id, id)` 去重。`time_ms` 是事件发生时间，`object` 是受影响对象，`instance` 是相关实例。`attributes` 保存动作、步骤等字段，`error` 只保留错误码。用 `operation_id` 查询对应操作的完整诊断。
+
+`from_ms` 和 `until_ms` 给出实际时间范围，未指定终点时 `until_ms` 为 `null`。`history_limited` 为 `true` 表示请求范围有一部分已超出保留期。同名重建或本轮起始时刻已过期时返回 `cursor_expired`（HTTP 410）。记录缺口后按时间重新查询。事件可能丢失，请用 `cluster show` 核实当前状态，结合服务日志排障。
 
 ### 复用部署模板
 
@@ -563,9 +589,20 @@ url_file = "manager-db.url"
 
 MySQL 示例中的 `root_cert_path` 指向管理机上的 CA 证书。PostgreSQL 示例使用程序内置的公共根证书验证服务器。
 
-用 `pctl --json cluster list` 检查连接，新库返回空列表。每个库只供一台管理机使用。保管好数据库、`catalog-id.json`、管理目录下的程序和部署文件。连接失败、身份不符、丢库或发现旧格式时，恢复原库和对应目录。程序不会自动另建空库接管已有部署。管理库使用 schema 2，旧库和文件目录不支持就地迁移。测试新版本请使用空管理目录、空库和未登记的机器。
+用 `pctl --json cluster list` 检查连接，新库返回空列表。每个库只供一台管理机使用。保管好数据库、`catalog-id.json`、管理目录下的程序和部署文件。连接失败、身份不符、丢库或发现旧格式时，恢复原库和对应目录。程序不会自动另建空库接管已有部署。管理库使用 schema 3，旧库和文件目录不支持就地迁移。测试新版本请使用空管理目录、空库和未登记的机器。
 
-库中保存机器登记、集群号、布局、实例端口、模板、持久参数、部署包信息和锁定版本。准备机器逐台提交。保存集群配置时同时预留端口，停机不释放端口。删除集群完成后释放名称和端口，保留机器登记。配置的 `revision` 在编辑、扩容或更改持久参数时递增，各机 daemon 只缓存提交后的配置。临时参数不写库。扩容的目标布局、配置版本和操作记录在同一事务中提交。操作与步骤的记录独立于最近 500 条事件。
+库中保存机器登记、集群号、布局、实例端口、模板、持久参数、部署包信息和锁定版本。准备机器逐台提交。保存集群配置时同时预留端口，停机不释放端口。删除集群完成后释放名称和端口，保留机器登记。配置的 `revision` 在编辑、扩容或更改持久参数时递增，各机 daemon 只缓存提交后的配置。临时参数不写库。扩容的目标布局、配置版本和操作记录在同一事务中提交。操作、步骤和事件也保存在管理库。事件单独提交，写入失败或过期都不影响操作结果。删除集群时一并清理对应部署的操作与事件。
+
+### 设置事件保留期
+
+在管理机的 `$PCTL_HOME/pctl.toml` 增加以下配置。只使用 SQLite 时可以只写这一节。
+
+```toml
+[events]
+retention_days = 7
+```
+
+默认保留最近 7 天，可设为 3、30、90 或其他正整数。一天按滚动的 24 小时计算，以 `received_ms` 为准。配置无效时返回错误，不清理数据。查询立即排除过期事件。每次追加事件时只清理该部署最早的至多 256 条过期记录。空闲部署的过期行会留到后续写入再回收。清理下界只前进，延长保留期不会恢复下界之前的记录。服务日志独立轮转。
 
 ## 版本与目录
 
@@ -600,7 +637,6 @@ $PCTL_HOME/
   packages/<sha256>/     管理端保存的已导入部署包
   monitoring/targets.json
   clusters/dev/
-    events.json          最近事件和上次观察到的状态
     yama.servers         本集群的 Yama 发现地址
     bin/                 管理端锁定的核心发行版
   nodes/<deployment_id>/ 各机器的 daemon 仅为本机承担的部署创建此目录
@@ -622,7 +658,7 @@ $PCTL_HOME/
 项目技能见 [pain-pctl](../../.agents/skills/pain-pctl/SKILL.md)。CLI 可脱离 Web 使用，脚本应解析 JSON 和退出码。以下是成功响应的结构示例。
 
 ```json
-{"api_version":1,"ok":true,"data":{"clusters":[],"unavailable":[]}}
+{"api_version":2,"ok":true,"data":{"clusters":[],"unavailable":[]}}
 ```
 
 `cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。Yama 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。

@@ -30,6 +30,9 @@ CREATE TABLE clusters (
     cluster_id BIGINT NOT NULL UNIQUE CHECK (cluster_id BETWEEN 1 AND 4294967295),
     name VARCHAR(48) COLLATE binary_name NOT NULL UNIQUE,
     revision BIGINT NOT NULL CHECK (revision > 0),
+    last_event_id BIGINT NOT NULL DEFAULT 0 CHECK (last_event_id >= 0),
+    events_from_ms BIGINT NOT NULL DEFAULT 0 CHECK (events_from_ms >= 0),
+    observed_json TEXT NOT NULL,
     created_ms BIGINT NOT NULL,
     phase VARCHAR(16) NOT NULL CHECK (phase IN ('draft', 'pinned', 'installed', 'deleting')),
     tracing INTEGER NOT NULL CHECK (tracing IN (0, 1)),
@@ -78,6 +81,7 @@ CREATE TABLE operations (
     error_code VARCHAR(64),
     error TEXT,
     output_tail TEXT,
+    UNIQUE (deployment_id, operation_id),
     FOREIGN KEY (deployment_id) REFERENCES clusters(deployment_id) ON DELETE CASCADE
 );
 
@@ -96,3 +100,26 @@ CREATE TABLE operation_steps (
     PRIMARY KEY (operation_id, step_no),
     FOREIGN KEY (operation_id) REFERENCES operations(operation_id) ON DELETE CASCADE
 );
+
+CREATE TABLE events (
+    deployment_id VARCHAR(36) NOT NULL,
+    event_id BIGINT NOT NULL CHECK (event_id > 0),
+    received_ms BIGINT NOT NULL,
+    time_ms BIGINT NOT NULL,
+    level VARCHAR(16) NOT NULL CHECK (level IN ('info', 'success', 'warning', 'error')),
+    kind VARCHAR(128) NOT NULL,
+    source VARCHAR(64) NOT NULL,
+    instance_id VARCHAR(48),
+    object VARCHAR(255),
+    operation_id VARCHAR(36),
+    trace_id VARCHAR(32),
+    span_id VARCHAR(16),
+    attributes_json TEXT NOT NULL,
+    error TEXT,
+    PRIMARY KEY (deployment_id, event_id),
+    FOREIGN KEY (deployment_id) REFERENCES clusters(deployment_id) ON DELETE CASCADE,
+    FOREIGN KEY (deployment_id, operation_id)
+        REFERENCES operations(deployment_id, operation_id) ON DELETE CASCADE
+);
+
+CREATE INDEX events_received ON events (deployment_id, received_ms, event_id);

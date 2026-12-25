@@ -104,9 +104,9 @@ pub fn create_pool(
     lifecycle::require_yama(&entry)?;
     let result = core::create_pool(&entry, name, replicas, split_keys);
     events::record(
+        store,
         &entry,
-        if result.is_ok() { "success" } else { "error" },
-        json!({"kind":"pool", "pool":name,"error":result.as_ref().err().map(ToString::to_string)}),
+        events::Event::result("pool", name, result.as_ref().err()),
     );
     Ok(json!(result?))
 }

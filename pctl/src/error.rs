@@ -52,6 +52,8 @@ pub enum Error {
     },
     #[error("{0}")]
     NotFound(String),
+    #[error("Event history changed or expired. Start a new query.")]
+    CursorExpired,
     #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
@@ -127,6 +129,7 @@ impl Error {
             Self::Machine { source, .. } | Self::Preparation { source, .. } => source.code(),
             Self::Invalid(_) | Self::Alias { .. } => "invalid_argument",
             Self::NotFound(_) => "not_found",
+            Self::CursorExpired => "cursor_expired",
             Self::Conflict(_) => "conflict",
             Self::Core { code, .. } => code,
             Self::Node { code, .. } => code.as_str(),

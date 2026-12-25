@@ -24,6 +24,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
+base64 = "0.22"
 clap.workspace = true
 http-body-util = "0.1"
 tokio.workspace = true
