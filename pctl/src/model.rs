@@ -429,59 +429,36 @@ pub struct Package {
     pub release: Release,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct Deployment {
-    pub installed: bool,
-    pub action: Option<String>,
+#[derive(Debug, Serialize)]
+pub struct OperationSummary {
+    pub operation_id: String,
+    pub revision: i64,
+    pub action: String,
     pub instance: Option<String>,
+    pub status: String,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
-    pub steps: Vec<TimedStep>,
+    pub error_code: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperationDetail {
+    #[serde(flatten)]
+    pub summary: OperationSummary,
+    pub steps: Vec<TimedStep>,
     pub output: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct TimedStep {
+    pub step_no: i32,
+    pub kind: String,
+    pub instance: Option<String>,
+    pub status: String,
     pub started_at_ms: u64,
-    #[serde(flatten)]
-    pub step: Step,
-}
-
-impl Deployment {
-    pub fn active(&self) -> bool {
-        self.action.is_some() && self.finished_at_ms.is_none()
-    }
-
-    pub fn last(&self) -> Option<&Step> {
-        self.steps.last().map(|s| &s.step)
-    }
-
-    pub fn interrupt(&mut self) {
-        self.error = Some("Previous operation interrupted".into());
-        self.finished_at_ms = Some(
-            self.steps
-                .last()
-                .map_or(self.started_at_ms, |s| s.started_at_ms),
-        );
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "instance", rename_all = "camelCase")]
-pub enum Step {
-    CheckPorts,
-    Bootstrap,
-    Install,
-    Targets,
-    Distribute,
-    Start(String),
-    Stop(String),
-    Publish,
-    Register,
-    Heartbeats,
-    Initialize,
-    Health,
+    pub finished_at_ms: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

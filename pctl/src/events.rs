@@ -1,8 +1,8 @@
 //! A bounded timeline per managed cluster. Polling records transitions, not
-//! samples. A running operation is projected from deployment.json until it ends.
+//! samples. A running operation is projected from the catalog until it ends.
 use crate::error::Result;
-use crate::model::{Deployment, Health, now_ms};
-use crate::store::{Entry, read_json, write_json};
+use crate::model::{Health, OperationDetail, TimedStep, now_ms};
+use crate::store::{Entry, Store, read_json, write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -37,36 +37,38 @@ impl History {
         self.events.truncate(LIMIT);
     }
 
-    fn operation(&mut self, op: &Deployment) {
-        self.push(
-            op.started_at_ms,
-            "info",
+    fn operation(&mut self, detail: &OperationDetail) {
+        let op = &detail.summary;
+        let event = |kind: &str| {
             json!({
-                "kind":"begin", "action":op.action, "instance":op.instance
-            }),
-        );
-        for (index, step) in op.steps.iter().enumerate() {
-            let end = op
-                .steps
-                .get(index + 1)
-                .map(|s| s.started_at_ms)
-                .or(op.finished_at_ms.filter(|_| op.error.is_none()));
+                "kind": kind, "operation_id": op.operation_id,
+                "action": op.action, "instance": op.instance
+            })
+        };
+        let target = |step: &TimedStep| json!({"kind":step.kind, "instance":step.instance});
+        self.push(op.started_at_ms, "info", event("begin"));
+        for step in &detail.steps {
+            let mut item = event("step");
+            item["step"] = target(step);
             self.push(
-                end.unwrap_or(step.started_at_ms),
-                if end.is_some() { "success" } else { "info" },
-                json!({"kind":"step", "step":step, "action":op.action}),
+                step.finished_at_ms.unwrap_or(step.started_at_ms),
+                if step.status == "succeeded" {
+                    "success"
+                } else {
+                    "info"
+                },
+                item,
             );
         }
         if let Some(end) = op.finished_at_ms {
-            self.push(
-                end,
-                if op.error.is_some() {
-                    "error"
-                } else {
-                    "success"
-                },
-                json!({"kind":"finish","operation": op}),
-            );
+            let mut item = event("finish");
+            item["status"] = json!(op.status);
+            item["step_count"] = json!(detail.steps.len());
+            let success = op.status == "succeeded";
+            if !success && let Some(last) = detail.steps.last() {
+                item["step"] = target(last);
+            }
+            self.push(end, if success { "success" } else { "error" }, item);
         }
         // The command accounts for the expected transitions. Establish a fresh
         // baseline at the next idle observation.
@@ -106,11 +108,14 @@ pub fn record(entry: &Entry, level: &str, event: Value) {
     })
 }
 
-pub fn finish(entry: &Entry, op: &Deployment) {
-    update(entry, |history| {
-        history.operation(op);
-        true
-    })
+pub(crate) fn finish(store: &Store, entry: &Entry, id: &str) {
+    match store.catalog.operation(&entry.config.deployment_id, id) {
+        Ok(op) => update(entry, |history| {
+            history.operation(&op);
+            true
+        }),
+        Err(error) => eprintln!("Cannot summarize operation {id}: {error}"),
+    }
 }
 
 pub fn observe(entry: &Entry, states: BTreeMap<String, (Health, Option<bool>)>) {
@@ -154,14 +159,20 @@ impl History {
     }
 }
 
-pub fn list(entry: &Entry) -> Result<Value> {
+pub fn list(store: &Store, entry: &Entry) -> Result<Value> {
+    let current = store.progress(entry)?;
     let mut history = History::read(entry)?;
-    let mut op = entry.deployment()?;
-    if op.active() {
-        if !entry.busy()? {
-            op.interrupt();
-        }
-        history.operation(&op);
+    if let Some(op) = current.filter(|op| op.status == "running")
+        && !history
+            .events
+            .iter()
+            .any(|e| e["operation_id"] == op.operation_id)
+    {
+        history.operation(
+            &store
+                .catalog
+                .operation(&entry.config.deployment_id, &op.operation_id)?,
+        );
     }
     Ok(json!({"events":history.events}))
 }

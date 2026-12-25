@@ -7,7 +7,7 @@ use crate::model::{Cluster, Instance, Release, Role, SCHEMA_VERSION};
 use crate::store::{Entry, Phase};
 use std::path::{Path, PathBuf};
 
-fn changed() -> Error {
+pub(super) fn changed() -> Error {
     Error::Conflict("Deployment or configuration changed. Refresh and retry.".into())
 }
 
@@ -187,51 +187,7 @@ impl Catalog {
 
     pub fn save(&self, config: &Cluster) -> Result<()> {
         config.validate(&config.name)?;
-        self.write(|db| {
-            let id = &config.deployment_id;
-            let package = config.package.as_ref().map(|p| p.id.as_str());
-            let tracing = i32::from(config.tracing);
-            let template = serde_json::to_string(&config.template_flags)?;
-            let flags = serde_json::to_string(&config.flags)?;
-            if config.revision == 1 {
-                db.exec(
-                    "INSERT INTO clusters (deployment_id, cluster_id, name, revision, created_ms,
-                        phase, tracing, package_sha256, template_flags_json, flags_json)
-                     VALUES (?, ?, ?, 1, ?, 'draft', ?, ?, ?, ?)",
-                    &[
-                        id,
-                        &i64::from(config.cluster_id),
-                        &config.name,
-                        &((config.created_at * 1000) as i64),
-                        &tracing,
-                        &package,
-                        &template,
-                        &flags,
-                    ],
-                )?;
-            } else {
-                let n = db.exec(
-                    "UPDATE clusters SET revision=revision+1, tracing=?, package_sha256=?,
-                        template_flags_json=?, flags_json=?
-                     WHERE deployment_id=? AND revision=? AND phase IN ('draft','installed')",
-                    &[
-                        &tracing,
-                        &package,
-                        &template,
-                        &flags,
-                        id,
-                        &(config.revision - 1),
-                    ],
-                )?;
-                if n != 1 {
-                    return Err(changed());
-                }
-                // Cascades to instances. Rebuild the ordered layout and all
-                // reservations in this transaction, including on a port swap.
-                db.exec("DELETE FROM cluster_machines WHERE deployment_id=?", &[id])?;
-            }
-            db.layout(config)
-        })
+        self.write(|db| db.save(config))
     }
 
     pub fn overrides(&self, config: &Cluster, instance: &Instance) -> Result<()> {
@@ -280,21 +236,7 @@ impl Catalog {
     }
 
     pub fn transition(&self, config: &Cluster, phase: Phase) -> Result<()> {
-        let sql = match phase {
-            Phase::Installed => {
-                "UPDATE clusters SET phase='installed' WHERE deployment_id=? AND revision=? AND phase='pinned'"
-            }
-            Phase::Deleting => {
-                "UPDATE clusters SET phase='deleting' WHERE deployment_id=? AND revision=?"
-            }
-            _ => return Err(invalid()),
-        };
-        self.write(|db| {
-            if db.exec(sql, &[&config.deployment_id, &config.revision])? != 1 {
-                return Err(changed());
-            }
-            Ok(())
-        })
+        self.write(|db| db.transition(config, phase))
     }
 
     pub fn remove(&self, config: &Cluster) -> Result<()> {
@@ -312,6 +254,68 @@ impl Catalog {
 }
 
 impl Db {
+    pub(super) fn transition(&mut self, config: &Cluster, phase: Phase) -> Result<()> {
+        let sql = match phase {
+            Phase::Installed => {
+                "UPDATE clusters SET phase='installed' WHERE deployment_id=? AND revision=? AND phase='pinned'"
+            }
+            Phase::Deleting => {
+                "UPDATE clusters SET phase='deleting' WHERE deployment_id=? AND revision=?"
+            }
+            _ => return Err(invalid()),
+        };
+        if self.exec(sql, &[&config.deployment_id, &config.revision])? != 1 {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(&mut self, config: &Cluster) -> Result<()> {
+        let id = &config.deployment_id;
+        let package = config.package.as_ref().map(|p| p.id.as_str());
+        let tracing = i32::from(config.tracing);
+        let template = serde_json::to_string(&config.template_flags)?;
+        let flags = serde_json::to_string(&config.flags)?;
+        if config.revision == 1 {
+            self.exec(
+                "INSERT INTO clusters (deployment_id, cluster_id, name, revision, created_ms,
+                        phase, tracing, package_sha256, template_flags_json, flags_json)
+                     VALUES (?, ?, ?, 1, ?, 'draft', ?, ?, ?, ?)",
+                &[
+                    id,
+                    &i64::from(config.cluster_id),
+                    &config.name,
+                    &((config.created_at * 1000) as i64),
+                    &tracing,
+                    &package,
+                    &template,
+                    &flags,
+                ],
+            )?;
+        } else {
+            let n = self.exec(
+                "UPDATE clusters SET revision=revision+1, tracing=?, package_sha256=?,
+                        template_flags_json=?, flags_json=?
+                     WHERE deployment_id=? AND revision=? AND phase IN ('draft','installed')",
+                &[
+                    &tracing,
+                    &package,
+                    &template,
+                    &flags,
+                    id,
+                    &(config.revision - 1),
+                ],
+            )?;
+            if n != 1 {
+                return Err(changed());
+            }
+            // Cascades to instances. Rebuild the ordered layout and all
+            // reservations in this transaction, including on a port swap.
+            self.exec("DELETE FROM cluster_machines WHERE deployment_id=?", &[id])?;
+        }
+        self.layout(config)
+    }
+
     fn layout(&mut self, config: &Cluster) -> Result<()> {
         let id = &config.deployment_id;
         for (index, node) in config.machines.iter().enumerate() {

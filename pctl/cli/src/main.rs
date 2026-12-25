@@ -111,6 +111,20 @@ enum ClusterCommand {
     Events {
         name: String,
     },
+    /// Lifecycle attempts, newest first. Pass next_cursor to read older operations.
+    Operations {
+        name: String,
+        /// Page size, 1..100 (default 25).
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Show an attempt, its ordered steps and any startup output.
+    Operation {
+        name: String,
+        operation_id: String,
+    },
     /// Prepare machines (including SSH installation) and save a new draft.
     Create {
         name: String,
@@ -353,8 +367,14 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
     use ClusterCommand::*;
     match command {
         List => management::list(store),
-        Show { name } => lifecycle::view(&store.get(&name)?, true),
-        Events { name } => events::list(&store.get(&name)?),
+        Show { name } => lifecycle::view(store, &store.get(&name)?, true),
+        Events { name } => events::list(store, &store.get(&name)?),
+        Operations {
+            name,
+            limit,
+            cursor,
+        } => management::operations(store, &name, limit, cursor.as_deref()),
+        Operation { name, operation_id } => management::operation(store, &name, &operation_id),
         Create {
             name,
             options,
@@ -406,7 +426,7 @@ fn instance(store: &Store, command: InstanceCommand) -> Result<Value> {
         )
     };
     match command {
-        List { cluster } => lifecycle::view(&store.get(&cluster)?, true),
+        List { cluster } => lifecycle::view(store, &store.get(&cluster)?, true),
         Start(t) => run(t, Action::Start, None),
         Stop { target, confirm } => run(target, Action::Stop, confirm),
         Restart { target, confirm } => run(target, Action::Restart, confirm),

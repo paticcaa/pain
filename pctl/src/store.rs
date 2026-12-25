@@ -3,7 +3,7 @@
 use crate::catalog::Catalog;
 use crate::error::{Error, Result};
 use crate::model::{
-    Cluster, Deployment, Instance, Layout, Machine, Release, Role, SCHEMA_VERSION, Settings,
+    Cluster, Instance, Layout, Machine, OperationSummary, Release, Role, SCHEMA_VERSION, Settings,
     check_ip, default_ip, now, validate_counts, validate_machines, validate_name,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -149,16 +149,6 @@ impl Entry {
         self.dir.join(&instance.id)
     }
 
-    pub fn deployment(&self) -> Result<Deployment> {
-        let mut op: Deployment = read_json(&self.dir.join("deployment.json"))?.unwrap_or_default();
-        op.installed = self.phase == Phase::Installed;
-        Ok(op)
-    }
-
-    pub fn save(&self, deployment: &Deployment) -> Result<()> {
-        write_json(&self.dir.join("deployment.json"), deployment)
-    }
-
     pub(crate) fn save_snapshot(&self) -> Result<()> {
         write_json(&self.dir.join("cluster.json"), &self.config)
     }
@@ -234,7 +224,32 @@ impl Store {
             }
         }
         let guard = deployment_lock(&dir)?;
-        Ok((self.get(name)?, guard))
+        let entry = self.get(name)?;
+        drop(_catalog);
+        self.recover(&entry)?;
+        Ok((entry, guard))
+    }
+
+    fn recover(&self, entry: &Entry) -> Result<()> {
+        if let Some(id) = self.catalog.interrupt(&entry.config.deployment_id)? {
+            crate::events::finish(self, entry, &id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn progress(&self, entry: &Entry) -> Result<Option<OperationSummary>> {
+        let op = self.catalog.latest(entry)?;
+        if op.as_ref().is_some_and(|op| op.status == "running") {
+            match deployment_lock(&entry.dir) {
+                Err(Error::Conflict(_)) => return Ok(op),
+                Err(err) => return Err(err),
+                Ok(_guard) => {
+                    self.recover(entry)?;
+                    return self.catalog.latest(entry);
+                }
+            }
+        }
+        Ok(op)
     }
 
     pub fn reserved_ports(&self, except: Option<&Cluster>) -> Result<HashSet<SocketAddrV4>> {
@@ -293,6 +308,9 @@ impl Store {
             return Err(Error::Conflict(
                 "Use cluster scale to add instances or copy the deployed configuration.".into(),
             ));
+        }
+        if let Some(entry) = original.as_ref().filter(|_| editing) {
+            self.recover(entry)?;
         }
         let template = original.as_ref().map(|entry| &entry.config);
         let current = template.filter(|_| editing);
@@ -377,9 +395,6 @@ impl Store {
             phase: Phase::Draft,
             pinned: None,
         };
-        if editing {
-            entry.save(&Deployment::default())?;
-        }
         let event = match source {
             None => json!({"kind":"create"}),
             Some(_) if editing => json!({"kind":"edit"}),
@@ -389,8 +404,8 @@ impl Store {
         Ok(entry)
     }
 
-    // The caller holds the cluster lock. Publish the desired layout before any
-    // new process starts so an interrupted expansion can be recovered by start.
+    // The caller holds the deployment lock. Stage the desired layout here.
+    // The operation and layout are committed together after preflight.
     pub fn expand(
         &self,
         entry: &mut Entry,
@@ -427,7 +442,6 @@ impl Store {
         entry.config.revision += 1;
         entry.config.validate(&entry.config.name)?;
         crate::node::preflight(entry, &added)?;
-        self.catalog.save(&entry.config)?;
         Ok(added)
     }
 

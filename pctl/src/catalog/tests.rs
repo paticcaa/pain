@@ -1,4 +1,5 @@
 use super::*;
+use crate::lifecycle::Action;
 use crate::model::{Cluster, Instance, Machine, Node, Package, Release, Role, SCHEMA_VERSION};
 use crate::store::Phase;
 use crate::template::Command;
@@ -191,7 +192,17 @@ fn contract(url_file: Option<PathBuf>) {
     assert!((saved == a && other == b2) || (saved == a2 && other == b));
 
     db.pin(&saved, &release).unwrap();
-    db.transition(&saved, Phase::Installed).unwrap();
+    let deploy = db.begin(&saved, Action::Deploy, None).unwrap();
+    db.start_step(&deploy, 1, "health", None).unwrap();
+    db.end_step(&deploy, 1, None).unwrap();
+    db.complete(&deploy, Some(&saved)).unwrap();
+    assert_eq!(
+        db.operation(&saved.deployment_id, &deploy)
+            .unwrap()
+            .summary
+            .status,
+        "succeeded"
+    );
     let mut i = saved.instances[1].clone();
     i.overrides.insert("enable_rpcz".into(), "true".into());
     db.overrides(&saved, &i).unwrap();
@@ -201,11 +212,24 @@ fn contract(url_file: Option<PathBuf>) {
     assert_eq!(updated.pinned, Some(release));
     assert_eq!(updated.config.instances[1], i);
     assert!(db.overrides(&saved, &i).is_err());
-    for config in [&updated.config, &other] {
+    let scaled = operations(&db, &updated.config, &other.deployment_id);
+    assert_eq!(load("Demo").config, scaled);
+    for config in [&scaled, &other] {
         db.transition(config, Phase::Deleting).unwrap();
         db.remove(config).unwrap();
     }
     assert!(db.names().unwrap().is_empty());
+    for table in ["operations", "operation_steps"] {
+        assert!(
+            db.read(|sql| sql.one(
+                &format!("SELECT operation_id FROM {table}"),
+                &[],
+                |_| Ok(())
+            ))
+            .unwrap()
+            .is_none()
+        );
+    }
     assert!(db.ports(None).unwrap().is_empty());
     assert_eq!(db.machines().unwrap().len(), 2);
     assert_eq!(Catalog::new(home).allocate().unwrap(), 19);
@@ -213,6 +237,74 @@ fn contract(url_file: Option<PathBuf>) {
     assert!(db.allocate().is_err());
     write_json(&home.join("catalog-id.json"), &manager).unwrap();
     assert_eq!(Catalog::new(home).allocate().unwrap(), 20);
+}
+
+fn operations(db: &Catalog, config: &Cluster, other: &str) -> Cluster {
+    let deployment = &config.deployment_id;
+    let failed = db.begin(config, Action::Restart, Some("oni-1")).unwrap();
+    db.start_step(&failed, 1, "stop", Some("oni-1")).unwrap();
+    db.end_step(&failed, 1, None).unwrap();
+    db.start_step(&failed, 2, "start", Some("oni-1")).unwrap();
+    let error = Error::Startup {
+        message: "launch failed".into(),
+        output: "old\n".repeat(60) + &"启".repeat(3000) + &"\nline".repeat(39) + "\0end",
+    };
+    db.end_step(&failed, 2, Some(&error)).unwrap();
+    let op = db.operation(deployment, &failed).unwrap();
+    assert_eq!(op.summary.status, "failed");
+    assert_eq!(op.summary.error_code.as_deref(), Some("operation_failed"));
+    assert_eq!(op.steps[0].status, "succeeded");
+    assert_eq!(op.steps[1].error, op.summary.error);
+    let output = op.output.unwrap();
+    assert_eq!(output.lines().count(), 40);
+    assert!(output.len() <= 8192 && output.ends_with("�end"));
+    assert!(db.complete(&failed, None).is_err());
+    assert!(db.start_step(&failed, 3, "health", None).is_err());
+    assert!(matches!(
+        db.operation(other, &failed),
+        Err(Error::NotFound(_))
+    ));
+
+    let mut next = config.clone();
+    next.revision += 1;
+    let mut extra = next.instances[2].clone();
+    extra.id = "oni-2".into();
+    extra.port = 9102;
+    next.instances.push(extra);
+    let scale = db.begin(&next, Action::Scale, None).unwrap();
+    assert!(db.begin(config, Action::Start, None).is_err());
+    db.start_step(&scale, 1, "distribute", None).unwrap();
+    db.end_step(&scale, 1, None).unwrap();
+    db.start_step(&scale, 2, "start", Some("oni-2")).unwrap();
+    let reader = Catalog::new(&db.home);
+    assert_eq!(
+        reader.operation(deployment, &scale).unwrap().steps[1].status,
+        "running"
+    );
+    assert_eq!(reader.interrupt(deployment).unwrap(), Some(scale.clone()));
+    assert!(db.interrupt(deployment).unwrap().is_none());
+    let op = db.operation(deployment, &scale).unwrap();
+    assert_eq!(op.summary.revision, next.revision);
+    assert_eq!(op.summary.status, "interrupted");
+    assert_eq!(op.steps[0].status, "succeeded");
+    assert_eq!(op.steps[1].status, "interrupted");
+    assert_eq!(op.steps[1].finished_at_ms, op.summary.finished_at_ms);
+
+    // Force a tie to test the second component of the pagination key.
+    db.write(|sql| sql.exec("UPDATE operations SET started_ms=10", &[]))
+        .unwrap();
+    let first = db.operations(deployment, 2, None).unwrap();
+    let rows = first["operations"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].get("output").is_none() && rows[0].get("steps").is_none());
+    let after = first["next_cursor"].as_str().unwrap();
+    assert!(db.operations(other, 2, Some(after)).is_err());
+    let last = db.operations(deployment, 2, Some(after)).unwrap();
+    assert!(last["next_cursor"].is_null());
+    assert_eq!(last["operations"].as_array().unwrap().len(), 1);
+    let id = |row: &serde_json::Value| row["operation_id"].as_str().unwrap().to_owned();
+    assert!(id(&rows[0]) > id(&rows[1]) && id(&rows[1]) > id(&last["operations"][0]));
+    next
 }
 
 #[test]
@@ -264,9 +356,9 @@ fn reject_incomplete_schema_before_writing() {
     db.execute("UPDATE catalog SET schema_version=999", [])
         .unwrap();
     assert!(Catalog::new(home).allocate().is_err());
-    db.execute("UPDATE catalog SET schema_version=1", [])
+    db.execute("UPDATE catalog SET schema_version=?", [SCHEMA])
         .unwrap();
-    db.execute("DROP TABLE templates", []).unwrap();
+    db.execute("DROP TABLE operation_steps", []).unwrap();
     assert!(Catalog::new(home).allocate().is_err());
     let last: i64 = db
         .query_row("SELECT last_cluster_id FROM catalog", [], |r| r.get(0))

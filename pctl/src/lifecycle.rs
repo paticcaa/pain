@@ -1,8 +1,8 @@
 use crate::core;
 use crate::error::{Error, Impact, Result, confirm};
-use crate::model::{Deployment, Health, Instance, Layout, Role, Status, Step, TimedStep, now_ms};
+use crate::model::{Health, Instance, Layout, Role, Status};
 use crate::store::{Entry, Phase, Store, available, lock};
-use crate::{events, node, process};
+use crate::{events, machine, node, process};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -18,7 +18,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Deploy => "deploy",
             Self::Scale => "scale",
@@ -74,7 +74,7 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
     // Query a machine once per refresh, regardless of the number of roles on it.
     std::thread::scope(|scope| {
         let mut result: Vec<_> = instances.iter().map(|i| inactive(entry, i)).collect();
-        if !entry.bin().exists() && entry.deployment().is_ok_and(|d| !d.installed) {
+        if entry.phase == Phase::Draft && !entry.bin().exists() {
             return result;
         }
         let workers: Vec<_> = node::machines(instances)
@@ -105,8 +105,11 @@ fn statuses(entry: &Entry, instances: &[Instance]) -> Vec<Status> {
     })
 }
 
-pub fn view(entry: &Entry, details: bool) -> Result<Value> {
-    let mut deployment = entry.deployment()?;
+pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
+    let progress = store.progress(entry)?;
+    let latest = progress.as_ref();
+    let executing = latest.is_some_and(|op| op.status == "running");
+    let installed = entry.phase == Phase::Installed;
     let config = &entry.config;
     let states = statuses(entry, &entry.config.instances);
     let running = states
@@ -118,25 +121,21 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         .filter(|s| s.pid.is_some() || s.health == Health::Unknown)
         .count();
     let busy = entry.busy()?;
-    let interrupted = !busy && deployment.active();
-    if interrupted {
-        deployment.interrupt();
-    }
     let pinned = &entry.pinned;
-    let failed = !deployment.installed && deployment.error.is_some();
-    let mut state = if busy && !deployment.active() {
+    let error = latest.and_then(|op| op.error.as_deref());
+    let mut state = if busy && !executing {
         "updating"
     } else if busy {
-        match deployment.action.as_deref() {
+        match latest.map(|op| op.action.as_str()) {
             Some("stop") => "stopping",
             Some("start") => "starting",
             Some("restart") => "restarting",
             Some("scale") => "scaling",
             _ => "deploying",
         }
-    } else if failed {
+    } else if !installed && error.is_some() {
         "failed"
-    } else if !deployment.installed {
+    } else if !installed {
         "draft"
     } else if running == states.len() {
         "running"
@@ -149,7 +148,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
     };
     let mut topology = None;
     let mut topology_error = None;
-    if (!busy || !deployment.active())
+    if !executing
         && states
             .iter()
             .any(|s| s.instance.role == Role::Yama && s.health == Health::Running)
@@ -163,7 +162,7 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         }
     }
     let topology = topology.as_ref();
-    if !busy && deployment.installed && !interrupted {
+    if !busy && installed {
         let observed = states
             .iter()
             .map(|s| {
@@ -179,18 +178,25 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
         "name": config.name, "endpoint": config.yama(),
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
-        "installed": deployment.installed, "editable": entry.phase == Phase::Draft && !entry.bin().exists() && !busy,
+        "installed": installed, "editable": entry.phase == Phase::Draft && !entry.bin().exists() && !busy,
         "cluster_id": topology.map(|t| &t.cluster_id),
         "initialized": topology.map(|t| t.initialized),
         "pool_count": topology.map(|t| t.pools.len()),
         "topology_error": topology_error,
         "core": pinned, "directory": entry.dir,
-        "error": deployment.error,
+        "error": error,
     });
     add_warning(&mut data, stop_warning(entry, &states, None, topology));
     if details {
         data["config"] = json!(config);
         data["pools"] = json!(topology.map(|t| &t.pools));
+        let deployment = latest
+            .map(|op| {
+                store
+                    .catalog
+                    .operation(&config.deployment_id, &op.operation_id)
+            })
+            .transpose()?;
         data["deployment"] = json!(deployment);
         data["instances"] = json!(states);
         let mut managed = HashSet::new();
@@ -200,10 +206,13 @@ pub fn view(entry: &Entry, details: bool) -> Result<Value> {
             .iter_mut()
             .zip(&config.instances)
         {
-            if busy && deployment.active() {
-                match deployment.last() {
-                    Some(Step::Start(id)) if *id == i.id => row["transition"] = json!("starting"),
-                    Some(Step::Stop(id)) if *id == i.id => row["transition"] = json!("stopping"),
+            if let Some(step) = deployment.as_ref().and_then(|op| op.steps.last())
+                && step.status == "running"
+                && step.instance.as_ref() == Some(&i.id)
+            {
+                match step.kind.as_str() {
+                    "start" => row["transition"] = json!("starting"),
+                    "stop" => row["transition"] = json!("stopping"),
                     _ => {}
                 }
             }
@@ -245,12 +254,19 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
         let offset = path.symlink_metadata().map_or(0, |meta| meta.len());
         return process::spawn(&dir, &mut command)
             .and_then(|_| process::wait_healthy(&dir, &binary, entry.config.endpoint(i)))
-            .map_err(|error| match process::tail_from(&path, 40, offset, 8192) {
-                Ok(output) if !output.is_empty() => Error::Startup {
-                    message: error.to_string(),
-                    output,
-                },
-                _ => error,
+            .map_err(|error| {
+                match process::tail_from(
+                    &path,
+                    process::STARTUP_LINES,
+                    offset,
+                    process::STARTUP_BYTES as u64,
+                ) {
+                    Ok(output) if !output.is_empty() => Error::Startup {
+                        message: error.to_string(),
+                        output,
+                    },
+                    _ => error,
+                }
             });
     }
     process::wait_healthy(&dir, &binary, entry.config.endpoint(i))
@@ -332,92 +348,103 @@ fn stop_warning(
 
 struct Operation<'a> {
     entry: &'a Entry,
-    progress: Deployment,
+    store: &'a Store,
+    id: String,
+    step_no: i32,
 }
 
 impl Operation<'_> {
-    fn step(&mut self, step: Step) -> Result<()> {
-        self.progress.steps.push(TimedStep {
-            step,
-            started_at_ms: now_ms(),
-        });
-        self.entry.save(&self.progress)
+    fn step<T>(
+        &mut self,
+        kind: &str,
+        instance: Option<&str>,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.step_no += 1;
+        self.store
+            .catalog
+            .start_step(&self.id, self.step_no, kind, instance)?;
+        let result = work();
+        // If this write fails, stop here. Recovery will check the real node
+        // state instead of assuming the command was never delivered.
+        self.store
+            .catalog
+            .end_step(&self.id, self.step_no, result.as_ref().err())?;
+        if result.is_err() {
+            events::finish(self.store, self.entry, &self.id);
+        }
+        result
     }
 
     fn transition(&mut self, i: &Instance, starting: bool) -> Result<()> {
-        self.step(if starting {
-            Step::Start(i.id.clone())
-        } else {
-            Step::Stop(i.id.clone())
-        })?;
-        let bootstrap = !self.progress.installed && i.role == Role::Yama;
+        let entry = self.entry;
         let id = i.id.clone();
         let op = if starting {
             node::Operation::Start {
                 id,
-                revision: self.entry.config.revision,
-                bootstrap,
+                revision: entry.config.revision,
+                bootstrap: entry.phase != Phase::Installed && i.role == Role::Yama,
             }
         } else {
             node::Operation::Stop { id }
         };
-        node::call(self.entry, i.machine, op)?;
-        Ok(())
+        self.step(if starting { "start" } else { "stop" }, Some(&i.id), || {
+            node::call(entry, i.machine, op).map(|_| ())
+        })
     }
 
-    fn deploy(&mut self, store: &Store, action: Action, confirmation: Option<&str>) -> Result<()> {
+    fn deploy(&mut self, plan: machine::Preparation) -> Result<()> {
         let entry = self.entry;
-        self.step(Step::Bootstrap)?;
-        let prepared = crate::machine::prepare(
-            store,
-            &entry.config.hosts(),
-            (action.name(), &entry.config),
-            Some(entry),
-            confirmation,
-        )?;
-        if crate::machine::bindings(prepared)? != entry.config.machines {
-            return Err(Error::Conflict(
-                "Prepared machine identities changed".into(),
-            ));
-        }
-        self.step(Step::CheckPorts)?;
-        node::preflight(entry, &entry.config.instances)?;
-        self.step(Step::Install)?;
-        core::install(entry, store)?;
-        store.refresh_targets()?;
+        let store = self.store;
+        self.step("bootstrap", None, || {
+            let prepared = plan.apply(store, Some(entry))?;
+            if machine::bindings(prepared)? != entry.config.machines {
+                return Err(Error::Conflict(
+                    "Prepared machine identities changed".into(),
+                ));
+            }
+            Ok(())
+        })?;
+        self.step("checkPorts", None, || {
+            node::preflight(entry, &entry.config.instances)
+        })?;
+        self.step("install", None, || {
+            core::install(entry, store)?;
+            store.refresh_targets()
+        })?;
         self.distribute(&entry.config.instances)?;
         self.start_instances(None)?;
-        self.step(Step::Health)?;
-        if let Some(bad) = statuses(entry, &entry.config.instances)
-            .iter()
-            .find(|s| s.health != Health::Running)
-        {
-            return Err(Error::Failed(format!(
-                "{} failed health check",
-                bad.instance.id
-            )));
-        }
-        if !self.progress.installed {
-            store.catalog.transition(&entry.config, Phase::Installed)?;
-            self.progress.installed = true;
-        }
-        Ok(())
+        self.step("health", None, || {
+            if let Some(bad) = statuses(entry, &entry.config.instances)
+                .iter()
+                .find(|s| s.health != Health::Running)
+            {
+                return Err(Error::Failed(format!(
+                    "{} failed health check",
+                    bad.instance.id
+                )));
+            }
+            Ok(())
+        })
     }
 
     fn distribute(&mut self, instances: &[Instance]) -> Result<()> {
-        self.step(Step::Distribute)?;
-        node::distribute(self.entry, instances)
+        let entry = self.entry;
+        self.step("distribute", None, || node::distribute(entry, instances))
     }
 
     fn start_members(&mut self, register: &[Instance], start: &[Instance]) -> Result<()> {
-        self.step(Step::Register)?;
-        for i in register {
-            core::register_member(self.entry, i)?;
-        }
+        let entry = self.entry;
+        self.step("register", None, || {
+            for i in register {
+                core::register_member(entry, i)?;
+            }
+            Ok(())
+        })?;
         for i in start {
             self.transition(i, true)?;
         }
-        self.step(Step::Heartbeats)
+        Ok(())
     }
 
     fn start_instances(&mut self, target: Option<&Instance>) -> Result<()> {
@@ -429,51 +456,46 @@ impl Operation<'_> {
             self.start_members(member, member)?;
         } else {
             self.transition(yama, true)?;
-            self.step(Step::Publish)?;
-            core::publish(entry)?;
+            self.step("publish", None, || core::publish(entry))?;
             // Registration is idempotent, including recovery after partial deployment.
             self.start_members(members, if target.is_some() { &[] } else { members })?;
         }
-        let states = statuses(entry, &entry.config.instances);
-        let active: Vec<_> = states.iter().filter(|s| s.pid.is_some()).collect();
-        core::wait_for(entry, "member heartbeats", |t| {
-            active.iter().all(|s| t.joined(entry, &s.instance))
+        let all_active = self.step("heartbeats", None, || {
+            let states = statuses(entry, &entry.config.instances);
+            let active: Vec<_> = states.iter().filter(|s| s.pid.is_some()).collect();
+            core::wait_for(entry, "member heartbeats", |t| {
+                active.iter().all(|s| t.joined(entry, &s.instance))
+            })?;
+            Ok(active.len() == states.len())
         })?;
-        if active.len() == states.len() {
-            self.step(Step::Initialize)?;
-            core::initialize(entry)?;
-            core::wait_for(entry, "cluster and pool leaders", |t| t.ready(entry))?;
+        if all_active {
+            self.step("initialize", None, || {
+                core::initialize(entry)?;
+                core::wait_for(entry, "cluster and pool leaders", |t| t.ready(entry))
+            })?;
         }
         Ok(())
     }
+}
 
-    fn execute(
-        &mut self,
-        store: &Store,
-        action: Action,
-        target: Option<&Instance>,
-        confirmation: Option<&str>,
-    ) -> Result<()> {
-        if let Some(i) = target {
-            if action == Action::Start || action == Action::Restart {
-                // Repair a missed snapshot before stopping a running instance.
-                node::distribute(self.entry, std::slice::from_ref(i))?;
+// A daemon may have completed its last command even if the caller vanished.
+// A missing snapshot is repairable by distribution. An unreachable daemon or
+// a live Yama belonging to another cluster must stop the retry.
+fn recheck(entry: &Entry) -> Result<()> {
+    for index in node::machines(&entry.config.instances) {
+        for status in node::statuses(entry, index)? {
+            if status.health == Health::Unknown {
+                return Err(Error::Conflict(format!(
+                    "Cannot verify identity of {}",
+                    status.instance.id
+                )));
             }
-            if action == Action::Stop || action == Action::Restart {
-                self.transition(i, false)?;
+            if status.instance.role == Role::Yama && status.health == Health::Running {
+                core::topology(entry)?;
             }
-            if action == Action::Start || action == Action::Restart {
-                self.start_instances(Some(i))?;
-            }
-        } else if action == Action::Stop {
-            for i in self.entry.config.instances.iter().rev() {
-                self.transition(i, false)?;
-            }
-        } else {
-            self.deploy(store, action, confirmation)?;
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub fn run(
@@ -485,10 +507,24 @@ pub fn run(
 ) -> Result<Value> {
     let (entry, guard) = store.exclusive(name)?;
     let target = id.map(|id| entry.config.instance(id)).transpose()?;
-    let previous = entry.deployment()?;
-    let cleaning_up = action == Action::Stop && (previous.error.is_some() || previous.active());
-    if !previous.installed && action != Action::Deploy && !cleaning_up {
+    let previous = store.catalog.latest(&entry)?;
+    let cleaning_up =
+        action == Action::Stop && previous.as_ref().is_some_and(|op| op.error.is_some());
+    if entry.phase != Phase::Installed && action != Action::Deploy && !cleaning_up {
         return Err(Error::Conflict("Deploy this cluster first".into()));
+    }
+    let plan = (target.is_none() && action != Action::Stop)
+        .then(|| {
+            machine::plan(
+                store,
+                &entry.config.hosts(),
+                (action.name(), &entry.config),
+                confirmation,
+            )
+        })
+        .transpose()?;
+    if previous.is_some_and(|op| op.status == "interrupted") {
+        recheck(&entry)?;
     }
     if let Some(i) = target.filter(|_| matches!(action, Action::Start | Action::Restart)) {
         core::check_release(&entry.bin())?;
@@ -523,11 +559,30 @@ pub fn run(
             )?;
         }
     }
-    perform(&entry, previous, action, id, |op| {
-        op.execute(store, action, target, confirmation)
+    perform(store, &entry, action, id, |op| {
+        if let Some(plan) = plan {
+            return op.deploy(plan);
+        }
+        if let Some(i) = target {
+            if action != Action::Stop {
+                // Repair a missed snapshot before stopping a running instance.
+                op.distribute(std::slice::from_ref(i))?;
+            }
+            if matches!(action, Action::Stop | Action::Restart) {
+                op.transition(i, false)?;
+            }
+            if action != Action::Stop {
+                op.start_instances(Some(i))?;
+            }
+        } else {
+            for i in entry.config.instances.iter().rev() {
+                op.transition(i, false)?;
+            }
+        }
+        Ok(())
     })?;
     drop(guard);
-    view(&store.get(name)?, true)
+    view(store, &store.get(name)?, true)
 }
 
 pub fn scale(
@@ -537,6 +592,13 @@ pub fn scale(
     confirmation: Option<&str>,
 ) -> Result<Value> {
     let (mut entry, guard) = store.exclusive(name)?;
+    if store
+        .catalog
+        .latest(&entry)?
+        .is_some_and(|op| op.status == "interrupted")
+    {
+        recheck(&entry)?;
+    }
     require_yama(&entry)?;
     let topology = core::topology(&entry)?;
     if !topology.initialized {
@@ -547,64 +609,43 @@ pub fn scale(
     // Offline external registrations still own their endpoints.
     let registered = topology.nodes.iter().map(|m| m.node.endpoint);
     let added = store.expand(&mut entry, layout, registered, confirmation)?;
-    perform(&entry, entry.deployment()?, Action::Scale, None, |op| {
-        op.step(Step::Targets)?;
-        store.refresh_targets()?;
+    perform(store, &entry, Action::Scale, None, |op| {
+        op.step("targets", None, || store.refresh_targets())?;
         op.distribute(&added)?;
         op.start_members(&added, &added)?;
-        core::wait_for(&entry, "new member heartbeats", |t| {
-            t.cluster_id == topology.cluster_id && added.iter().all(|i| t.joined(&entry, i))
+        op.step("heartbeats", None, || {
+            core::wait_for(&entry, "new member heartbeats", |t| {
+                t.cluster_id == topology.cluster_id && added.iter().all(|i| t.joined(&entry, i))
+            })
         })
     })?;
     drop(guard);
-    view(&entry, true)
+    view(store, &entry, true)
 }
 
 fn perform(
+    store: &Store,
     entry: &Entry,
-    mut previous: Deployment,
     action: Action,
     instance: Option<&str>,
     execute: impl FnOnce(&mut Operation) -> Result<()>,
 ) -> Result<()> {
-    if previous.active() {
-        previous.interrupt();
-        events::finish(entry, &previous);
-    }
     let mut op = Operation {
         entry,
-        progress: Deployment {
-            installed: previous.installed,
-            action: Some(action.name().to_owned()),
-            instance: instance.map(String::from),
-            started_at_ms: now_ms(),
-            ..Deployment::default()
-        },
+        store,
+        id: store.catalog.begin(&entry.config, action, instance)?,
+        step_no: 0,
     };
-    entry.save(&op.progress)?;
-    let result = execute(&mut op);
-    // A request for approval is a preview, not a failed deployment.
-    if matches!(&result, Err(Error::Confirmation { .. })) {
-        entry.save(&previous)?;
-        return result;
-    }
-    op.progress.finished_at_ms = Some(now_ms());
-    op.progress.error = result.as_ref().err().map(ToString::to_string);
-    if let Err(Error::Startup { output, .. }) = &result {
-        op.progress.output = Some(output.clone());
-    }
-    // Stopping partially started processes must not hide a failed deployment.
-    if action == Action::Stop && !previous.installed && result.is_ok() {
-        entry.save(&previous)?;
-    } else {
-        entry.save(&op.progress)?;
-    }
-    events::finish(entry, &op.progress);
-    result
+    execute(&mut op)?;
+    let install =
+        (action == Action::Deploy && entry.phase != Phase::Installed).then_some(&entry.config);
+    store.catalog.complete(&op.id, install)?;
+    events::finish(store, entry, &op.id);
+    Ok(())
 }
 
 pub fn require_yama(entry: &Entry) -> Result<()> {
-    if !entry.deployment()?.installed
+    if entry.phase != Phase::Installed
         || statuses(entry, &entry.config.instances[..1])[0].health != Health::Running
     {
         return Err(Error::Conflict("Deploy and start the cluster first".into()));

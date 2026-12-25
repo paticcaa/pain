@@ -168,7 +168,7 @@ td code, td .snowui-link { font: inherit; }
 .badge.success, .step-circle svg { color: var(--success); }
 .badge.warning { color: var(--warning); }
 .progress p { grid-column: 1; color: var(--ink-80); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.progress .secondary { grid-area: 1 / 2 / 3 / 3; }
+.progress .actions { grid-area: 1 / 2 / 3 / 3; overflow: visible; }
 .instances { position: relative; }
 .toolbar { background: var(--light); padding: 8px; border-radius: 16px; margin-bottom: 12px; gap: 8px; }
 .toolbar .picker { width: 152px; }
@@ -407,13 +407,21 @@ dd { overflow-wrap: anywhere; }
 .operation-head code { overflow-wrap: anywhere; }
 .operation-head small, .detail-body li code, .detail-body .link { margin-left: auto; white-space: nowrap; }
 .operation-time { display: block; margin-top: 8px; }
+.operation-reference { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.detail-body [data-action=back] { margin: 0 0 16px -8px; }
+.operation-row { display: flex; gap: 12px; align-items: center; min-height: 44px; position: relative; }
+.operation-row + .operation-row { border-top: 1px solid var(--line); }
+.operation-row:hover { background: var(--hover); }
+.operation-row .link { position: static; flex-direction: row-reverse; color: var(--ink-80); }
+.operation-row .link::after { content: ""; position: absolute; inset: 0; }
+.detail-body [data-action=earlier] { display: flex; margin: 16px auto 0; }
 .detail-body p.alert { margin: 24px 0; white-space: pre-wrap; }
 .detail-body p.alert svg { margin-top: 3px; }
 .failure { margin: 20px 0; padding: 12px 16px; border-radius: 8px; background: var(--hover); }
 .failure strong { color: var(--red); font-weight: 600; }
 .failure p { margin-top: 4px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .failure .snowui-accordion { margin-top: 8px; }
-.detail-body > h3, .detail-body .line { margin: 24px 0 8px; }
+.attempt > h3, .detail-body .line { margin: 24px 0 8px; }
 .detail-body .line { justify-content: start; gap: 8px; }
 .detail-body ol { padding: 0; }
 .detail-body li { min-height: 44px; padding: 8px 0; }
@@ -469,7 +477,13 @@ dd { overflow-wrap: anywhere; }
   .pool-row .muted { width: 100%; order: 1; }
   .progress { height: 104px; grid-template-rows: 44px 20px; gap: 4px 8px; padding: 0 16px; }
   .progress > div { gap: 0 8px; flex-wrap: wrap; }
-  .progress .secondary { grid-row: 1; padding-inline: 8px; }
+  .progress .actions { grid-row: 1; flex-wrap: nowrap; gap: 4px; }
+  .progress .secondary { padding-inline: 8px; }
+  .progress [data-action=history] { width: 36px; height: 36px; font-size: 0; gap: 0; }
+  .progress [data-action=history] .glyph { width: 20px; height: 20px; }
+  .operation-row { display: grid; grid-template-columns: 1fr auto; padding: 8px 0; gap: 0 8px; }
+  .operation-row .link { grid-column: 1 / -1; width: 100%; margin-left: 0; justify-content: space-between; padding: 0; }
+  .operation-row code { text-align: right; }
   .progress p { grid-column: 1 / -1; font-size: 12px; line-height: 18px; }
   .instances .panel-head { min-height: 24px; }
   .instances .panel-head > .actions { display: none; }
@@ -521,7 +535,6 @@ dd { overflow-wrap: anywhere; }
 }
 @media (max-width: 520px) {
   .partition-list { grid-template-columns: 1fr; }
-  .operation-time { display: none; }
   .log-actions { gap: 8px; }
   .log-actions [data-action=toggle] { padding-inline: 8px; }
   .page-title .actions > button { padding-inline: 8px; }

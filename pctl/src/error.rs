@@ -122,6 +122,21 @@ impl Error {
         }
     }
 
+    pub(crate) fn code(&self) -> &str {
+        match self {
+            Self::Machine { source, .. } | Self::Preparation { source, .. } => source.code(),
+            Self::Invalid(_) | Self::Alias { .. } => "invalid_argument",
+            Self::NotFound(_) => "not_found",
+            Self::Conflict(_) => "conflict",
+            Self::Core { code, .. } => code,
+            Self::Node { code, .. } => code.as_str(),
+            Self::Confirmation { .. } => "confirmation_required",
+            Self::Failed(_) | Self::Startup { .. } => "operation_failed",
+            Self::Io(_) => "io_error",
+            Self::Json(_) => "invalid_data",
+        }
+    }
+
     pub fn detail(&self) -> Value {
         if let Self::Machine {
             host,
@@ -139,18 +154,7 @@ impl Error {
             detail["machines"] = json!(machines);
             return detail;
         }
-        let code = match self {
-            Self::Invalid(_) | Self::Alias { .. } => "invalid_argument",
-            Self::NotFound(_) => "not_found",
-            Self::Conflict(_) => "conflict",
-            Self::Core { code, .. } => code,
-            Self::Node { code, .. } => code.as_str(),
-            Self::Confirmation { .. } => "confirmation_required",
-            Self::Failed(_) | Self::Startup { .. } => "operation_failed",
-            Self::Io(_) => "io_error",
-            _ => "invalid_data",
-        };
-        let mut detail = json!({"code": code, "message": self.to_string()});
+        let mut detail = json!({"code": self.code(), "message": self.to_string()});
         if let Self::Node { address, .. } = self {
             detail["daemon"] = json!(address);
         }

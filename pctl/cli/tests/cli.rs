@@ -401,14 +401,43 @@ fn missing_or_incompatible_core_fails_before_any_instance_starts() {
     assert_eq!(events.last().unwrap()["kind"], "create");
     let failures: Vec<_> = events.iter().filter(|e| e["level"] == "error").collect();
     assert_eq!(failures.len(), 2);
-    assert_eq!(failures[0]["operation"], failed["deployment"]);
-    assert_eq!(failures[0]["operation"]["action"], "deploy");
-    assert!(failures[0]["operation"]["finished_at_ms"].is_number());
+    let detail = |event: &Value| {
+        cat.ok(&[
+            "cluster",
+            "operation",
+            "dev",
+            event["operation_id"].as_str().unwrap(),
+        ])
+    };
+    assert_eq!(detail(failures[0]), failed["deployment"]);
+    assert_eq!(failures[0]["action"], "deploy");
+    assert_eq!(failures[0]["status"], "failed");
+    assert!(failures[0].get("operation").is_none());
     assert!(
-        failures[1]["operation"]["error"]
+        detail(failures[1])["error"]
             .as_str()
             .unwrap()
             .contains("pain-core.json")
+    );
+    let list = cat.ok(&["cluster", "operations", "dev", "--limit", "1"]);
+    assert_eq!(
+        list["operations"][0]["operation_id"],
+        failures[0]["operation_id"]
+    );
+    let cursor = list["next_cursor"].as_str().unwrap();
+    let older = cat.ok(&["cluster", "operations", "dev", "--cursor", cursor]);
+    assert_eq!(
+        older["operations"][0]["operation_id"],
+        failures[1]["operation_id"]
+    );
+    assert!(older["next_cursor"].is_null());
+    cat.fails(
+        &["cluster", "operations", "dev", "--limit", "0"],
+        "invalid_argument",
+    );
+    cat.fails(
+        &["cluster", "operations", "dev", "--cursor", "bad"],
+        "invalid_argument",
     );
     cat.ok(&["cluster", "show", "dev"]);
     assert_eq!(history, cat.ok(&["cluster", "events", "dev"]));

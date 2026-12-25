@@ -152,7 +152,7 @@ pub async fn show(State(app): State<Console>, Path(name): Path<String>) -> Reply
     if !ident(&name) {
         return invalid();
     }
-    app.call(move |store| lifecycle::view(&store.get(&name)?, true))
+    app.call(move |store| lifecycle::view(store, &store.get(&name)?, true))
         .await
 }
 
@@ -160,7 +160,37 @@ pub async fn events(State(app): State<Console>, Path(name): Path<String>) -> Rep
     if !ident(&name) {
         return invalid();
     }
-    app.call(move |store| events::list(&store.get(&name)?))
+    app.call(move |store| events::list(store, &store.get(&name)?))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    limit: Option<usize>,
+    cursor: Option<String>,
+}
+
+pub async fn operations(
+    State(app): State<Console>,
+    Path(name): Path<String>,
+    Query(page): Query<Page>,
+) -> Reply {
+    if !ident(&name) {
+        return invalid();
+    }
+    app.call(move |store| management::operations(store, &name, page.limit, page.cursor.as_deref()))
+        .await
+}
+
+pub async fn operation(
+    State(app): State<Console>,
+    Path((name, id)): Path<(String, String)>,
+) -> Reply {
+    if !ident(&name) {
+        return invalid();
+    }
+    app.call(move |store| management::operation(store, &name, &id))
         .await
 }
 

@@ -183,7 +183,7 @@ async function handleAction(el, {action, name, id}) {
     $('#query').focus({preventScroll:true});
     return;
   }
-  if (action === 'operation') return showDetails(el,current);
+  if (action === 'operation' || action === 'history') return showDetails(el,current);
   if (action === 'event') {
     const event = displayedEvents.find(item => item.id === Number(id));
     const trigger = el.matches('button') ? el : $('button',el);
