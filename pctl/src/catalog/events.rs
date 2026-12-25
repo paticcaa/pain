@@ -1,15 +1,57 @@
 //! Event numbers are allocated by updating the deployment row. Its write
 //! lock lasts until commit, so readers never checkpoint past an earlier batch.
 use super::{
-    Access, Catalog, Settings,
+    Access, Catalog, Settings, machines,
     sql::{Bind, Db, Row},
 };
 use crate::error::{Error, Result};
 use crate::events::{Event, Query};
-use crate::model::now_ms;
+use crate::model::{Node, now_ms};
 use serde_json::{Value, json};
 
 impl Catalog {
+    // A daemon can host Yama for several deployments. Drain its queue once,
+    // even while a deployment is pinned and not yet fully installed.
+    pub fn event_sources(&self) -> Result<Vec<Node>> {
+        self.read(|db| {
+            db.query(
+                "SELECT DISTINCT m.machine_id, m.host, m.pctl_port FROM instances i
+                 JOIN machines m ON i.machine_id=m.machine_id
+                 JOIN clusters c ON i.deployment_id=c.deployment_id
+                 WHERE i.role_name='yama' AND c.phase IN ('pinned', 'installed')",
+                &[],
+                machines::node,
+            )
+        })
+    }
+
+    // Do not take a write lock on idle catalogs just to advance a clock.
+    // Every expired deployment gets at most one short delete per sweep.
+    pub fn expire_events(&self, now: i64) -> Result<()> {
+        let cutoff = (now - Settings::load(&self.home)?.retention_ms()?).max(0);
+        let expired = self.read(|db| {
+            db.query(
+                "SELECT deployment_id, events_from_ms FROM clusters c WHERE c.phase <> 'deleting'
+                 AND EXISTS (SELECT 1 FROM events e WHERE e.deployment_id=c.deployment_id
+                    AND e.received_ms < CASE WHEN c.events_from_ms>? THEN c.events_from_ms ELSE ? END)",
+                &[&cutoff, &cutoff],
+                |row| Ok((row.get::<String>("deployment_id")?, row.get::<i64>("events_from_ms")?)),
+            )
+        })?;
+        for (deployment, previous) in expired {
+            self.transaction(Access::Events, |db| {
+                if previous < cutoff {
+                    db.exec(
+                        "UPDATE clusters SET events_from_ms=? WHERE deployment_id=? AND events_from_ms<?",
+                        &[&cutoff, &deployment, &cutoff],
+                    )?;
+                }
+                db.prune(&deployment, previous.max(cutoff))
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn observed(&self, deployment: &str) -> Result<String> {
         self.read(|db| {
             db.one(

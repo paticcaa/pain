@@ -136,7 +136,7 @@ pctl daemon stop
 
 **一台机器只运行一个 daemon**，供同一管理端的所有集群复用。每台机器固定一个普通 Linux 部署账号，无需 root。要在管理机上部署 Pain，勾选 **使用本机**。首次启动成功后，账号的本机私有目录 `~/deployment/pain/machine/owner.json` 保存机器 ID、管理端 ID、工作目录和监听地址。这里的 `~` 来自系统账号记录，不受 `HOME` 和 `PCTL_HOME` 影响。停止 daemon 或删除最后一个集群都会保留登记。不要跨机器共享或复制此目录。
 
-运行时，`daemon status` 返回 `role`（`daemon`）、`pid`、`url`、`healthy` 和两个 ID，停止后仍能查到这两个 ID。
+运行时，`daemon status` 返回 `role`（`daemon`）、`pid`、`url`、`healthy`、本机接收事件的 `otlp_endpoint` 和两个 ID，停止后仍能查到这两个 ID。
 
 - `machine_id` 标识这台机器。重启、升级和加入其他集群都沿用它。
 - `manager_id` 标识所属的管理目录，对应管理机上的 `PCTL_HOME/catalog-id.json`。更换 Web 地址不影响它。
@@ -233,6 +233,14 @@ pctl --json cluster show east
 [events]: ../images/rinne/cn/events.png
 
 Rinne 显示保留期内最新的 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。健康和心跳变化在查询集群状态时记录，两次查询之间的短暂变化可能无法捕获。
+
+### 节点事件采集
+
+运行 `pctl web start` 后，Rinne 在后台每秒主动拉取一次节点事件。关闭浏览器不影响采集。管理机和远程机器使用相同的 daemon 接口。纯远程部署无需在管理机启动 daemon，也无需从节点反向连接管理机。
+
+当前只拉取部署了 Yama 的机器。daemon 为 Yama 设置独立的本机 OTLP/HTTP 地址，关闭追踪也会设置。管控端已支持 `pain.member.offline` 和 `pain.member.online`，可用 `pctl --json cluster events dev --source yama` 查询。当前核心尚未发送这两类事件。查询集群状态时记录的变化仍归入 `pctl`。
+
+`pctl web stop` 暂停拉取和定期清理。CLI 仍可直接查询管理库。每台机器上的 daemon 为所有部署合计保留最多 1024 条待取事件。队满后拒收新事件，daemon 重启会清空队列。Rinne 重启后会取走队列中仍保留的记录。排障时查看节点的 `daemon/stdout.log` 和管理机的 `web/stdout.log`。若 daemon 重启时原 OTLP 端口被占用，已运行的 Yama 在下次启动时获取新地址。
 
 ### 查询事件
 
@@ -602,7 +610,7 @@ MySQL 示例中的 `root_cert_path` 指向管理机上的 CA 证书。PostgreSQL
 retention_days = 7
 ```
 
-默认保留最近 7 天，可设为 3、30、90 或其他正整数。一天按滚动的 24 小时计算，以 `received_ms` 为准。配置无效时返回错误，不清理数据。查询立即排除过期事件。每次追加事件时只清理该部署最早的至多 256 条过期记录。空闲部署的过期行会留到后续写入再回收。清理下界只前进，延长保留期不会恢复下界之前的记录。服务日志独立轮转。
+默认保留最近 7 天，可设为 3、30、90 或其他正整数。一天按滚动的 24 小时计算，以 `received_ms` 为准。配置无效时返回错误，不清理数据。查询立即排除过期事件。追加事件时清理当前部署的过期记录。Rinne 在启动时及运行期间每分钟也会清理过期记录，覆盖空闲部署。每次每个部署最多删除最早的 256 条过期记录。清理下界只前进，延长保留期不会恢复下界之前的记录。服务日志独立轮转。
 
 ## 版本与目录
 
@@ -651,7 +659,7 @@ $PCTL_HOME/
 
 管理端把部署文件放在 `clusters/<名称>/`。所有机器的实例目录都在本机 `nodes/<部署 ID>/` 下。管理机上的 daemon 核对配置后优先用硬链接复用已锁定的核心程序，跨文件系统时复制。远端 daemon 通过 HTTP 接收核心包。
 
-控制台的 HTTP 接口在 `pctl/web/src/api.rs`，CLI 入口在 `pctl/cli/src/main.rs`，共享操作在 `pctl/src/management.rs`。部署包校验在 `package.rs`，daemon 的 HTTP 接口在 `pctl/daemon/src/server.rs`，节点操作在 `node.rs`，事件记录在 `events.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，布局及端口分配在 `store.rs`，数据库事务和表结构在 `catalog/`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
+控制台的 HTTP 接口在 `pctl/web/src/api.rs`，CLI 入口在 `pctl/cli/src/main.rs`，共享操作在 `pctl/src/management.rs`。部署包校验在 `package.rs`，daemon 的 HTTP 接口在 `pctl/daemon/src/server.rs`，节点操作在 `node.rs`，事件记录在 `events.rs`，OTLP 接收和后台拉取分别在 `events/otlp.rs` 和 `events/relay.rs`，模板管理在 `template.rs`。角色参数的默认值、校验和合并在 `flags.rs`，在线读写和实例覆盖在 `runtime.rs`。Web 代码在 `pctl/web`，进程身份校验在 `process.rs`，布局及端口分配在 `store.rs`，数据库事务和表结构在 `catalog/`，启停顺序和风险判断在 `lifecycle.rs`，核心启动参数与 `sad` 协议在 `core.rs`。修改核心参数时先检查适配代码和 `management_api`，独立于 Web 版本和 CLI 的 `api_version`。
 
 ## JSON 接口与 AI agent
 

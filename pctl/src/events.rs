@@ -1,11 +1,14 @@
-//! Best-effort management events. Actions and their detailed results are
+//! Best-effort control-plane events. Actions and their detailed results are
 //! committed separately, so losing a notification cannot change the outcome.
+pub mod otlp;
 mod query;
+mod relay;
 
 use crate::error::{Error, Result};
 use crate::model::{Health, OperationDetail, TimedStep, now_ms, validate_name};
 use crate::store::{Entry, Store};
 pub use query::Query;
+pub use relay::collect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

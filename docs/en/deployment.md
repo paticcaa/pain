@@ -100,7 +100,7 @@ pctl daemon stop
 
 **Run one daemon per machine** under a fixed, unprivileged Linux account. All clusters managed together share that daemon. Choose the working directory and listening address before the first start. On success, the daemon records both IDs, its working directory and its address in `~/deployment/pain/machine/owner.json`. The path uses the account home from the system user database, independent of `HOME` and `PCTL_HOME`. Keep this directory private and local to the machine, even after stopping the daemon or deleting the last cluster.
 
-The running daemon reports `role` (`daemon`), `pid`, `url`, `healthy` and two IDs. You can still check both IDs with `daemon status` after a stop.
+The running daemon reports `role` (`daemon`), `pid`, `url`, `healthy`, the local `otlp_endpoint` and two IDs. You can still check both IDs with `daemon status` after a stop.
 
 - `machine_id` identifies the machine across restarts, upgrades and deployments.
 - `manager_id` identifies the management directory. Keep the manager's `PCTL_HOME/catalog-id.json` with the cluster configuration. Changing the console address preserves this ID.
@@ -248,6 +248,14 @@ Cluster 1   initialized=true   pools=1
 
 Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `error`. The end time is null while `running`. The final status is `succeeded`, `failed` or `interrupted`. Operations also record the configuration `revision` used for that attempt, the `action`, the target `instance` and any `error_code`. Details include `steps` in `step_no` order and any captured `output`.
 
+### Collect node events
+
+Start Rinne with `pctl web start`. It polls the node daemons in the background every second, even with the browser closed. The same API serves local and remote nodes. A remote-only cluster needs neither a daemon on the manager nor a connection from the nodes back to Rinne.
+
+Rinne currently polls machines assigned a Yama instance. Each daemon sets a dedicated loopback OTLP/HTTP endpoint for Yama, even with tracing disabled. The management package accepts `pain.member.offline` and `pain.member.online`. Query them with `pctl --json cluster events dev --source yama`. The current core does not yet emit these events. Changes detected during status queries still have source `pctl`.
+
+`pctl web stop` pauses collection and periodic cleanup. The CLI can still query the management database. Each daemon holds up to 1,024 pending events across all deployments. It rejects new events when full and loses the queue on restart. Rinne drains what remains when it starts again. Check `daemon/stdout.log` on the node and `web/stdout.log` on the manager for diagnostics. If the original OTLP port is unavailable when the daemon restarts, existing Yama processes pick up the new endpoint on their next start.
+
 ### Query events
 
 Rinne shows up to 500 recent events. Use the CLI to read the full retention window on the manager, even when Rinne, the daemons and Yama are offline. The last two examples use non-null values from a previous successful response.
@@ -339,7 +347,7 @@ Add the following section to `$PCTL_HOME/pctl.toml` on the manager. It can be th
 retention_days = 7
 ```
 
-The default is seven rolling 24-hour periods. Use a positive integer such as 3, 30 or 90. Retention uses `received_ms`. Invalid settings report an error and prevent cleanup. Queries exclude expired rows immediately. Each append removes up to 256 of the deployment's oldest expired rows. Idle deployments reclaim rows on subsequent writes. Extending retention cannot restore data below the cleanup boundary. Service logs rotate independently.
+The default is seven rolling 24-hour periods. Use a positive integer such as 3, 30 or 90. Retention uses `received_ms`. Invalid settings report an error and prevent cleanup. Queries exclude expired rows immediately. Each append cleans up the current deployment. Rinne also checks for expired rows at startup and every minute, including on idle deployments. Each pass removes up to 256 of the oldest expired rows per deployment. Extending retention cannot restore data below the cleanup boundary. Service logs rotate independently.
 
 An interrupted command may already have taken effect on a worker. Only a new owner of the deployment lock can mark an unfinished attempt and its active step as `interrupted`. No command is replayed automatically. Check process IDs, membership, heartbeats and pools with `pctl --json cluster show dev`. After fixing the cause, retry an incomplete first deployment with `pctl cluster deploy dev`. For an interrupted expansion with a committed layout, `pctl cluster start dev` starts missing instances while preserving running processes.
 

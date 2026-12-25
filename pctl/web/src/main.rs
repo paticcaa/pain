@@ -178,7 +178,7 @@ fn serve(listener: TcpListener, store: Store, monitoring: bool) -> std::io::Resu
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), local_origin))
         .with_state(app);
-    pctl_control::http::serve(listener, router)
+    pctl_control::http::serve([(listener, router)])
 }
 
 #[derive(Parser)]
@@ -211,6 +211,7 @@ fn execute(cli: Cli) -> Result<Value> {
             let service::Service::Web { monitoring } = settings.service else {
                 unreachable!()
             };
+            pctl_control::events::collect(&store)?;
             serve(listener, store, monitoring)?;
             Ok(Value::Null)
         }

@@ -193,7 +193,9 @@ fn contract(url_file: Option<PathBuf>) {
     let other = load("demo").config;
     assert!((saved == a && other == b2) || (saved == a2 && other == b));
 
+    assert!(db.event_sources().unwrap().is_empty());
     db.pin(&saved, &release).unwrap();
+    assert_eq!(db.event_sources().unwrap(), [saved.machines[0].clone()]);
     let deploy = db.begin(&saved, Action::Deploy, None).unwrap();
     db.start_step(&deploy, 1, "health", None).unwrap();
     db.end_step(&deploy, 1, None).unwrap();
@@ -217,11 +219,13 @@ fn contract(url_file: Option<PathBuf>) {
     let scaled = operations(&db, &updated.config, &other.deployment_id);
     event_history(&db, &scaled, &other, &deploy);
     assert_eq!(load("Demo").config, scaled);
+    assert_eq!(db.event_sources().unwrap(), [scaled.machines[0].clone()]);
     for config in [&scaled, &other] {
         db.transition(config, Phase::Deleting).unwrap();
         db.remove(config).unwrap();
     }
     assert!(db.names().unwrap().is_empty());
+    assert!(db.event_sources().unwrap().is_empty());
     for table in ["operations", "operation_steps", "events"] {
         assert!(
             db.read(|sql| sql.one(
@@ -454,6 +458,9 @@ fn retention(db: &Catalog, config: &Cluster) {
     assert_eq!(retained["from_ms"], NOW + 1);
     assert_eq!(retained["events"].as_array().unwrap().len(), 1);
     assert_eq!(retained["events"][0]["id"], "513");
+    // The sweep finishes an earlier bounded delete even after extending retention.
+    db.expire_events(now).unwrap();
+    assert_eq!(count(), 1);
     post(now, 90, &[event()]);
     assert_eq!(count(), 2);
     db.write(|sql| sql.exec("DELETE FROM events WHERE deployment_id=?", &[key]))

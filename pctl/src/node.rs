@@ -1,7 +1,7 @@
 //! The coordinator owns topology and membership. Each pctl worker handles only
 //! its own processes, under a separate directory for each deployment.
 use crate::error::{Error, Result};
-use crate::model::{Cluster, Instance, Status, validate_name};
+use crate::model::{Cluster, Instance, Node, Status, validate_name};
 use crate::store::{Entry, Store, ensure_directory, lock};
 use crate::{core, lifecycle, package, process};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Seek;
+use std::net::SocketAddrV4;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -65,7 +67,7 @@ pub(crate) fn http(timeout: u64) -> ureq::Agent {
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_connect(Some(Duration::from_secs(timeout.min(3))))
         .timeout_global(Some(Duration::from_secs(timeout)))
         .build()
         .into()
@@ -82,22 +84,64 @@ pub(crate) fn call(entry: &Entry, index: usize, op: Operation) -> Result<Value> 
         Operation::Start { .. } | Operation::Stop { .. } => 45,
         _ => 10,
     };
-    let agent = http(timeout);
+    post(
+        &http(timeout),
+        addr,
+        &manager,
+        machine,
+        Request::Node(key, op),
+    )
+}
+
+enum Request<'a> {
+    Node(&'a str, Operation),
+    Drain,
+}
+
+pub(crate) fn drain(
+    agent: &ureq::Agent,
+    home: &Path,
+    manager: &str,
+    target: &Node,
+) -> Result<Value> {
+    let addr = crate::machine::endpoint(home, target, manager)?;
+    let machine = &target.machine_id;
+    let mut data = post(agent, addr, manager, machine, Request::Drain)?;
+    if data["machine_id"] != *machine || data["manager_id"] != manager {
+        return Err(Error::Conflict(format!(
+            "Unexpected event source at {addr}"
+        )));
+    }
+    Ok(data["events"].take())
+}
+
+fn post(
+    agent: &ureq::Agent,
+    addr: SocketAddrV4,
+    manager: &str,
+    machine: &str,
+    request: Request<'_>,
+) -> Result<Value> {
     let req = |path: &str| {
         agent
-            .post(format!("http://{addr}/api/v1/nodes/{key}/{path}"))
-            .header("X-Pctl-Manager-Id", &manager)
+            .post(format!("http://{addr}/api/v1/nodes/{path}"))
+            .header("X-Pctl-Manager-Id", manager)
             .header("X-Pctl-Machine-Id", machine)
             .header("X-Pctl", "1")
     };
+    let limit = match request {
+        Request::Drain => 256 * 1024,
+        Request::Node(..) => 4 * 1024 * 1024,
+    };
     let failure = |err: ureq::Error| Error::Failed(format!("pctl-daemon {addr}: {err}"));
-    let mut response = match op {
-        Operation::Install(file) => req("core")
+    let mut response = match request {
+        Request::Drain => req("events/drain").send_empty(),
+        Request::Node(key, Operation::Install(file)) => req(&format!("{key}/core"))
             .header("Content-Type", "application/octet-stream")
             .send(&file),
-        op => {
+        Request::Node(key, op) => {
             let body = serde_json::to_vec(&op)?;
-            req("action")
+            req(&format!("{key}/action"))
                 .header("Content-Type", "application/json")
                 .send(&body[..])
         }
@@ -111,7 +155,7 @@ pub(crate) fn call(entry: &Entry, index: usize, op: Operation) -> Result<Value> 
     let bytes = response
         .body_mut()
         .with_config()
-        .limit(4 * 1024 * 1024)
+        .limit(limit)
         .read_to_vec()
         .map_err(failure)?;
     let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| {

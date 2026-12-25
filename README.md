@@ -352,8 +352,11 @@ For [event queries](docs/en/deployment.md#query-events), read `data.next_cursor`
 for the next poll. Check for `api_version` 2 and keep event IDs as strings.
 The management host keeps pinned binaries under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
-processes, data and logs under `nodes/<deployment_id>/` in its own home. `pctl web stop` only stops
-the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop
+processes, data and logs under `nodes/<deployment_id>/` in its own home. Rinne polls daemons
+on machines running Yama for control-plane events, even with the browser closed.
+The receiver is ready for member events. The current core does not yet emit them.
+`pctl web stop` stops the console, node event collection and periodic cleanup.
+The CLI can still query stored events. Use `pctl daemon start` and `pctl daemon stop` to run or stop
 the daemon independently. Install the management package with `./z.py install management` or the
 core with `./z.py install core`. Each cluster keeps the core binaries from its first
 deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
