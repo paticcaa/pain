@@ -1,8 +1,7 @@
 //! The same role definitions drive template editing, startup argv and live
 //! updates. Never accept arbitrary command-line switches, paths or endpoints.
 use crate::error::{Error, Result};
-use crate::model::{Instance, Role};
-use crate::store::{Entry, read_json};
+use crate::model::Role;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -115,7 +114,7 @@ pub fn catalog() -> BTreeMap<Role, Vec<Spec>> {
         .into()
 }
 
-fn validate_values(role: Role, values: &Values, runtime: bool) -> Result<()> {
+pub(crate) fn validate_values(role: Role, values: &Values, runtime: bool) -> Result<()> {
     let specs = specs(role);
     for (name, value) in values {
         let spec = specs
@@ -125,16 +124,6 @@ fn validate_values(role: Role, values: &Values, runtime: bool) -> Result<()> {
         spec.validate(value)?;
     }
     Ok(())
-}
-
-pub fn instance_values(entry: &Entry, instance: &Instance) -> Result<Values> {
-    let path = entry.work(instance).join("flags.json");
-    if path.is_symlink() {
-        return Err(Error::Invalid("Unexpected instance flag file link".into()));
-    }
-    let flags = read_json(&path)?.unwrap_or_default();
-    validate_values(instance.role, &flags, true)?;
-    Ok(flags)
 }
 
 pub fn parse(input: &str) -> Result<RoleFlags> {

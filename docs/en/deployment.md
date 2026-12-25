@@ -127,7 +127,7 @@ If preparation fails, select **Errors only** to filter the list. Click a reason 
 pctl --json machine prepare --machine 10.0.0.11 --machine '10.0.0.12-14:8080' --machine 'node[01-03]:8181'
 ```
 
-The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready`, `error` and the optional `issue` in `error.machines` and retry just the failed addresses. Each successful row includes `machine_id`. The manager records the ID, one fixed IPv4 address per machine, the agent port and the preparation time in `PCTL_HOME/machines/<IPv4>/prepared.json`. Reuse the same mode and port for that address.
+The manager validates the list before contacting workers. Results appear in input order under `data.machines`. On partial failure, the command exits with a nonzero status. Check `ready`, `error` and the optional `issue` in `error.machines` and retry just the failed addresses. Each successful row includes `machine_id`. The manager records the ID, one fixed IPv4 address per machine, the agent port and the preparation time in the `machines` table. Reuse the same mode and port for that address.
 
 If a port is in use (`occupied`), verify the address and the listening service. For an unverified daemon (`identity`), a different manager (`owner`) or an installation directory that cannot be reused (`directory`), preserve the deployment and check the account, manager and directory. For a registration conflict (`registered`), retry with the registered settings.
 
@@ -140,7 +140,7 @@ To start an agent manually, read `data.manager_id` from `pctl --json daemon star
 ./pctl-daemon --home "$PWD" --json status
 ```
 
-The management catalog keeps cluster definitions in `$PCTL_HOME/clusters/<name>/`. Schema 4 binds each machine to its ID. All daemons use `nodes/<deployment_id>/` for the local copy of the configuration, executables and instance directories. On the management host, the daemon verifies the saved configuration and hard-links pinned files when possible. Remote daemons receive the package over HTTP.
+The management database stores the cluster definition, machine order and port reservations. Each daemon keeps a committed schema 5 snapshot in `nodes/<deployment_id>/cluster.json` alongside its executables and instance directories. On the management host, the daemon verifies the saved configuration and hard-links pinned files when possible. Remote daemons receive the package over HTTP.
 
 Each daemon stores both IDs and its address in `daemon/settings.json`. It checks both IDs on every node operation. If a different machine takes over an IP, the manager refuses to overwrite the original registration. Stopping a daemon leaves its Pain processes running. Their status becomes `unknown`, and logs and runtime settings are unavailable until the daemon returns. Restart it with the same home. For an automatic installation, run `./pctl-daemon --home "$PWD" --json status` inside `~/deployment/pain/machine/agent/`. Replace `status` with `stop` or `start` as needed.
 
@@ -273,13 +273,35 @@ pctl instance flags asura-1 --cluster dev --set pain_asura_log_level=warn --pers
 
 To remove the override, set the flag back to `role_value` with `--persist`.
 
+## Management database
+
+The CLI and Rinne on a single management host share one directory and one database. On first use, bundled SQLite creates `$PCTL_HOME/pctl.sqlite3` with WAL and foreign keys enabled. Use a local filesystem. Remote workers do not need database credentials.
+
+To use MySQL 8.0.16 or later or PostgreSQL, provision a dedicated empty database with permission to create tables and read and write rows. Before first use, put the following settings in `$PCTL_HOME/pctl.toml` on the management host.
+
+```toml
+[database]
+url_file = "manager-db.url"
+```
+
+Relative paths start at `PCTL_HOME`. The management account must own the regular file `manager-db.url` with mode `0600`. Store one URL in it. Replace the example user, password and host, and percent-encode special characters.
+
+- `mysql://pctl:password@db.example.com:3306/pain?root_cert_path=/etc/pain/mysql-ca.pem`
+- `postgresql://pctl:password@db.example.com:5432/pain?sslmode=require`
+
+The MySQL example uses a CA certificate at `root_cert_path` on the manager. The PostgreSQL example verifies the server against the bundled public roots.
+
+Run `pctl --json cluster list` to check the connection. A new catalog returns an empty list. Use one management host per database. Keep the database, `catalog-id.json` and the management directory together. If the database goes missing or the ID does not match, restore the original database and directory. Connection errors never trigger a fallback to SQLite. File-based catalogs require a separate migration, which is outside this release.
+
+The database holds machine registrations, cluster numbers, layouts, ports, templates, persistent flags, package metadata and pinned versions. Preparation commits each machine independently. Configuration changes reserve ports in the same transaction. Stopped deployments retain their ports. Deletion releases names and ports and retains the machines. Each edit, expansion or persistent flag change increments `revision`. Temporary flag changes affect only the live process. The latest operation and recent events remain in `clusters/<name>/deployment.json` and `events.json`.
+
 ## Data and recovery
 
 pctl uses `~/deployment/pain` by default. Choose a different directory with `PCTL_HOME` or `--home` before starting the daemon for the first time. Use the registered directory for all subsequent commands.
 
 **Keep the original Yama catalog.** Yama persists the cluster number, member IDs, initialization state, pool plans and allocation counters in its instance's `data/` directory. A restart changes the heartbeat session. Wait for new heartbeats and Raft leaders before accessing the pools. If the catalog is missing, restore it along with the corresponding Asura state. A stand-alone Yama needs `--pain_yama_cluster_id` on every start and `--pain_yama_create_if_missing` only on first deployment.
 
-pctl reserves a positive 32-bit cluster number in `PCTL_HOME/cluster-sequence.json` when it creates or copies a cluster. Keep the sequence file even after deleting a cluster. Separate managers have independent number spaces. Coordinate numbers across deployments that need to recognize each other's IDs. Schema 3 configurations and the new wire and disk formats require a coordinated upgrade. The current release has no in-place migration from UUID-based metadata.
+pctl reserves a positive 32-bit cluster number in a separate database transaction for each new or copied cluster. A failed creation may skip a number. Deletion never recycles it. Keep the original sequence when restoring a catalog. Independent managers have separate number spaces. Coordinate numbers across deployments that need to recognize each other's IDs.
 
 Oni's default `memory://` store loses data on shutdown. With `local://data`, it validates each record's ID and owner and reopens existing replicas as sealed. A repeated create for the same ID and server preserves the payload. Deleting a cluster removes its configuration, binaries, logs and data.
 

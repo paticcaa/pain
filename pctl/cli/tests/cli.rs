@@ -63,6 +63,10 @@ impl Catalog {
         result["error"].take()
     }
 
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.home.path().join("pctl.sqlite3")).unwrap()
+    }
+
     fn draft(&self) -> Value {
         self.ok(&["cluster", "create", "dev", "--machine", &self.host])
     }
@@ -97,18 +101,20 @@ fn cluster_ids_survive_edits_and_are_not_recycled() {
         cat.ok(&["cluster", "delete", name, "--confirm", name]);
     }
     assert!(cat.draft()["config"]["cluster_id"].as_u64().unwrap() > copied);
-    let sequence = cat.home.path().join("cluster-sequence.json");
-    std::fs::write(&sequence, "0").unwrap();
+    let db = cat.database();
+    db.execute("UPDATE catalog SET last_cluster_id=0", [])
+        .unwrap();
     cat.fails(&["cluster", "copy", "dev", "stale"], "operation_failed");
-    std::fs::remove_file(&sequence).unwrap();
-    cat.fails(&["cluster", "copy", "dev", "missing"], "operation_failed");
-    std::fs::write(&sequence, u32::MAX.to_string()).unwrap();
+    db.execute("UPDATE catalog SET last_cluster_id=4294967295", [])
+        .unwrap();
     let exhausted = cat.fails(&["cluster", "copy", "dev", "full"], "conflict");
     assert_eq!(exhausted["status"], 20009);
-    assert_eq!(
-        std::fs::read_to_string(sequence).unwrap(),
-        u32::MAX.to_string()
-    );
+    let last: u32 = db
+        .query_row("SELECT last_cluster_id FROM catalog", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(last, u32::MAX);
+    db.execute("DELETE FROM catalog", []).unwrap();
+    cat.fails(&["cluster", "copy", "dev", "missing"], "conflict");
 }
 
 #[test]
@@ -258,9 +264,9 @@ fn machines_reserve_endpoints_and_copies_preserve_role_placement() {
 fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
     let cat = Catalog::new();
     let draft = cat.draft();
-    let path = cat.home.path().join("clusters/dev/cluster.toml");
-    let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(draft["config"]["schema"], 4);
+    assert!(!cat.home.path().join("clusters/dev/cluster.toml").exists());
+    assert_eq!(draft["config"]["schema"], 5);
+    assert_eq!(draft["config"]["revision"], 1);
     assert_eq!(draft["config"]["machines"][0]["host"], cat.host);
     assert_eq!(
         draft["config"]["machines"][0]["machine_id"],
@@ -273,7 +279,7 @@ fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
         "machine",
         "machine_id",
     ] {
-        let mut incomplete = config.clone();
+        let mut incomplete = draft["config"].clone();
         if matches!(key, "machine" | "machine_id") {
             let table = if key == "machine" {
                 "instances"
@@ -281,16 +287,13 @@ fn cluster_config_requires_a_deployment_id_and_explicit_placement() {
                 "machines"
             };
             incomplete[table].as_array_mut().unwrap()[0]
-                .as_table_mut()
+                .as_object_mut()
                 .unwrap()
                 .remove(key);
         } else {
-            incomplete.remove(key);
+            incomplete.as_object_mut().unwrap().remove(key);
         }
-        let text = toml::to_string_pretty(&incomplete).unwrap();
-        fs::write(&path, &text).unwrap();
-        cat.fails(&["cluster", "show", "dev"], "invalid_data");
-        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(serde_json::from_value::<pctl_control::model::Cluster>(incomplete).is_err());
     }
 }
 
@@ -465,15 +468,17 @@ fn delete_requires_an_exact_confirmation_and_only_removes_the_target() {
 }
 
 #[test]
-fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
+fn invalid_layout_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
     let cat = Catalog::new();
     cat.draft();
     cat.ok(&["cluster", "copy", "dev", "future"]);
-    let config = cat.home.path().join("clusters/future/cluster.toml");
-    let content = fs::read_to_string(&config)
-        .unwrap()
-        .replace("schema = 4", "schema = 99");
-    fs::write(config, content).unwrap();
+    cat.database()
+        .execute(
+            "UPDATE instances SET instance_id='invalid' WHERE instance_id='yama-1'
+        AND deployment_id=(SELECT deployment_id FROM clusters WHERE name='future')",
+            [],
+        )
+        .unwrap();
     let list = cat.ok(&["cluster", "list"]);
     assert_eq!(list["clusters"][0]["name"], "dev");
     assert_eq!(list["unavailable"][0]["name"], "future");
@@ -494,7 +499,7 @@ fn unknown_schema_or_symlink_cannot_hide_or_modify_a_valid_cluster() {
         &["cluster", "delete", "dev", "--confirm", "dev"],
         "invalid_argument",
     );
-    assert!(cat.home.path().join("clusters/dev/cluster.toml").exists());
+    assert!(cat.home.path().join("clusters/dev").is_dir());
 }
 
 #[test]
@@ -510,9 +515,9 @@ fn instance_logs_only_expose_permitted_files() {
         .join("nodes")
         .join(draft["config"]["deployment_id"].as_str().unwrap());
     fs::create_dir_all(&node).unwrap();
-    fs::copy(
-        cat.home.path().join("clusters/dev/cluster.toml"),
-        node.join("cluster.toml"),
+    fs::write(
+        node.join("cluster.json"),
+        serde_json::to_vec(&draft["config"]).unwrap(),
     )
     .unwrap();
     assert_eq!(cat.ok(&logs)["text"], "");

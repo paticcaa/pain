@@ -2,7 +2,7 @@
 use crate::error::{Error, Result};
 use crate::model::default_ip;
 use crate::service::{self, Action, Identity, Service, Settings};
-use crate::store::{Store, new_id, read_json, write_json};
+use crate::store::{Store, new_id, read_json};
 use clap::Args;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
@@ -57,26 +57,6 @@ pub fn manager_id(home: &Path) -> Result<String> {
     Ok(id)
 }
 
-// A remote-only deployment needs a durable catalog ID, but no local daemon.
-pub fn catalog(store: &Store) -> Result<String> {
-    let lock = std::fs::File::open(&store.home)?;
-    lock.lock()?;
-    init_catalog(store)
-}
-
-fn init_catalog(store: &Store) -> Result<String> {
-    let home = &store.home;
-    check_catalog(home)?;
-    let path = home.join("catalog-id.json");
-    if !path.try_exists()?
-        && store.names()?.is_empty()
-        && !crate::machine::has_registrations(store, false)?
-    {
-        write_json(&path, &new_id()?)?;
-    }
-    manager_id(home)
-}
-
 pub fn validate_id(id: &str) -> Result<()> {
     if id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
@@ -109,7 +89,8 @@ impl service::Start for Start {
                 validate_id(&id.machine_id)?;
                 id.machine_id.clone()
             }
-            None if crate::machine::has_registrations(store, true)?
+            None if (home.join("catalog-id.json").try_exists()?
+                && store.catalog.has_local()?)
                 || home.join("nodes").try_exists()? =>
             {
                 return Err(Error::Conflict(
@@ -129,7 +110,9 @@ impl service::Start for Start {
             if catalog
                 || home.join("web/settings.json").try_exists()?
                 || home.join("machines").try_exists()?
-                || !store.names()?.is_empty()
+                || home.join("pctl.sqlite3").try_exists()?
+                || home.join("pctl.toml").try_exists()?
+                || std::fs::read_dir(store.directory())?.next().is_some()
                 || previous.is_some_and(|p| p.manager_id != id)
             {
                 return Err(Error::Conflict(
@@ -153,7 +136,7 @@ impl service::Start for Start {
                     SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr()?.port())
                 }
             };
-            (init_catalog(store)?, listen)
+            (store.catalog.manager()?, listen)
         };
         Ok(Settings {
             listen,

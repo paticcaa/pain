@@ -3,7 +3,7 @@
 use crate::core::{self, BINARIES, MANIFEST};
 use crate::error::{Error, Result};
 use crate::model::Package;
-use crate::store::{Store, ensure_directory, read_json, write_json};
+use crate::store::{Store, ensure_directory};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -16,7 +16,6 @@ use std::process::{Command, Stdio};
 pub const MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 3 * 1024 * 1024 * 1024;
 const MAX_METADATA: u64 = 64 * 1024;
-const METADATA: &str = "package.json";
 
 pub fn validate_id(id: &str) -> Result<()> {
     if id.len() != 64
@@ -38,7 +37,7 @@ fn directory(store: &Store, id: &str) -> Result<PathBuf> {
     if packages.is_symlink() || dir.is_symlink() || !dir.is_dir() {
         return Err(Error::NotFound(format!("Unknown package: {id}")));
     }
-    for file in BINARIES.into_iter().chain([MANIFEST, METADATA]) {
+    for file in BINARIES.into_iter().chain([MANIFEST]) {
         if dir.join(file).is_symlink() {
             return Err(Error::Invalid("Unexpected link in package".into()));
         }
@@ -48,8 +47,7 @@ fn directory(store: &Store, id: &str) -> Result<PathBuf> {
 
 pub fn get(store: &Store, id: &str) -> Result<Package> {
     let dir = directory(store, id)?;
-    let package: Package = read_json(&dir.join(METADATA))?
-        .ok_or_else(|| Error::NotFound(format!("Missing package metadata: {id}")))?;
+    let package = store.catalog.package(id)?;
     if package.id != id || package.release != core::check_release(&dir)? {
         return Err(Error::Conflict(format!("Package metadata changed: {id}")));
     }
@@ -64,23 +62,7 @@ pub fn source(store: &Store, package: &Package) -> Result<PathBuf> {
 }
 
 pub fn list(store: &Store) -> Result<Vec<Package>> {
-    let root = store.home.join("packages");
-    if !root.try_exists()? {
-        return Ok(Vec::new());
-    }
-    ensure_directory(&root)?;
-    let mut packages = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if let Some(id) = entry.file_name().to_str()
-            && validate_id(id).is_ok()
-            && let Ok(package) = get(store, id)
-        {
-            packages.push(package);
-        }
-    }
-    packages.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    Ok(packages)
+    store.catalog.packages()
 }
 
 // Hash the compressed bytes in the same pass as decompression. Only the
@@ -198,6 +180,7 @@ pub fn import(store: &Store, name: &str, input: impl Read) -> Result<Package> {
     {
         return Err(Error::Invalid("Invalid package filename".into()));
     }
+    store.catalog.manager()?;
     let root = store.home.join("packages");
     ensure_directory(&root)?;
     let stage = tempfile::tempdir_in(&root)?;
@@ -219,13 +202,17 @@ pub fn import(store: &Store, name: &str, input: impl Read) -> Result<Package> {
         name: name.to_owned(),
         release,
     };
-    write_json(&stage.path().join(METADATA), &package)?;
+    let guard = File::open(&root)?;
+    guard.lock()?;
     let dest = root.join(&package.id);
-    match fs::rename(stage.path(), &dest) {
-        Ok(()) => Ok(package),
-        Err(_) if dest.try_exists()? => get(store, &package.id),
-        Err(e) => Err(e.into()),
+    if dest.try_exists()? {
+        if core::check_release(&directory(store, &package.id)?)? != package.release {
+            return Err(Error::Conflict("The package manifest changed".into()));
+        }
+    } else {
+        fs::rename(stage.path(), &dest)?;
     }
+    store.catalog.publish(package)
 }
 
 // Keep the archive private until the transport has exited successfully. In

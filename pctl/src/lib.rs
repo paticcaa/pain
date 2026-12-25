@@ -1,5 +1,6 @@
 //! Shared management and node operations. No console assets or frontend build.
 pub mod agent;
+mod catalog;
 pub mod command;
 pub mod core;
 pub mod daemon;

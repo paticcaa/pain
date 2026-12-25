@@ -29,7 +29,10 @@ http-body-util = "0.1"
 tokio.workspace = true
 flate2 = "1"
 libc = "0.2"
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }
+postgres = "0.19"
 prost = "0.14"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
@@ -37,6 +40,7 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 toml = "0.8"
 thiserror = "2"
+tokio-postgres-rustls = { version = "0.14", features = ["ring", "webpki-roots"] }
 ureq = { version = "3", default-features = false }
 
 [build-dependencies]

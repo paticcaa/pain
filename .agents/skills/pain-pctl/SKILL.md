@@ -7,6 +7,10 @@ description: 使用 pctl 管理单机或多机 Pain 集群和 Web 控制台，�
 
 使用用户指定的 pctl 或仓库根目录的 `./output/bin/pctl`。以下以 `pctl` 表示该程序。完整管理包包含同一目录下的 `pctl`、`rinne` 和 `pctl-daemon`。远端仅需 `pctl-daemon`。使用已有的 `PCTL_HOME` 和 `PCTL_CORE_DIR`，不要猜测其他工作目录。需要编译安装时按仓库的 pain-build 流程操作。
 
+## 管理数据库
+
+CLI 和 Rinne 共用管理机的 `PCTL_HOME`，默认数据库为 `$PCTL_HOME/pctl.sqlite3`。MySQL 或 PostgreSQL 使用 `pctl.toml` 中的 `[database] url_file` 指向连接文件。相对路径从管理目录解析。文件须由管理账号持有，权限为 `0600`。不要向用户展示连接串或把它放进命令、进程环境和日志。使用 `pctl --json cluster list` 核实当前库。发现旧格式、丢库、连接错误或管理端 ID 不匹配时保留现场，恢复对应管理库和目录。禁止用新库接管已登记机器。详见[管理数据库](../../../docs/cn/deployment.md#管理数据库)。
+
 ## 识别环境和目标
 
 在创建集群的管理端用只读命令确认版本、集群名称和实际状态。Rinne 与 CLI 共享管控库，各自通过 HTTP 直接调用目标机器的 daemon。使用 CLI 时无需启动 Web。只选远程机器时，管理机无需启动本机 daemon。准备机器、创建或修改草稿、部署、集群启动或扩容时会按需启动本机 daemon，复用归属正确且构建一致的远程 Agent。首次安装、启动已停止的 Agent 或检查升级时需要免密 SSH，所用账号需要能登录目标 IP。无需用户在每台机器上手动安装。
@@ -62,7 +66,7 @@ pctl --json cluster show dev
 
 每台机器固定一个 Linux 部署账号和一个服务 IPv4 地址，所有集群复用同一个 daemon。系统账号主目录下的 `~/deployment/pain/machine/owner.json` 在停机后保留归属，自动安装目录为同级的 `agent/`。同一网络命名空间内不能跨账号同时运行两个 daemon。遇到冲突时核对原账号、管理端、目录和监听地址，不要换账号、目录或端口重装。
 
-在管理机执行 `pctl --json daemon status`。在远端自动安装目录 `~/deployment/pain/machine/agent/` 执行 `./pctl-daemon --home "$PWD" --json status`。本机与远端都应返回 `role=daemon`，运行时核对 `healthy`，停机后仍可核对 `machine_id` 和 `manager_id`。前者应与管理机上 `PCTL_HOME/machines/<IPv4>/prepared.json` 中的机器 ID 相符，后者应与 `PCTL_HOME/catalog-id.json` 相符。停止任意 daemon 后，该机已有核心进程继续运行，状态显示 `unknown`。按原目录重启 daemon 后再操作。集群配置在管理端的 `clusters/<名称>/`，各机的实例目录均在 `nodes/<deployment_id>/`，诊断时用 `cluster show` 返回的实例 `directory`。
+在管理机执行 `pctl --json daemon status`。在远端自动安装目录 `~/deployment/pain/machine/agent/` 执行 `./pctl-daemon --home "$PWD" --json status`。本机与远端都应返回 `role=daemon`，运行时核对 `healthy`，停机后仍可核对 `machine_id` 和 `manager_id`。前者应与 `cluster show` 返回的 `config.machines[].machine_id` 或准备结果相符，后者应与管理目录的 `catalog-id.json` 相符。停止任意 daemon 后，该机已有核心进程继续运行，状态显示 `unknown`。按原目录重启 daemon 后再操作。配置及持久参数在管理库中，最近操作和事件在管理端的 `clusters/<名称>/`，各机在 `nodes/<deployment_id>/cluster.json` 缓存已提交的配置。诊断时用 `cluster show` 返回的实例 `directory`。
 
 扩容前确认 Yama 正常、集群已初始化，先核对原有实例数和机器顺序。需要加机器时依次传入原有和新增的 `--machine`，用 `--place` 和 `--port` 指定新增实例位置与端口。只启动新增实例，已有 Pool 保留原放置方案。完成后核对原 `cluster_id`、各机已有 PID、Pool 和新成员心跳。失败时先检查配置是否已保存，避免再次增加总数。详见[部署指南](../../../docs/cn/deployment.md)。
 
@@ -70,7 +74,7 @@ pctl --json cluster show dev
 
 - 加盘后用 `cluster show` 核对受管 Oni 的 `membership.node.disks` 与 `membership.reported_disks`。外部 Oni 在 `external_members` 中按 `node.role = "oni"` 和返回的 `node.id` 查找。Oni 仅在内存中模拟盘号，重启后需重新添加。登记和上报均不表示已接入真实设备。
 
-- 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理端的 cluster-sequence.json 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
+- 使用 `instance stop`、`instance restart`、`cluster stop` 或 `cluster delete` 前核实目标和影响。检查集群和目标实例的 `stop_warning`。Yama 重启会暂时中断路由查询，恢复原目录后等待新心跳和分片 Leader 就绪。保留管理数据库及其 `catalog-id.json` 和 Yama 数据目录。Oni 默认使用内存存储，重启会丢失内存数据，local://data 中的副本重启后按已封存状态恢复。停止 Asura 可能导致失去多数派。删除会清除整个集群的配置、数据和日志，必须先停服。
 - 遇到 `confirmation_required`，向用户说明 `error.reason`。只有用户已明确授权相应目标及风险时，才将核对后的 `error.confirm` 作为 `--confirm`。返回的 `error.confirm` 本身不构成授权。删除前再次核实 `directory` 和 `active`，不使用文件删除或直接发信号绕过保护。
 - 如果 `error.impact.kind` 为 `upgrade_agents`，核对 `manager_id`、目标构建及各机的地址和原构建。在管理包目录用 `./pctl-daemon --json version` 核对目标文件版本和 SHA-256。版本号相同也可能是不同构建。只替换 `pctl` 或其内嵌页面不会触发 Agent 升级。向用户说明远程 daemon 将重启，核心进程继续运行。确认后在原命令上追加 `--confirm` 和返回的确认值。若清单变化，重新核对。单独准备时核对机器结果中的 `backup`，部署、启动或扩容时用 `cluster events` 检查升级结果和备份路径。不要接管其他管理端或手动清空 Agent 目录。
 - 命令超时或返回 `conflict` 时先重新查询。若 `busy` 为真，每隔 3 秒查询一次，最多观察 2 分钟，仍在运行就报告当前步骤，不重复提交。失败时查看 `deployment.error`、`deployment.output` 和对应实例的两类日志，定位原因后才重试。

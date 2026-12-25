@@ -137,8 +137,9 @@ its own daemon stopped.
 
 Only building Rinne needs Node.js and npm. It runs `npm ci` using the
 [frontend lockfile](pctl/web/package-lock.json). These commands work without
-a C++ toolchain, vcpkg or a system `protoc`. The loopback tests use `cc`
-to isolate test accounts and daemon sockets.
+a C++ toolchain, vcpkg or a system `protoc`. Install a C compiler for the
+bundled database and TLS dependencies. The loopback tests also use `cc` to
+isolate test accounts and daemon sockets.
 
 ```bash
 ./z.py build pctl pctl-daemon  # headless CLI and daemon
@@ -147,6 +148,13 @@ to isolate test accounts and daemon sockets.
 ./z.py install management      # all three programs under output/bin/
 ./z.py test test_pctl_package  # management package tests on loopback
 ```
+
+`test_pctl` runs the catalog contract on SQLite. To include MySQL and
+PostgreSQL, set `PCTL_TEST_MYSQL_URL_FILE` and `PCTL_TEST_POSTGRES_URL_FILE`
+to absolute paths of private [connection files](docs/en/deployment.md#management-database).
+For `test_pctl_integration`, `PCTL_TEST_LIFECYCLE_URL_FILE` selects the database
+for the full lifecycle case. Each file must point to a separate, disposable
+empty database. Tests create tables and leave them in place.
 
 To replace one program, pass its name to `./z.py install`. For example,
 `DESTDIR=/tmp/pain-stage ./z.py install pctl-daemon` stages just the
@@ -166,7 +174,7 @@ Pain-defined gflags now
 use `pain_<module>_<name>`, for example `--pain_asura_log_level=info`. Update
 manual launch scripts too. Third-party flags keep their original names.
 Create clusters with Rinne or `pctl cluster create` to generate the required
-schema 4 configuration with pinned machine IDs. Older UUID-based metadata, Raft groups and chunk files
+schema 5 configuration with a revision and pinned machine IDs. Older UUID-based metadata, Raft groups and chunk files
 cannot be opened by this version. Use a fresh deployment for testing.
 
 After `./z.py install`, start `./output/bin/pctl web start --open` and use the
@@ -174,10 +182,13 @@ printed URL. The console uses your browser’s preferred language when available
 and falls back to English. Choose **English** or **简体中文** in the header to
 save a preference in this browser.
 
-By default, pctl finds clusters in `~/deployment/pain/clusters/` across all
-checkouts. Open **System information** in the header to see the active
+By default, the CLI and Rinne share a SQLite catalog at
+`~/deployment/pain/pctl.sqlite3` across all checkouts. To use MySQL or
+PostgreSQL, [configure the database](docs/en/deployment.md#management-database)
+before first use. Start with an empty management directory. There is no
+in-place migration from file-based catalogs. Open **System information** in the header to see the active
 **Data directory**. To choose a directory, set `PCTL_HOME` or pass `--home`
-before the first daemon start.
+before first use.
 
 Run one daemon per machine under a fixed Linux account. Clusters managed
 together share it. Keep the account's local `~/deployment/pain/machine/`
@@ -295,7 +306,7 @@ for local use. Set the service IP in the machine list separately. Stopping an
 Oni instance loses its in-memory data.
 
 **Yama recovers the same cluster and pools on restart.** Keep the Yama
-`data/` directory, Asura data and the manager's `cluster-sequence.json`.
+`data/` directory, Asura data, the management database and `catalog-id.json`.
 Wait for heartbeats and leaders before opening streams. Each pctl home allocates
 its own cluster numbers. Deployments that exchange object IDs must coordinate
 their numbers. See the [deployment guide](docs/en/deployment.md) and the
@@ -328,7 +339,8 @@ one Asura instance, pass `--replicas 1`. To choose initial range boundaries, rep
 `--split-key` in increasing order. Retrying with the same name and settings
 reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-pools.md).
 
-The management host stores cluster definitions under
+The management database stores cluster definitions and port reservations.
+The management host keeps pinned binaries and recent operations under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
 processes, data and logs under `nodes/<deployment_id>/` in its own home. `pctl web stop` only stops
 the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop

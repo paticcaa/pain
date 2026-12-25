@@ -15,6 +15,28 @@ concurrency:
 jobs:
   pctl:
     runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: pctl_test
+          MYSQL_USER: pctl
+          MYSQL_PASSWORD: test
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports: ['127.0.0.1:13306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pctl
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: pctl_test
+        ports: ['127.0.0.1:15432:5432']
+        options: >-
+          --health-cmd="pg_isready -U pctl -d pctl_test"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v6
       - name: Install the standalone daemon and CLI without frontend tools
@@ -31,7 +53,14 @@ jobs:
       - name: Check the management package without building the core
         run: |
           ./z.py lint pctl
-          ./z.py test test_pctl
+          (
+            umask 077
+            export PCTL_TEST_MYSQL_URL_FILE="$RUNNER_TEMP/mysql.url"
+            export PCTL_TEST_POSTGRES_URL_FILE="$RUNNER_TEMP/postgres.url"
+            echo 'mysql://pctl:test@127.0.0.1:13306/pctl_test' > "$PCTL_TEST_MYSQL_URL_FILE"
+            echo 'postgresql://pctl:test@127.0.0.1:15432/pctl_test' > "$PCTL_TEST_POSTGRES_URL_FILE"
+            ./z.py test test_pctl
+          )
           ./z.py install management
           cmp "$RUNNER_TEMP/worker/bin/pctl-daemon" output/bin/pctl-daemon
           cmp "$RUNNER_TEMP/cli/bin/pctl" output/bin/pctl

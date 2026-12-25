@@ -87,10 +87,6 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("Invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("Invalid cluster config: {0}")]
-    Decode(#[from] toml::de::Error),
-    #[error(transparent)]
-    Encode(#[from] toml::ser::Error),
 }
 
 impl Error {

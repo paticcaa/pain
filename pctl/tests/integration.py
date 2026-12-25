@@ -10,6 +10,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import tarfile
@@ -42,6 +43,11 @@ class InstalledManager(unittest.TestCase):
                         LD_PRELOAD=os.environ["PCTL_TEST_HOST"], TEST_ACCOUNT=str(self.root))
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(self.shutdown)
+
+    def sql(self, statement, *values):
+        with closing(sqlite3.connect(self.root / "pctl.sqlite3")) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            return db.execute(statement, values).fetchall()
 
     def call(self, *args, error=None, program=None, env=None):
         result = subprocess.run([program or self.bin / "pctl", "--json", *args], capture_output=True,
@@ -324,6 +330,23 @@ class ManagementPackage(InstalledManager):
                       error="conflict")
             self.assertEqual(settings.read_bytes() if settings.exists() else None, previous)
 
+    def test_interrupted_delete_keeps_reservations_until_retry(self):
+        create = ("cluster", "create", "dev", "--machine", "127.0.0.1")
+        before = self.call(*create)["config"]
+        self.sql("""CREATE TRIGGER reject_delete BEFORE DELETE ON clusters
+                    BEGIN SELECT RAISE(ABORT, 'interrupted deletion'); END""")
+        self.call("cluster", "delete", "dev", "--confirm", "dev", error="conflict")
+        self.assertEqual(self.sql("SELECT phase FROM clusters"), [("deleting",)])
+        self.assertEqual(self.sql("SELECT count(*) FROM instances"), [(len(before["instances"]),)])
+        self.assertFalse((self.root / "clusters/dev").exists())
+        self.sql("DROP TRIGGER reject_delete")
+        self.call("cluster", "delete", "dev", "--confirm", "dev")
+        self.assertEqual(self.sql("SELECT count(*) FROM instances"), [(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM machines"), [(1,)])
+        after = self.call(*create)["config"]
+        self.assertGreater(after["cluster_id"], before["cluster_id"])
+        self.assertNotEqual(after["deployment_id"], before["deployment_id"])
+
     def test_web_stop_after_runtime_files_are_removed(self):
         addr = self.start_console()
         pid = self.call("web", "status")["pid"]
@@ -526,8 +549,7 @@ class ManagementPackage(InstalledManager):
         self.assertEqual([r["ready"] for r in error["machines"]], [False, True, True])
         self.assertIn(failed_addr, error["machines"][0]["error"])
         self.assertEqual(error["machines"][0]["issue"], "occupied")
-        self.assertFalse((self.root / "machines/127.0.0.3/prepared.json").exists())
-        self.assertTrue((self.root / "machines/127.0.0.2/prepared.json").exists())
+        self.assertEqual(self.sql("SELECT host FROM machines ORDER BY host"), [("127.0.0.1",), ("127.0.0.2",)])
         pid = self.agent_daemon(ready, "status")["pid"]
         report = subprocess.run([self.bin / "pctl", "machine", "prepare", "--machine", failed_addr,
                                  "--machine", ready_addr], capture_output=True, text=True, env=self.env, timeout=30)
@@ -548,7 +570,7 @@ class ManagementPackage(InstalledManager):
         self.assertEqual(self.agent_daemon(ready, "status")["pid"], pid)
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["inspect", "install", "inspect", "install"])
-        self.assertFalse((self.root / "cluster-sequence.json").exists())
+        self.assertEqual(self.sql("SELECT last_cluster_id FROM catalog"), [(0,)])
         self.assertEqual(self.get("/clusters")["clusters"], [])
         for root, _ in roots:
             self.assertFalse((root / "nodes").exists())
@@ -720,17 +742,12 @@ class ManagementPackage(InstalledManager):
         args = ("machine", "prepare", "--machine", addr)
         self.assertEqual(self.call(*args)["machines"][0]["machine_id"], machine_id)
         self.call("cluster", "create", "dev", "--machine", addr)
-        saved = self.root / "machines" / host / "prepared.json"
-        original = saved.read_bytes()
         daemon("stop")
-        # The cluster configuration pins the original ID even if the registry is lost.
-        saved.unlink()
-        for request in [args, ("cluster", "deploy", "dev")]:
-            error = self.call(*request, error="conflict")
-            self.assertIn("registration", error["message"])
-            self.assertFalse((self.root / "calls").exists())
-            self.assertFalse(saved.exists())
-        saved.write_bytes(original)
+        # A machine used by a cluster cannot lose its registration.
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sql("DELETE FROM machines WHERE host=?", host)
+        self.assertEqual(self.sql("SELECT machine_id FROM machines WHERE host=?", host), [(machine_id,)])
+        self.assertFalse((self.root / "calls").exists())
         # An empty target at a known address must not trigger a fresh install.
         root.parent.rename(self.root / "old-machine")
         self.call(*args, error="conflict")
@@ -743,7 +760,7 @@ class ManagementPackage(InstalledManager):
         replacement = daemon("start", "--listen", addr, "--manager-id", manager)
         self.assertNotEqual(replacement["machine_id"], machine_id)
         self.call(*args, error="conflict")
-        self.assertEqual(saved.read_bytes(), original)
+        self.assertEqual(self.sql("SELECT machine_id FROM machines WHERE host=?", host), [(machine_id,)])
         for action in ("action", "core"):
             with closing(http.client.HTTPConnection(addr, timeout=5)) as conn:
                 conn.request("POST", f"/api/v1/nodes/test/{action}", b"",
@@ -765,7 +782,7 @@ class ManagementPackage(InstalledManager):
         self.assertFalse((root / "backups").exists())
         draft = self.post("/clusters", dict(body, name="dev", confirm=plan["confirm"]), 409)
         self.assertNotEqual(draft["confirm"], plan["confirm"])
-        self.assertFalse((self.root / "cluster-sequence.json").exists())
+        self.assertEqual(self.sql("SELECT last_cluster_id FROM catalog"), [(0,)])
         prepared = self.post("/machines/prepare", dict(body, confirm=plan["confirm"]))
         self.assertTrue(Path(prepared["machines"][0]["backup"]).is_dir())
         self.assertFalse((root / "nodes").exists())
@@ -787,11 +804,11 @@ class ManagementPackage(InstalledManager):
         self.change_agent_build(first)
         self.change_agent_build(second)
         pid = daemon("status")["pid"]
-        original = (self.root / "clusters/dev/cluster.toml").read_text()
+        original = json.dumps(draft["config"])
         key = draft["config"]["deployment_id"]
         old = first / "nodes/previous"
         old.mkdir(parents=True)
-        (old / "cluster.toml").write_text(original.replace(key, "previous"))
+        (old / "cluster.json").write_text(original.replace(key, "previous"))
         (old / "stdout.log").write_text("preserve me")
         other = second / "nodes/other"
         other.mkdir(parents=True)
@@ -826,7 +843,7 @@ class ManagementPackage(InstalledManager):
         self.assertEqual([first_daemon("status")["machine_id"], daemon("status")["machine_id"]], machine_ids)
         self.assertNotEqual(daemon("status")["pid"], pid)
         self.assertEqual((other / "data").read_text(), "unrelated")
-        self.assertEqual((old / "cluster.toml").read_text(), original.replace(key, "previous"))
+        self.assertEqual((old / "cluster.json").read_text(), original.replace(key, "previous"))
         backup, = (first / "backups").iterdir()
         self.assertEqual((backup / "pctl-daemon").read_bytes(), before)
         self.assertEqual((old / "stdout.log").read_text(), "preserve me")
@@ -842,11 +859,11 @@ class ManagementPackage(InstalledManager):
         root, daemon, addr = self.start_agent("127.0.0.2", manager)
         draft = self.call("cluster", "create", "dev", "--machine", addr)
         self.change_agent_build(root, running=False)
-        config = (self.root / "clusters/dev/cluster.toml").read_text()
+        config = json.dumps(draft["config"])
         old = root / "nodes/previous"
         old.mkdir(parents=True)
         previous = config.replace(draft["config"]["deployment_id"], "previous")
-        (old / "cluster.toml").write_text(previous)
+        (old / "cluster.json").write_text(previous)
         program = (root / "pctl-daemon").read_bytes()
         settings = (root / "daemon/settings.json").read_bytes()
         # The protected log must make process::spawn fail after the switch.
@@ -861,7 +878,7 @@ class ManagementPackage(InstalledManager):
         self.assertIn("Cannot prepare pctl-daemon", result["message"])
         self.assertNotIn("Rollback failed", result["message"])
         self.assertEqual(target.read_text(), "original")
-        self.assertEqual((old / "cluster.toml").read_text(), previous)
+        self.assertEqual((old / "cluster.json").read_text(), previous)
         self.assertEqual((root / "pctl-daemon").read_bytes(), program)
         self.assertEqual((root / "daemon/settings.json").read_bytes(), settings)
         self.assertFalse(daemon("status")["running"])
@@ -879,7 +896,7 @@ class ManagementPackage(InstalledManager):
         self.call("cluster", "create", "test", "--machine", self.url.removeprefix("http://"),
                   error="conflict")
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertFalse((self.root / "cluster-sequence.json").exists())
+        self.assertEqual(self.sql("SELECT last_cluster_id FROM catalog"), [(0,)])
         self.assertTrue(self.call("web", "status")["healthy"])
         self.assertFalse((self.root / "calls").exists())
 
@@ -1171,10 +1188,11 @@ class LocalClusters(InstalledManager):
         reset = self.call("instance", "flags", "asura-1", "--cluster", "dev",
                           "--set", "pain_asura_log_level=info", "--persist")
         check(reset, "info", "info")
-        saved = Path(running["instances"][1]["directory"]) / "flags.json"
-        self.assertEqual(json.loads(saved.read_text()), {"log_connected": "true"})
+        saved = "SELECT overrides_json FROM instances WHERE instance_id='asura-1' AND deployment_id=?"
+        key = running["config"]["deployment_id"]
+        self.assertEqual(json.loads(self.sql(saved, key)[0][0]), {"log_connected": "true"})
         self.call("instance", "flags", "asura-1", "--cluster", "dev", "--set", "log_connected=false", "--persist")
-        self.assertEqual(json.loads(saved.read_text()), {})
+        self.assertEqual(json.loads(self.sql(saved, key)[0][0]), {})
         yama = self.call("instance", "flags", "yama-1", "--cluster", "dev", "--set", "pain_yama_log_level=info")
         self.assertEqual(flag(yama, "pain_yama_log_level")["startup"], "warn")
         after = self.post("/clusters/dev/scale", {"asuras": 3})
@@ -1189,36 +1207,45 @@ class LocalClusters(InstalledManager):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         row = self.deploy("dev")["instances"][1]
         directory = Path(row["directory"])
-        overrides = directory / "flags.json"
         args = ("instance", "flags", "asura-1", "--cluster", "dev")
-        # Deny the atomic save on this disposable instance. A failed save must
-        # restore the running level too. Root can still write read-only dirs.
-        if os.geteuid() != 0:
-            mode = directory.stat().st_mode
-            try:
-                directory.chmod(0o500)
-                self.call(*args, "--set", "pain_asura_log_level=debug", "--persist", error="io_error")
-            finally:
-                directory.chmod(mode)
-            self.assertFalse(overrides.exists())
-            live = self.call(*args)
-            level = next(f for f in live["flags"] if f["name"] == "pain_asura_log_level")
-            self.assertEqual((level["value"], level["startup"]), ("info", "info"))
+        # Reject the second write of the transaction. The configuration
+        # revision and the live process value must both be restored.
+        revision = self.sql("SELECT revision FROM clusters")
+        self.sql("""CREATE TRIGGER reject_flags BEFORE UPDATE OF overrides_json ON instances
+                    BEGIN SELECT RAISE(ABORT, 'test write failure'); END""")
+        self.call(*args, "--set", "pain_asura_log_level=debug", "--persist", error="conflict")
+        self.sql("DROP TRIGGER reject_flags")
+        self.assertEqual(self.sql("SELECT revision FROM clusters"), revision)
+        level = next(f for f in self.call(*args)["flags"] if f["name"] == "pain_asura_log_level")
+        self.assertEqual((level["value"], level["startup"]), ("info", "info"))
+        self.assertFalse((directory / "flags.json").exists())
 
-        # A bad file must never inject extra switches, hide a process from
-        # the operator, or make it impossible to stop that process.
-        overrides.write_text('{"pain_asura_listen_address":"127.0.0.1:9999"}')
-        self.call(*args, error="invalid_argument")
-        current = self.call("cluster", "show", "dev")["instances"][1]
-        self.assertEqual(current["pid"], row["pid"])
-        self.assertEqual(current["args"], [])
-        self.assertIn("pain_asura_listen_address", current["error"])
-        self.call("instance", "stop", "asura-1", "--cluster", "dev")
-        self.call("instance", "start", "asura-1", "--cluster", "dev", error="invalid_argument")
-        overrides.write_text("{}")
-        self.call(*args, error="conflict")
-        self.call("instance", "start", "asura-1", "--cluster", "dev")
-        self.assertNotEqual(self.call(*args)["pid"], row["pid"])
+        # A stale node snapshot must be refreshed before restarting.
+        path = directory.parent / "cluster.json"
+        old = path.read_bytes()
+        persist = (*args, "--set", "pain_asura_log_level=debug", "--persist")
+        self.call(*persist)
+        saved = json.loads(path.read_bytes())
+        self.assertGreater(saved["revision"], json.loads(old)["revision"])
+        daemon = self.call("daemon", "status")
+        with closing(http.client.HTTPConnection(daemon["url"].split("//")[1], timeout=5)) as conn:
+            conn.request("POST", f"/api/v1/nodes/{saved['deployment_id']}/action",
+                         json.dumps({"action": "start", "id": "asura-1", "bootstrap": False,
+                                     "revision": json.loads(old)["revision"]}),
+                         {"Content-Type": "application/json", "X-Pctl": "1",
+                          "X-Pctl-Manager-Id": daemon["manager_id"],
+                          "X-Pctl-Machine-Id": daemon["machine_id"]})
+            self.assertEqual(conn.getresponse().status, 409)
+
+        path.write_bytes(old)
+        self.call(*persist)
+        self.assertEqual(json.loads(path.read_bytes()), saved)
+        path.write_bytes(old)
+        self.call("instance", "restart", "asura-1", "--cluster", "dev")
+        live = self.call(*args)
+        self.assertNotEqual(live["pid"], row["pid"])
+        level = next(f for f in live["flags"] if f["name"] == "pain_asura_log_level")
+        self.assertEqual((level["value"], level["startup"]), ("debug", "debug"))
 
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.
@@ -1257,9 +1284,10 @@ class LocalClusters(InstalledManager):
         self.assertEqual(int(Path(f"/proc/{pid}/stat").read_text().split()[3]), worker_pid)
         self.post(path, {"name": "enable_rpcz", "value": "true", "persist": True,
                          "pid": pid, "expected": "false"})
-        self.assertEqual(json.loads((remote / "nodes" / key / "oni-1/flags.json").read_text()),
-                         {"enable_rpcz": "true"})
-        self.assertFalse((self.root / "clusters/dev/oni-1/flags.json").exists())
+        flags = self.sql("SELECT overrides_json FROM instances WHERE deployment_id=? AND instance_id='oni-1'", key)
+        self.assertEqual(json.loads(flags[0][0]), {"enable_rpcz": "true"})
+        self.assertFalse((remote / "nodes" / key / "oni-1/flags.json").exists())
+        self.assertFalse((remote / "pctl.sqlite3").exists())
         before = self.call("instance", "restart", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
         self.assertNotEqual(before["instances"][-1]["pid"], pid)
         self.assertFalse(Path(f"/proc/{pid}").exists())
@@ -1716,12 +1744,21 @@ class LocalClusters(InstalledManager):
         self.assertEqual(self.get("/clusters")["clusters"], [])
 
     def test_full_lifecycle(self):
+        url_file = os.environ.get("PCTL_TEST_LIFECYCLE_URL_FILE")
+        if url_file:
+            (self.root / "pctl.toml").write_text(f"[database]\nurl_file = {json.dumps(url_file)}\n")
         addr = self.start_console()
+        self.assertEqual((self.root / "pctl.sqlite3").exists(), not url_file)
         self.assertEqual(self.get("/clusters")["clusters"], [])
         self.assertEqual(self.get("/version")["core"]["management_api"], 7)
-        self.call("cluster", "create", "dev", "--machine", "127.0.0.1")
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--tracing", "true")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
+        self.assertTrue(draft["config"]["tracing"])
+        edited = self.post("/clusters/dev/edit", {"tracing": False})
+        self.assertFalse(edited["config"]["tracing"])
+        self.assertEqual(edited["config"]["revision"], draft["config"]["revision"] + 1)
+        self.assertEqual(self.call("cluster", "show", "dev")["config"], edited["config"])
         self.assertEqual(draft["total"], 5)
         self.assertEqual(draft["active"], 0)
         targets = self.root / "monitoring/targets.json"

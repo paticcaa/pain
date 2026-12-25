@@ -77,7 +77,9 @@ pub fn check_address(store: &Store, addr: SocketAddrV4, running: bool) -> Result
     check_ip(*addr.ip())?;
     if addr.port() < 1024
         || (!running && !crate::store::available(*addr.ip(), addr.port()))
-        || store.reserved_ports(None)?.contains(&addr)
+        || store.worker_ports(None)?.contains(&addr)
+        || (store.home.join("catalog-id.json").try_exists()?
+            && store.catalog.ports(None)?.contains(&addr))
     {
         return Err(Error::Conflict(format!(
             "Service address {addr} is reserved or unavailable"

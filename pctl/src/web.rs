@@ -25,7 +25,7 @@ impl service::Start for Start {
     }
 
     fn settings(&self, store: &Store, saved: Option<&Settings>, running: bool) -> Result<Settings> {
-        crate::daemon::check_catalog(&store.home)?;
+        store.catalog.manager()?;
         let monitoring = self.monitoring
             || running
                 && saved.is_some_and(|s| matches!(s.service, Service::Web { monitoring: true }));

@@ -25,6 +25,7 @@ pub enum Operation {
     Status,
     Start {
         id: String,
+        revision: i64,
         bootstrap: bool,
     },
     Stop {
@@ -174,6 +175,7 @@ pub(crate) fn preflight(entry: &Entry, instances: &[Instance]) -> Result<()> {
 }
 
 pub(crate) fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
+    let expected = core::check_pinned(entry)?;
     let mut bundle = None;
     for index in machines(instances) {
         let mut release = call(
@@ -192,7 +194,7 @@ pub(crate) fn distribute(entry: &Entry, instances: &[Instance]) -> Result<()> {
             file.rewind()?;
             release = call(entry, index, Operation::Install(file.try_clone()?))?;
         }
-        if core::check_release(&entry.bin())? != serde_json::from_value(release)? {
+        if expected != serde_json::from_value(release)? {
             return Err(Error::Conflict(format!(
                 "Different Pain release on {}",
                 entry.config.machines[index].machine.host
@@ -225,7 +227,9 @@ fn check(store: &Store, entry: &Entry, index: usize, previous: Option<&Entry>) -
     let host = config.machines[index].machine.host;
     crate::model::check_ip(host)?;
     if let Some(old) = previous
-        && (old.config.name != config.name
+        && (config.revision < old.config.revision
+            || (config.revision == old.config.revision && *config != old.config)
+            || old.config.name != config.name
             || old.config.cluster_id != config.cluster_id
             || old.config.yama() != config.yama()
             || old.config.package != config.package
@@ -233,15 +237,21 @@ fn check(store: &Store, entry: &Entry, index: usize, previous: Option<&Entry>) -
             || old.config.template_flags != config.template_flags
             || old.config.flags != config.flags
             || !config.machines.starts_with(&old.config.machines)
-            || assigned(&old.config, index).any(|i| !config.instances.contains(i)))
+            || assigned(&old.config, index).any(|old| {
+                config
+                    .instance(&old.id)
+                    .ok()
+                    .is_none_or(|new| !new.same_binding(old))
+            }))
     {
         return Err(Error::Conflict(
             "Deployed machine assignments cannot change".into(),
         ));
     }
-    let reserved = store.reserved_ports(Some(config))?;
+    let reserved = store.worker_ports(Some(config))?;
     for i in assigned(config, index) {
-        let exists = previous.is_some_and(|e| e.config.instances.contains(i));
+        let exists =
+            previous.is_some_and(|e| e.config.instances.iter().any(|old| old.same_binding(i)));
         let dir = entry.work(i);
         if dir.is_symlink() || (!exists && dir.try_exists()?) {
             return Err(Error::Conflict(format!(
@@ -281,7 +291,7 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
     } else {
         None
     };
-    let previous = if dir.join("cluster.toml").try_exists()? {
+    let previous = if dir.join("cluster.json").try_exists()? {
         let entry = Entry::read(dir.clone())?;
         if entry.config.deployment_id != key {
             return Err(Error::Conflict(
@@ -299,6 +309,8 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
         let entry = Entry {
             dir,
             config: *config,
+            phase: crate::store::Phase::Draft,
+            pinned: None,
         };
         entry.config.validate(&entry.config.name)?;
         let index = assignment(&entry.config, machine_id)?;
@@ -308,7 +320,7 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
             if entry.config.machines[index].machine.remote().is_none() {
                 core::install_local(&entry, store)?;
             }
-            entry.save_config()?;
+            entry.save_snapshot()?;
         }
         return Ok(json!(core::release(&entry.bin())?));
     }
@@ -333,7 +345,16 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
             });
             return Ok(json!(rows));
         }
-        Operation::Start { id, bootstrap } => {
+        Operation::Start {
+            id,
+            revision,
+            bootstrap,
+        } => {
+            if entry.config.revision != revision {
+                return Err(Error::Conflict(
+                    "Refresh the node configuration before starting".into(),
+                ));
+            }
             core::check_release(&entry.bin())?;
             lifecycle::start_local(&entry, instance(&id)?, bootstrap)?;
         }

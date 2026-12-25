@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 pub fn now() -> u64 {
     now_ms() / 1000
@@ -231,6 +231,17 @@ pub struct Instance {
     pub role: Role,
     pub machine: usize,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "crate::flags::Values::is_empty")]
+    pub overrides: crate::flags::Values,
+}
+
+impl Instance {
+    pub(crate) fn same_binding(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.role == other.role
+            && self.machine == other.machine
+            && self.port == other.port
+    }
 }
 
 /// Bind assignments to the identity verified during preparation, not just an IP.
@@ -244,6 +255,7 @@ pub struct Node {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Cluster {
     pub schema: u32,
+    pub revision: i64,
     pub name: String,
     pub created_at: u64,
     /// Stable across Yama restarts. A copy gets its own worker directories.
@@ -303,7 +315,11 @@ impl Cluster {
         if let Some(package) = &self.package {
             crate::package::validate_id(&package.id)?;
         }
-        if self.schema != SCHEMA_VERSION || self.name != name || self.cluster_id == 0 {
+        if self.schema != SCHEMA_VERSION
+            || self.revision <= 0
+            || self.name != name
+            || self.cluster_id == 0
+        {
             return Err(Error::Invalid(format!(
                 "Invalid identity or unsupported cluster schema for {name}"
             )));
@@ -312,6 +328,7 @@ impl Cluster {
         let mut last = Role::Yama;
         let mut count = [0; 3];
         for instance in &self.instances {
+            crate::flags::validate_values(instance.role, &instance.overrides, true)?;
             count[instance.role as usize] += 1;
             let expected = format!(
                 "{}-{}",
