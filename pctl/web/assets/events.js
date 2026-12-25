@@ -88,22 +88,24 @@ export function operationDetails(cluster, op) {
 }
 
 function object(name, event) {
-  return event.agent || event.instance || event.step?.instance || event.pool || name;
+  return event.object || event.instance || name;
 }
 
 function description(event) {
   const labels = t.eventSummary;
+  const fields = event.attributes;
   switch (event.kind) {
-    case 'begin': return t.began[event.action];
-    case 'step': return stepMessage(event.step);
-    case 'finish': return operationLabel(event) + ' · ' + summary(event);
-    case 'copy': return labels.copy(event.source);
-    case 'flag': return labels.flag(event.flag,event.persist,event.error);
-    case 'health': return labels.health(t.states[event.health]);
-    case 'heartbeat': return event.online ? t.online : t.offline;
+    case 'begin': return t.began[fields.action];
+    case 'step': return stepMessage(fields.step);
+    case 'finish': return operationLabel(fields) + ' · ' + summary({...fields,instance:event.instance});
+    case 'copy': return labels.copy(fields.source);
+    case 'flag': return labels.flag(fields.flag,fields.persist,event.error);
+    case 'health': return labels.health(t.states[fields.health]);
+    case 'heartbeat': return fields.online ? t.online : t.offline;
     case 'agent_upgrade': return event.error ? t.upgradeFailed : t.upgradeComplete;
     case 'pool': return event.error ? labels.poolFailed : labels.pool;
-    default: return labels[event.kind];
+    case 'create': case 'edit': return labels[event.kind];
+    default: return event.kind;
   }
 }
 
@@ -112,16 +114,17 @@ function levelLabel(level) {
 }
 
 export function eventDetails(name, event) {
+  const fields = event.attributes;
   return `<dl>
     <dt>${t.eventTime}</dt><dd>${when(event.time_ms,'medium')}</dd>
     <dt>${t.eventLevel}</dt><dd>${levelLabel(event.level)}</dd>
     <dt>${t.eventObject}</dt><dd>${esc(object(name,event))}</dd>
     <dt>${t.events}</dt><dd>${esc(description(event))}</dd>
     ${event.kind === 'agent_upgrade' ? `
-    <dt>${t.currentBuild}</dt><dd>${esc(event.previous.slice(0,10))}</dd>
-    <dt>${t.targetBuild}</dt><dd>${esc(event.build.slice(0,10))}</dd>
-    ${event.backup ? `<dt>${t.backupDirectory}</dt><dd>${esc(event.backup)}</dd>` : ''}` : ''}
-    </dl>${event.error ? `<p class="alert">${esc(event.error)}</p>` : ''}`;
+    <dt>${t.currentBuild}</dt><dd>${esc(fields.previous.slice(0,10))}</dd>
+    <dt>${t.targetBuild}</dt><dd>${esc(fields.build.slice(0,10))}</dd>
+    ${fields.backup ? `<dt>${t.backupDirectory}</dt><dd>${esc(fields.backup)}</dd>` : ''}` : ''}
+    </dl>${event.error ? `<p class="alert">${esc(Object.hasOwn(t.errors,event.error) ? t.errors[event.error] : event.error)}</p>` : ''}`;
 }
 
 export function eventTable(name, events) {
@@ -134,7 +137,7 @@ export function eventTable(name, events) {
       const message = description(event);
       const date = new Date(event.time_ms);
       const stamp = date.toDateString() === today ? time.format(date) : when(event.time_ms,'medium');
-      return `<tr data-action="event" data-id="${event.id}" data-level="${event.level}" data-object="${esc(target)}"
+      return `<tr data-action="event" data-id="${event.id}" data-level="${event.level}" data-object="${esc(event.instance || '')}"
           data-key="${esc((target + ' ' + message).toLowerCase())}">
         <td title="${when(event.time_ms,'medium')}"><code>${stamp}</code></td>
         <td>${levelLabel(event.level)}</td><td><code>${esc(target)}</code></td>

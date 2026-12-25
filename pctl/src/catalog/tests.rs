@@ -1,8 +1,10 @@
 use super::*;
+use crate::events::{Event, Query};
 use crate::lifecycle::Action;
 use crate::model::{Cluster, Instance, Machine, Node, Package, Release, Role, SCHEMA_VERSION};
 use crate::store::Phase;
 use crate::template::Command;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use std::thread;
@@ -213,13 +215,14 @@ fn contract(url_file: Option<PathBuf>) {
     assert_eq!(updated.config.instances[1], i);
     assert!(db.overrides(&saved, &i).is_err());
     let scaled = operations(&db, &updated.config, &other.deployment_id);
+    event_history(&db, &scaled, &other, &deploy);
     assert_eq!(load("Demo").config, scaled);
     for config in [&scaled, &other] {
         db.transition(config, Phase::Deleting).unwrap();
         db.remove(config).unwrap();
     }
     assert!(db.names().unwrap().is_empty());
-    for table in ["operations", "operation_steps"] {
+    for table in ["operations", "operation_steps", "events"] {
         assert!(
             db.read(|sql| sql.one(
                 &format!("SELECT operation_id FROM {table}"),
@@ -237,6 +240,229 @@ fn contract(url_file: Option<PathBuf>) {
     assert!(db.allocate().is_err());
     write_json(&home.join("catalog-id.json"), &manager).unwrap();
     assert_eq!(Catalog::new(home).allocate().unwrap(), 20);
+}
+
+const DAY: i64 = 86_400_000;
+const NOW: i64 = 100 * DAY;
+
+fn event_history(db: &Catalog, config: &Cluster, other: &Cluster, operation: &str) {
+    let deployment = &config.deployment_id;
+    let read = |options: Value| {
+        let query: Query = serde_json::from_value(options).unwrap();
+        db.read(|sql| sql.events(&config.name, query, NOW, 7 * DAY))
+    };
+    let sample = || Event {
+        time_ms: 1,
+        operation_id: Some(operation),
+        instance: Some("asura-1"),
+        attributes: json!({"action":"start"}),
+        ..Event::new("step", "success", "asura-1")
+    };
+    let post = |writer: &Catalog, events: &[Event<'_>]| {
+        writer
+            .transaction(Access::Events, |sql| {
+                sql.append(deployment, events, NOW, 7 * DAY)
+            })
+            .unwrap()
+    };
+    let empty = read(json!({})).unwrap();
+    assert_eq!(empty["events"], json!([]));
+    assert_eq!(empty["from_ms"], NOW - 7 * DAY);
+    assert_eq!(empty["history_limited"], false);
+
+    // Each connection writes eight records at exactly the same receive time.
+    let start = std::sync::Barrier::new(6);
+    thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                let writer = Catalog::new(&db.home);
+                start.wait();
+                for _ in 0..4 {
+                    post(&writer, &[sample(), sample()]);
+                }
+            });
+        }
+    });
+    let mut page = read(
+        json!({"limit":7,"since":"24h","kind":"step","level":"success",
+        "object":"asura-1","source":"pctl","instance":"asura-1"}),
+    )
+    .unwrap();
+    assert_eq!(page["events"].as_array().unwrap().len(), 7);
+    assert_eq!(page["events"][0]["time_ms"], 1);
+    assert_eq!(page["events"][0]["received_ms"], NOW);
+    assert_eq!(page["from_ms"], NOW - DAY);
+    let cursor = page["next_cursor"].clone();
+    assert!(matches!(
+        read(json!({"after":cursor})),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        read(json!({"cursor":cursor,"limit":1})),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        db.read(|sql| sql.events(
+            &other.name,
+            Query {
+                cursor: Some(cursor.as_str().unwrap().into()),
+                ..Query::default()
+            },
+            NOW,
+            7 * DAY
+        )),
+        Err(Error::CursorExpired)
+    ));
+
+    let unmatched = read(json!({"kind":"heartbeat","since":"30m"})).unwrap();
+    assert_eq!(unmatched["from_ms"], NOW - 30 * 60_000);
+    assert_eq!(unmatched["events"], json!([]));
+    // The first page fixes the read ceiling. Keep all filters on later
+    // pages and advance past the highest ID even if it does not match.
+    post(
+        db,
+        &[
+            sample(),
+            sample(),
+            Event::new("edit", "success", &config.name),
+        ],
+    );
+    let mut ids = vec![];
+    loop {
+        ids.extend(
+            page["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_str().unwrap().parse::<i64>().unwrap()),
+        );
+        if page["next_cursor"].is_null() {
+            break;
+        }
+        assert!(page["checkpoint"].is_null());
+        page = read(json!({"cursor":page["next_cursor"]})).unwrap();
+    }
+    assert_eq!(ids, (1..=48).rev().collect::<Vec<_>>());
+    let delta = read(json!({"after":page["checkpoint"]})).unwrap();
+    assert_eq!(delta["events"].as_array().unwrap().len(), 2);
+    assert_eq!(delta["events"][0]["id"], "50");
+    assert_eq!(delta["events"][1]["id"], "49");
+    let none = read(json!({"after":unmatched["checkpoint"]})).unwrap();
+    assert_eq!(none["events"], json!([]));
+    assert_ne!(none["checkpoint"], unmatched["checkpoint"]);
+    let all = read(json!({"after":empty["checkpoint"]})).unwrap();
+    assert_eq!(all["events"].as_array().unwrap().len(), 51);
+    assert_eq!(all["events"][0]["id"], "51");
+    assert_eq!(read(json!({"source":"PCTL"})).unwrap()["events"], json!([]));
+    assert_eq!(
+        read(json!({"instance":"asura-2"})).unwrap()["events"],
+        json!([])
+    );
+    let history = read(json!({"until":NOW})).unwrap();
+    assert_eq!(history["events"], json!([]));
+    assert!(history["checkpoint"].is_null());
+    let range = read(json!({"since":NOW.to_string(),"until":NOW+1})).unwrap();
+    assert_eq!(range["events"], all["events"]);
+
+    // A foreign operation rejects the whole batch, including its counter.
+    let peer = &other.deployment_id;
+    assert!(
+        db.append_events(
+            peer,
+            &[Event::new("edit", "success", "demo"), sample()],
+            None
+        )
+        .is_err()
+    );
+    retention(db, other);
+    assert_eq!(db.operation(deployment, operation).unwrap().steps.len(), 1);
+    assert_eq!(read(json!({})).unwrap()["events"], all["events"]);
+}
+
+fn retention(db: &Catalog, config: &Cluster) {
+    let key = &config.deployment_id;
+    let event = || Event::new("create", "success", &config.name);
+    let post = |time, days, rows: &[Event<'_>]| {
+        db.transaction(Access::Events, |sql| {
+            sql.append(key, rows, time, days * DAY)
+        })
+        .unwrap()
+    };
+    let read = |time, days, query| db.read(|sql| sql.events(&config.name, query, time, days * DAY));
+    let count = || {
+        db.read(|sql| {
+            sql.query(
+                "SELECT event_id FROM events WHERE deployment_id=?",
+                &[key],
+                |_| Ok(()),
+            )
+        })
+        .unwrap()
+        .len()
+    };
+    let bookmark = read(NOW, 90, Query::default()).unwrap()["checkpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let initial: Vec<_> = (0..512).map(|_| event()).collect();
+    post(NOW, 90, &initial);
+    let first = read(NOW, 90, Query::default()).unwrap();
+    assert_eq!(first["events"].as_array().unwrap().len(), 100);
+    assert_eq!(first["events"][0]["id"], "512");
+    let cursor = || Query {
+        cursor: Some(first["next_cursor"].as_str().unwrap().into()),
+        ..Query::default()
+    };
+    for days in [3, 7, 30, 90] {
+        let boundary = NOW + days * DAY;
+        let exact = read(boundary, days, cursor()).unwrap();
+        assert_eq!(exact["events"][0]["id"], "412");
+        assert_eq!(exact["history_limited"], true);
+        assert!(matches!(
+            read(
+                boundary + 1,
+                days,
+                Query {
+                    after: Some(bookmark.clone()),
+                    ..Query::default()
+                }
+            ),
+            Err(Error::CursorExpired)
+        ));
+        assert!(matches!(
+            read(boundary + 1, days, cursor()),
+            Err(Error::CursorExpired)
+        ));
+        let hidden = read(
+            boundary + 1,
+            days,
+            Query {
+                since: Some("0".into()),
+                ..Query::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(hidden["history_limited"], true);
+        assert_eq!(hidden["events"], json!([]));
+    }
+    assert_eq!(count(), 512); // Reads never drive cleanup.
+    let now = NOW + 3 * DAY + 1;
+    post(now, 3, &[event()]);
+    assert_eq!(count(), 257);
+    // Extending retention cannot expose old rows still awaiting a batch delete.
+    let retained = read(now, 90, Query::default()).unwrap();
+    assert_eq!(retained["from_ms"], NOW + 1);
+    assert_eq!(retained["events"].as_array().unwrap().len(), 1);
+    assert_eq!(retained["events"][0]["id"], "513");
+    post(now, 90, &[event()]);
+    assert_eq!(count(), 2);
+    db.write(|sql| sql.exec("DELETE FROM events WHERE deployment_id=?", &[key]))
+        .unwrap();
+    post(now, 90, &[event()]);
+    assert_eq!(
+        read(now, 90, Query::default()).unwrap()["events"][0]["id"],
+        "515"
+    );
 }
 
 fn operations(db: &Catalog, config: &Cluster, other: &str) -> Cluster {

@@ -29,10 +29,13 @@ pub fn run(store: &Store, cluster: &str, id: &str, change: Option<Change>) -> Re
     let result = update(store, &entry, instance, change.as_ref());
     if let Some(change) = change {
         events::record(
+            store,
             &entry,
-            if result.is_ok() { "success" } else { "error" },
-            json!({"kind":"flag", "instance":id, "flag":change.name, "persist":change.persist,
-                   "error":result.as_ref().err().map(ToString::to_string)}),
+            events::Event {
+                instance: Some(id),
+                attributes: json!({"flag":change.name,"persist":change.persist}),
+                ..events::Event::result("flag", id, result.as_ref().err())
+            },
         );
     }
     result

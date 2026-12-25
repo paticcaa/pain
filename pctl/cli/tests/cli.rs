@@ -1,5 +1,5 @@
 //! Exercise the actual CLI contract without a Pain install, SSH or Docker.
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::net::{Ipv4Addr, TcpListener};
 use std::process::Command;
@@ -46,7 +46,7 @@ impl Catalog {
         let output = self.command().arg("--json").args(args).output().unwrap();
         let response: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("Invalid response to {args:?}: {output:?}"));
-        assert_eq!(response["api_version"], 1);
+        assert_eq!(response["api_version"], 2);
         assert_eq!(response["ok"], success, "{args:?}: {response}");
         assert_eq!(output.status.success(), success);
         assert!(output.stderr.is_empty(), "unexpected stderr: {output:?}");
@@ -410,8 +410,8 @@ fn missing_or_incompatible_core_fails_before_any_instance_starts() {
         ])
     };
     assert_eq!(detail(failures[0]), failed["deployment"]);
-    assert_eq!(failures[0]["action"], "deploy");
-    assert_eq!(failures[0]["status"], "failed");
+    assert_eq!(failures[0]["attributes"]["action"], "deploy");
+    assert_eq!(failures[0]["attributes"]["status"], "failed");
     assert!(failures[0].get("operation").is_none());
     assert!(
         detail(failures[1])["error"]
@@ -440,7 +440,119 @@ fn missing_or_incompatible_core_fails_before_any_instance_starts() {
         "invalid_argument",
     );
     cat.ok(&["cluster", "show", "dev"]);
-    assert_eq!(history, cat.ok(&["cluster", "events", "dev"]));
+    let poll = cat.ok(&[
+        "cluster",
+        "events",
+        "dev",
+        "--after",
+        history["checkpoint"].as_str().unwrap(),
+    ]);
+    assert_eq!(poll["events"], json!([]));
+    assert_eq!(
+        history["events"],
+        cat.ok(&["cluster", "events", "dev"])["events"]
+    );
+}
+
+#[test]
+fn event_pages_follow_a_deployment_even_across_cli_restarts() {
+    let cat = Catalog::new();
+    let config = cat.draft();
+    let events = |opts: &[&str]| cat.ok(&[&["cluster", "events", "dev"][..], opts].concat());
+    let edit = || cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
+    let db = cat.database();
+    // The API must preserve every digit past JavaScript's safe integer range.
+    db.execute("UPDATE clusters SET last_event_id=9007199254740992", [])
+        .unwrap();
+    edit();
+    let page = events(&[
+        "--since", "30m", "--source", "pctl", "--level", "success", "--object", "dev", "--limit",
+        "1",
+    ]);
+    assert_eq!(page["deployment_id"], config["config"]["deployment_id"]);
+    assert_eq!(page["events"][0]["id"], "9007199254740993");
+    let cursor = page["next_cursor"].as_str().unwrap();
+    edit();
+    let last = events(&["--cursor", cursor]);
+    assert_eq!(last["events"][0]["kind"], "create");
+    assert_eq!(last["from_ms"], page["from_ms"]);
+    assert!(last["next_cursor"].is_null());
+    let checkpoint = last["checkpoint"].as_str().unwrap();
+    let delta = events(&["--after", checkpoint]);
+    assert_eq!(delta["events"][0]["id"], "9007199254740994");
+    assert!(delta["next_cursor"].is_null());
+    assert!(!cat.home.path().join("clusters/dev/events.json").exists());
+
+    for invalid in [
+        vec!["--limit", "0"],
+        vec!["--limit", "501"],
+        vec!["--since", "0d"],
+        vec!["--since", "30s"],
+        vec!["--since", "18446744073709551615h"],
+        vec!["--since", "1", "--until", "1"],
+        vec!["--level", "unknown"],
+        vec!["--kind", ""],
+        vec!["--cursor", "bad!"],
+        vec!["--cursor", cursor, "--after", checkpoint],
+        vec!["--after", checkpoint, "--source", "pctl"],
+        vec!["--after", cursor],
+        vec!["--cursor", checkpoint],
+    ] {
+        cat.fails(
+            &[&["cluster", "events", "dev"][..], &invalid].concat(),
+            "invalid_argument",
+        );
+    }
+    cat.ok(&["cluster", "delete", "dev", "--confirm", "dev"]);
+    cat.draft();
+    for (option, token) in [("--cursor", cursor), ("--after", checkpoint)] {
+        cat.fails(
+            &["cluster", "events", "dev", option, token],
+            "cursor_expired",
+        );
+    }
+    cat.ok(&["daemon", "stop"]);
+    let fresh = events(&[]);
+    assert_ne!(fresh["deployment_id"], page["deployment_id"]);
+    assert_eq!(fresh["events"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["events"][0]["id"], "1");
+}
+
+#[test]
+fn event_retention_uses_receipt_time_and_rejects_invalid_settings() {
+    let cat = Catalog::new();
+    let path = cat.home.path().join("pctl.toml");
+    let set =
+        |days: &str| fs::write(&path, format!("[events]\nretention_days = {days}\n")).unwrap();
+    set("30");
+    cat.draft();
+    let db = cat.database();
+    db.execute(
+        "UPDATE events SET received_ms=received_ms-345600000, time_ms=1",
+        [],
+    )
+    .unwrap();
+    let args = ["cluster", "events", "dev"];
+    assert_eq!(cat.ok(&args)["events"][0]["time_ms"], 1);
+    set("3");
+    let short = cat.ok(&["cluster", "events", "dev", "--since", "7d"]);
+    assert_eq!(short["events"], json!([]));
+    assert_eq!(short["history_limited"], true);
+    for invalid in ["0", "-1", "1.5", "'7d'", "9223372036854775807"] {
+        set(invalid);
+        cat.fails(&args, "invalid_argument");
+    }
+    set("7");
+    assert_eq!(cat.ok(&args)["events"][0]["id"], "1");
+    set("3");
+    cat.ok(&["cluster", "edit", "dev", "--asuras", "1"]);
+    set("90");
+    assert_eq!(cat.ok(&args)["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        db.query_row("SELECT event_id FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

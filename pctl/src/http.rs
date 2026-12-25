@@ -30,6 +30,7 @@ pub fn reply(data: Value) -> Reply {
     let code = match data["error"]["code"].as_str() {
         Some("invalid_argument") => StatusCode::BAD_REQUEST,
         Some("not_found") => StatusCode::NOT_FOUND,
+        Some("cursor_expired") => StatusCode::GONE,
         Some("conflict" | "confirmation_required") => StatusCode::CONFLICT,
         _ if data["ok"] == true => StatusCode::OK,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

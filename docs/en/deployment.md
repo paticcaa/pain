@@ -248,6 +248,32 @@ Cluster 1   initialized=true   pools=1
 
 Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `error`. The end time is null while `running`. The final status is `succeeded`, `failed` or `interrupted`. Operations also record the configuration `revision` used for that attempt, the `action`, the target `instance` and any `error_code`. Details include `steps` in `step_no` order and any captured `output`.
 
+### Query events
+
+Rinne shows up to 500 recent events. Use the CLI to read the full retention window on the manager, even when Rinne, the daemons and Yama are offline. The last two examples use non-null values from a previous successful response.
+
+```bash
+pctl --json cluster events dev --since 24h --level error --limit 50
+pctl --json cluster events dev --cursor "$next_cursor"
+pctl --json cluster events dev --after "$checkpoint"
+```
+
+`GET /api/v1/clusters/dev/events` uses the same parameters without the leading `--`, for example `?since=24h&level=error&limit=50`.
+
+| Options | Meaning |
+| --- | --- |
+| `--since`, `--until` | Filter by receipt time `received_ms`, including the start and excluding the end. Use Unix milliseconds or pass a relative start such as `30m`, `24h` or `7d`. The default covers all retained events |
+| `--level`, `--source`, `--instance`, `--kind`, `--object` | All supplied fields must match exactly. Levels are `info`, `success`, `warning` and `error`. Management events have source `pctl`. Use `--kind finish` for operation outcomes |
+| `--limit` | Return 1 to 500 events per page, default 100, in descending event ID order |
+| `--cursor` | Continue within the same time range and ID ceiling, keeping the filters and page size |
+| `--after` | Read events beyond the previous ceiling with the same filters and page size, including events added during pagination |
+
+Check the exit status, `api_version` 2 and `ok` before reading `data.events`. Follow `next_cursor` until it is null. Save `checkpoint` only after processing the final page, even when no events matched. Queries with `--until` have no checkpoint. Use either continuation option by itself.
+
+Deduplicate by `(deployment_id, id)` and keep the decimal `id` as a string. Each event has an occurrence time `time_ms`, an affected `object`, an optional `instance` and structured `attributes`. The `error` field holds a code. Look up `operation_id` for diagnostics. Health and heartbeat transitions are sampled during cluster status queries and may miss brief outages.
+
+`from_ms` and `until_ms` describe the effective window. A null end means no explicit upper time bound. `history_limited` indicates that retention clipped the range. If a deployment was recreated or the start of a poll has expired, `cursor_expired` (HTTP 410) signals a gap. Record the gap and query again by time. Events are best effort. Check live state with `cluster show` and use service logs for diagnosis.
+
 ### Change runtime settings
 
 In the process table, open the menu for `asura-1` and select **Runtime settings**. For temporary debugging, set `pain_asura_log_level` to `debug`, leave **Save for this instance** unchecked and select **Apply changes**.
@@ -300,9 +326,20 @@ Relative paths start at `PCTL_HOME`. The management account must own the regular
 
 The MySQL example uses a CA certificate at `root_cert_path` on the manager. The PostgreSQL example verifies the server against the bundled public roots.
 
-Run `pctl --json cluster list` to check the connection. A new catalog returns an empty list. Use one management host per database. Keep the database, `catalog-id.json` and the management directory together. If the database goes missing or the ID does not match, restore the original database and directory. Connection errors never trigger a fallback to SQLite. Use an empty management directory, an empty database and unregistered machines to test management schema 2. There is no in-place migration from previous catalogs or file-based storage.
+Run `pctl --json cluster list` to check the connection. A new catalog returns an empty list. Use one management host per database. Keep the database, `catalog-id.json` and the management directory together. If the database goes missing or the ID does not match, restore the original database and directory. Connection errors never trigger a fallback to SQLite. Use an empty management directory, an empty database and unregistered machines to test management schema 3. There is no in-place migration from previous catalogs or file-based storage.
 
-The database holds machine registrations, cluster numbers, layouts, ports, templates, persistent flags, package metadata and pinned versions. Preparation commits each machine independently. Configuration changes reserve ports in the same transaction. Stopped deployments retain their ports. Deletion releases names and ports and retains the machines. Each edit, expansion or persistent flag change increments `revision`. Temporary flag changes affect only the live process. Expansion commits the desired layout, revision and operation together. Operations and steps live in the database. The latest 500 events stay in `clusters/<name>/events.json`.
+The database holds machine registrations, cluster numbers, layouts, ports, templates, persistent flags, package metadata and pinned versions. Preparation commits each machine independently. Configuration changes reserve ports in the same transaction. Stopped deployments retain their ports. Deletion releases names and ports and retains the machines. Each edit, expansion or persistent flag change increments `revision`. Temporary flag changes affect only the live process. Expansion commits the desired layout, revision and operation together. The database stores operations, steps and events. Events commit separately. An event failure or expiry leaves the operation intact. Deleting a cluster removes that deployment's history.
+
+### Set event retention
+
+Add the following section to `$PCTL_HOME/pctl.toml` on the manager. It can be the only section when using SQLite.
+
+```toml
+[events]
+retention_days = 7
+```
+
+The default is seven rolling 24-hour periods. Use a positive integer such as 3, 30 or 90. Retention uses `received_ms`. Invalid settings report an error and prevent cleanup. Queries exclude expired rows immediately. Each append removes up to 256 of the deployment's oldest expired rows. Idle deployments reclaim rows on subsequent writes. Extending retention cannot restore data below the cleanup boundary. Service logs rotate independently.
 
 An interrupted command may already have taken effect on a worker. Only a new owner of the deployment lock can mark an unfinished attempt and its active step as `interrupted`. No command is replayed automatically. Check process IDs, membership, heartbeats and pools with `pctl --json cluster show dev`. After fixing the cause, retry an incomplete first deployment with `pctl cluster deploy dev`. For an interrupted expansion with a committed layout, `pctl cluster start dev` starts missing instances while preserving running processes.
 

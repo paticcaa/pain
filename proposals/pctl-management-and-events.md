@@ -4,8 +4,8 @@
 
 | 进度 | 范围 |
 | --- | --- |
-| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)和[操作持久化](#操作和外部副作用)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
-| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[控制面事件采集](#事件怎样到达数据库)和[按时间查询历史](#通过-pctl-和-rinne-查询事件) |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)、[操作持久化](#操作和外部副作用)和[管理事件查询](#通过-pctl-和-rinne-查询事件)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)、[Pain 控制面事件采集](#事件怎样到达数据库)和[Rinne 历史翻页](#字段和-web-展示) |
 
 事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开控制台，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
@@ -167,9 +167,9 @@ pctl --json daemon upgrade
 
 ## 哪些数据进库
 
-[管理数据库](../docs/cn/deployment.md#管理数据库)已接入 CLI 和 Rinne。每个 `PCTL_HOME` 对应一个库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。[操作和步骤](../pctl/src/catalog/operations.rs)保存在管理库中，可独立查询。当前[事件历史](../pctl/src/events.rs)仍使用 `events.json`，每个集群最多保留 500 条事件。心跳变化在查询集群状态时记录，两次查询之间的短暂故障容易遗漏。
+[管理数据库](../docs/cn/deployment.md#管理数据库)已接入 CLI 和 Rinne。每个 `PCTL_HOME` 对应一个库，默认 SQLite，可选 MySQL 或 PostgreSQL。首版每个库只由一台管理机使用。[操作和步骤](../pctl/src/catalog/operations.rs)保存在管理库中，可独立查询。[事件历史](../pctl/src/catalog/events.rs)也保存在管理库中。当前健康和心跳变化在查询集群状态时记录，两次查询之间的短暂故障仍可能遗漏。
 
-管理操作先提交结果，再尝试追加带 `operation_id` 的事件摘要。事件存储切换到管理库留给任务 7。事件写入失败或历史过期不改变操作结果。
+管理操作先提交结果，再尝试追加带 `operation_id` 的事件摘要。操作开始时记录 `begin`，结束后一次提交各步的 `step` 和最终的 `finish`。运行中的步骤从操作详情读取。事件写入失败或历史过期不改变操作结果。
 
 | 数据 | 负责方 | 保存和读取方式 |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 
 沿用 [Cluster](../pctl/src/model.rs) 的两个编号。`cluster_id` 是进入 Pain 对象 ID 的非零 32 位集群号。`deployment_id` 是 pctl 创建的 UUID，也是管理表的关联键和各机部署目录的标识。编辑、扩容和重启保留两者，复制配置与同名重建都分配新值。
 
-共规划十张表。[现有九张表](../pctl/src/catalog/schema.sql)保存管理配置、操作和步骤。`events` 留给任务 7。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
+[管理库 schema 3](../pctl/src/catalog/schema.sql) 共十张表，保存管理配置、操作、步骤和事件。机器可先于集群存在。机器在各集群的顺序、实例、操作和事件按 `deployment_id` 隔离，步骤跟随操作。实例名如 `asura-2` 只在部署内有意义。
 
 | 表 | 主要字段 | 约束和用途 |
 | --- | --- | --- |
@@ -203,7 +203,7 @@ Web 监听设置和数据库连接配置留在管理机。机器归属、daemon 
 
 集群分别保存锁定的 `pinned_version, management_api` 和参数快照 `template_flags_json, flags_json`。操作和步骤各自保存 `status, started_ms, finished_ms, error`。执行状态从 `running` 变为 `succeeded`、`failed` 或 `interrupted`。启动失败时保留最多 40 行、8 KiB 的输出尾部。
 
-接入事件表时，集群将另存 `last_event_id` 和 `events_from_ms`，分别表示本部署最后提交的事件号和清理后的时间下界，初值都为 0。两者独立于配置版本 `revision`，编辑配置时不覆盖它们。操作表对 `(deployment_id, operation_id)` 加唯一约束，事件通过可空的组合外键关联同一部署的操作。事件中的实例名是发生时的快照。
+每个集群另存 `last_event_id` 和 `events_from_ms`，分别表示本部署最后提交的事件号和清理后的时间下界，初值都为 0。两者独立于配置版本 `revision`，编辑配置时不覆盖它们。操作表对 `(deployment_id, operation_id)` 加唯一约束，事件通过可空的组合外键关联同一部署的操作。事件中的实例名是发生时的快照。`clusters.observed_json` 暂存上次观察的进程和心跳状态，两个查询者同时发现同一变化时只记录一次。
 
 ### 配置与编号
 
@@ -278,6 +278,8 @@ Yama 状态变化 ─┬→ 本机服务日志
 CLI 或 Rinne → 提交管理操作和步骤 → 单独追加操作摘要到 events
 ```
 
+下面的入队、发送和跨机汇总留给任务 8 和 9。管理端已按第 4 步写入管理事件。
+
 1. **控制面入队。** 复用已有 [OTel 上下文](../src/base/tracer.cc)，为控制面事件配置 `LoggerProvider`、`BatchLogRecordProcessor` 和 `OtlpHttpLogRecordExporter`。事件使用带 `EventName` 的 [LogRecord](https://opentelemetry.io/docs/specs/semconv/general/events/)。有活动 Span 时附带追踪标识。关闭 Trace 导出或未部署 Jaeger 时仍能发事件。
 2. **后台发送。** daemon 在[启动受管实例](../pctl/src/lifecycle.rs)时注入本机接收地址和部署身份。OTel 后台线程通过 [OTLP/HTTP Protobuf `POST /v1/logs`](https://opentelemetry.io/docs/specs/otlp/) 发送到本机 daemon 独立的回环端口。多个部署共用接收端，按 `deployment_id` 区分。普通日志仍写本机文件。控制面线程无需等待网络或数据库。
 3. **管理端汇总。** Yama 位于管理机时，本机 daemon 直接调用写库方法。远程 Agent 将事件暂存在有界内存队列中。管理端沿用[主动访问节点的方向](../pctl/src/node.rs)，首版只轮询部署了 Yama 的远程机器。拟通过 `POST /api/v1/nodes/events/drain` 每次从一台机器取一批，包含该机多个部署的事件。取出即移除，响应丢失不补发。
@@ -293,7 +295,7 @@ CLI 或 Rinne → 提交管理操作和步骤 → 单独追加操作摘要到 ev
 
 ## 事件历史如何保留
 
-拟在管理机的 `$PCTL_HOME/pctl.toml` 中设置保留天数，三个数据库后端使用同一配置。
+在管理机的 `$PCTL_HOME/pctl.toml` 中设置保留天数，三个数据库后端使用同一配置。
 
 ```toml
 [events]
@@ -302,19 +304,19 @@ retention_days = 7
 
 - 默认 7 天，接受 3、30、90 等正整数，按滚动的 N × 24 小时计算。无效配置报错并禁止清理。服务日志按自己的策略轮转。
 - 用管理端入库时的 `received_ms` 计算保留期。保留节点的 `time_ms` 供排障，迟到记录和节点时钟偏差不影响保留期。
-- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。汇总任务定期按部署推进 `events_from_ms`，按时间索引分批删除早于下界的行，缩短占用写锁的时间。该下界只前进，延长保留期不会找回已清理的数据。
+- 查询下界取当前保留期起点和 `events_from_ms` 的较大值。即使清理任务暂停，过期行也不可见。当前随每批写入推进该部署的 `events_from_ms`，按接收时间索引删除至多 256 行。空闲部署的过期行在下次写入时回收。任务 8 确定常驻汇总任务后再接入定期清理。该下界只前进，延长保留期不会找回已清理的数据。
 - 首版只配置天数。表、索引、事务日志和其他管理数据共用空间，实际容量按数据库监控，无法用事件内容大小准确限制数据库文件大小。
 
 ## 通过 pctl 和 Rinne 查询事件
 
 ### 供自动化工具使用的只读接口
 
-现在可用 [`pctl --json cluster events dev`](../pctl/cli/src/main.rs) 读取最近事件，CLI 的 [`api_version`](../pctl/src/model.rs) 为 1。接入管理库后，分析工具可在管理机上按部署查询，无需启动 Web、连接各机 daemon 或联系 Yama。
+[`pctl --json cluster events dev`](../pctl/cli/src/main.rs) 和 `GET /api/v1/clusters/dev/events` 共用[查询逻辑](../pctl/src/events/query.rs)。CLI 在管理机上直接查库，无需启动 Web、连接各机 daemon 或联系 Yama。
 
-**拟议的查询参数**用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。
+以下命令分别用于首次查询、翻页和下一轮增量查询。后两条命令的变量取自上一份成功响应的 `data`，只在对应值非空时使用。续读选项单独传入。HTTP 查询使用相同的参数名，去掉开头的 `--`。
 
 ```bash
-pctl --json cluster events dev --since 7d --instance asura-2 --level warning --limit 100
+pctl --json cluster events dev --since 7d --instance asura-2 --level success --limit 100
 pctl --json cluster events dev --cursor "$next_cursor"
 pctl --json cluster events dev --after "$checkpoint"
 ```
@@ -327,7 +329,7 @@ pctl --json cluster events dev --after "$checkpoint"
 | `--cursor` | 继续同一查询，沿用初始时间范围、筛选条件、页大小和读取上界 |
 | `--after` | 从上一次检查点之后读取新追加的记录，沿用同一组筛选条件 |
 
-标准输出只返回一个版本化 JSON 对象。示例采用拟议的 CLI `api_version = 2`，与 HTTP 路由版本独立。游标值仅作示意。分析 agent 先核对版本、退出码和 `ok`，只在成功时消费 `data`。
+标准输出只返回一个版本化 JSON 对象。CLI 和 HTTP 响应的 `api_version` 为 2，HTTP 路由仍使用 `/api/v1`。检查点仅作示意。分析 agent 先核对版本、退出码和 `ok`，只在成功时消费 `data`。
 
 ```json
 {
@@ -343,12 +345,13 @@ pctl --json cluster events dev --after "$checkpoint"
         "id": "8195",
         "time_ms": 1797953600000,
         "received_ms": 1797953600132,
-        "level": "warning",
-        "kind": "pain.member.offline",
-        "source": "yama",
+        "level": "success",
+        "kind": "step",
+        "source": "pctl",
         "instance": "asura-2",
-        "object": "asura:2",
-        "attributes": {"role": "asura", "node_id": 2, "reason": "heartbeat_timeout"}
+        "object": "asura-2",
+        "operation_id": "b36548b6-5299-4973-8438-f252db5630e3",
+        "attributes": {"action": "deploy", "step": {"kind": "start", "instance": "asura-2"}}
       }
     ],
     "next_cursor": null,
@@ -372,11 +375,13 @@ pctl --json cluster events dev --after "$checkpoint"
 
 ### 字段和 Web 展示
 
-OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` 和 `service.instance.id`。接收事件的 daemon 用它们核对部署、集群号、角色和实例。`EventName` 对应稳定的 `kind`，分片号等动态值放在 `attributes`。按约定接收对象编号、错误码、可选的 `trace_id`、`span_id` 和脱敏错误摘要。排除参数值、凭据和业务数据。只有管理端可关联 `operation_id`。
+管理端现有事件的 `source` 为 `pctl`。`attributes` 只保存必要的操作信息，不保存运行参数值。错误记录只携带错误码，操作详情和服务日志单独查询。
+
+计划接入的 OTel Resource 携带 `pain.deployment.id`、`pain.cluster.id`、`service.name` 和 `service.instance.id`。接收事件的 daemon 用它们核对部署、集群号、角色和实例。`EventName` 对应稳定的 `kind`，分片号等动态值放在 `attributes`。按约定接收对象编号、错误码、可选的 `trace_id`、`span_id` 和脱敏错误摘要。排除参数值、凭据和业务数据。只有管理端可关联 `operation_id`。
 
 `source` 表示报告组件，`object` 表示受影响对象，`instance` 是受影响的受管实例。Yama 在成员事件中附上目标角色和登记地址，管理端据此关联实例，无法匹配时留空。Yama 的成员编号和 pctl 实例名后缀各自分配，不能互相推算。错误与警告映射到 `error` 和 `warning`，恢复和操作成功映射到 `success`，其余为 `info`。
 
-Rinne 将扩展现有的 [`GET /api/v1/clusters/{name}/events`](../pctl/web/src/main.rs)，与 CLI 共用查询逻辑，复用[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)和[现有筛选](../pctl/web/assets/events.js)。只在事件页可见时[增量刷新](../pctl/web/assets/app.js)，可向前翻页，历史受限时提示用户。按字符串匹配事件 ID，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。
+Rinne 的[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)目前显示最近 500 条事件，在浏览器[按文本、级别和实例筛选](../pctl/web/assets/events.js)。事件 ID 按字符串匹配，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。任务 10 将使用检查点[增量刷新](../pctl/web/assets/app.js)，支持向前翻页和历史缺口提示。
 
 CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --json cluster operation dev "$operation_id"` 查看单次详情。Rinne 通过两个只读接口查询。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
 
@@ -408,7 +413,8 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | 2a、2b、4、4a. 机器归属与管控程序拆分 | [#49](https://github.com/paticcaa/pain/pull/49) 实现一机一个 daemon、三个可执行文件和共享管理逻辑。Rinne 和 CLI 直接调用各机 daemon | [跨账号和跨机测试](../pctl/tests/network.py)、[独立构建检查](../.github/workflows/ubuntu.yml) |
 | 3. 批量添加 | [#50](https://github.com/paticcaa/pain/pull/50) 统一范围解析和顺序，支持异常筛选、错误浮窗与失败重试 | [解析用例](../pctl/src/machine_list.rs)、[浏览器回归](../pctl/tests/browser.cjs) |
 | 5. 管理数据库 | [#51](https://github.com/paticcaa/pain/pull/51) 的[统一存储层](../pctl/src/catalog/)保存机器登记、编号、配置、端口、模板、部署包和持久参数。默认 SQLite，支持 MySQL 和 PostgreSQL | [三后端共用测试](../pctl/src/catalog/tests.rs)、[部署回归](../pctl/tests/integration.py) |
-| 6. 操作与步骤 | [管理库](../pctl/src/catalog/operations.rs)保存每次部署、扩容和启停的详情，CLI 和 Rinne 可独立翻页查询。中断后核实远端状态再重试 | [三后端共用测试](../pctl/src/catalog/tests.rs)、[扩容中断与恢复](../pctl/tests/integration.py)、[历史详情](../pctl/tests/browser.cjs) |
+| 6. 操作与步骤 | [#52](https://github.com/paticcaa/pain/pull/52) 的[管理库](../pctl/src/catalog/operations.rs)保存每次部署、扩容和启停的详情，CLI 和 Rinne 可独立翻页查询。中断后核实远端状态再重试 | [三后端共用测试](../pctl/src/catalog/tests.rs)、[扩容中断与恢复](../pctl/tests/integration.py)、[历史详情](../pctl/tests/browser.cjs) |
+| 7. 事件存储与 CLI 查询 | [按部署存储](../pctl/src/catalog/events.rs)，按天保留。CLI 和 HTTP 共用时间、筛选、分页和检查点 | [并发入库与保留边界](../pctl/src/catalog/tests.rs)、[命令行续读](../pctl/cli/tests/cli.rs)、[写入失败与跨接口翻页](../pctl/tests/integration.py) |
 
 后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
 
@@ -416,7 +422,6 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | --- | --- | --- |
 | 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
 | 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
-| 7. 事件存储与 CLI 查询 | 6 | 用管理操作摘要验证短事务、按天清理、分页、增量查询和同名重建。写事件失败不影响操作结果 |
 | 8. 本机 OTLP 与事件汇总 | 7 | 先确定由哪个进程持续拉取和清理。模拟发送端，覆盖纯远程集群、管理机也部署 Pain、关闭 Web、部署隔离、超时丢弃和限频日志 |
 | 9. Yama 心跳事件 | 8 | 本机和远端各验证一次离线与恢复。接收端停止时诊断日志仍在。正常心跳及大量成功或失败的 I/O 均不增加事件数 |
 | 10. Rinne 事件历史 | 7 | 与 CLI 对照筛选和翻页结果，核对操作详情、增量刷新、历史缺口及中英文展示 |

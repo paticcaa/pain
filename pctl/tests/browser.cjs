@@ -347,7 +347,7 @@ async function verify(page) {
     const agent = second.host + ':' + second.port;
     const error = {code:'conflict',daemon:agent,message:`pctl-daemon ${agent}: Port 8102 for oni-3 is occupied`};
     await page.route('**/clusters/staging/deploy', route =>
-      route.fulfill({status:409,json:{api_version:1,ok:false,error}}),{times:1});
+      route.fulfill({status:409,json:{api_version:2,ok:false,error}}),{times:1});
     await button('部署并启动').click();
     const toast = page.locator('#toast .snowui-toast');
     await toast.getByText(`staging · 部署失败 · 操作冲突 · ${error.message}`,{exact:true}).waitFor();
@@ -389,6 +389,7 @@ async function verify(page) {
     const {events} = await clusters('/staging/events');
     const failures = events.filter(e => e.level === 'error');
     assert.equal(failures.length,2);
+    assert.equal(typeof failures[0].id,'string');
     assert.equal(failures[1].operation_id,op.operation_id);
     assert(!failures[1].operation);
     const retry = await clusters('/staging/operations/' + failures[0].operation_id);
@@ -400,7 +401,8 @@ async function verify(page) {
     assert.equal(await page.locator('#drawer #output').textContent(),op.output);
     await page.keyboard.press('Escape');
     // The operation log must remain independently accessible without any events.
-    rmSync(join(failure.directory,'events.json'));
+    const stagingEvents = '**/clusters/staging/events?limit=500';
+    await page.route(stagingEvents, route => route.continue({url:route.request().url() + '&until=1'}));
     await page.getByText('暂无事件').waitFor();
     const history = '**/clusters/staging/operations';
     await page.route(history, route => route.continue({url:route.request().url() + '?limit=1'}));
@@ -428,6 +430,7 @@ async function verify(page) {
     await page.keyboard.press('Escape');
     assert(await button('操作历史').evaluate(el => el === document.activeElement));
     await page.unroute(history);
+    await page.unroute(stagingEvents);
     await page.locator('.page-title .menu button').click();
     await option('删除集群').click();
     await confirm('staging');
@@ -959,7 +962,7 @@ async function verify(page) {
     assert(await event.evaluate(el => el === document.activeElement));
     await page.locator('#events-tab').press('ArrowLeft');
     assert.equal(await page.locator('#query').inputValue(),'oni-1');
-    const events = '**/clusters/dev/events';
+    const events = '**/clusters/dev/events?limit=500';
     // Switching tabs draws the cached timeline before fetching it again.
     await Promise.all([
       page.waitForResponse(events),

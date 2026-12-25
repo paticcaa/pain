@@ -94,7 +94,7 @@ export default {
   errors: {
     invalid_argument: 'Invalid input', not_found: 'Not found', conflict: 'Operation blocked',
     operation_failed: 'Operation failed', io_error: 'I/O error', invalid_data: 'Invalid data',
-    request_failed: 'Request failed',
+    request_failed: 'Request failed', cursor_expired: 'Event history changed. Start a new query.',
   },
 
   totalClusters: 'Total clusters',

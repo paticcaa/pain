@@ -335,16 +335,26 @@ impl Plan {
         }
     }
 
-    pub fn apply(self, target: &str, entry: Option<&Entry>) -> Result<(String, Option<PathBuf>)> {
+    pub fn apply(
+        self,
+        store: &Store,
+        target: &str,
+        entry: Option<&Entry>,
+    ) -> Result<(String, Option<PathBuf>)> {
         match self {
             Self::Ready(id) => Ok((id, None)),
-            Self::Install(install) => install.apply(target, entry),
+            Self::Install(install) => install.apply(store, target, entry),
         }
     }
 }
 
 impl Install {
-    fn apply(&self, target: &str, entry: Option<&Entry>) -> Result<(String, Option<PathBuf>)> {
+    fn apply(
+        &self,
+        store: &Store,
+        target: &str,
+        entry: Option<&Entry>,
+    ) -> Result<(String, Option<PathBuf>)> {
         let result = send(self, target).and_then(|data| {
             let live = service(self.addr, &self.manager_id)?.ok_or_else(|| conflict(self.addr))?;
             if live.build != target
@@ -362,12 +372,17 @@ impl Install {
             && old.build != target
         {
             events::record(
+                store,
                 entry,
-                if result.is_ok() { "success" } else { "error" },
-                json!({"kind":"agent_upgrade","agent":self.addr,"build":target,
-                       "previous":old.build,
-                       "backup":result.as_ref().ok().map(|(_, backup)| backup),
-                       "error": result.as_ref().err().map(ToString::to_string)}),
+                events::Event {
+                    attributes: json!({"build":target, "previous":old.build,
+                    "backup":result.as_ref().ok().map(|(_, backup)| backup)}),
+                    ..events::Event::result(
+                        "agent_upgrade",
+                        &self.addr.to_string(),
+                        result.as_ref().err(),
+                    )
+                },
             );
         }
         result

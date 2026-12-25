@@ -239,7 +239,9 @@ confirmation and recovery.
 **View details** opens the latest operation's steps, timings and diagnostics.
 **Events** shows up to 500 recent events per cluster, including configuration
 changes, lifecycle operations and observed health changes. Filter by level,
-instance or text. Click a row to inspect the recorded details.
+instance or text. Click a row to inspect the recorded details. The management
+database retains seven days by default. Set `[events] retention_days` in
+`pctl.toml` to change the window. The CLI can page through the full window.
 
 ### Runtime settings
 
@@ -328,7 +330,7 @@ pctl pool show streams --cluster dev
 pctl cluster list
 pctl --json cluster show dev
 pctl --json cluster operations dev --limit 10
-pctl --json cluster events dev
+pctl --json cluster events dev --since 24h --level error
 pctl instance logs asura-2 --cluster dev --tail 80
 pctl instance restart asura-2 --cluster dev
 pctl daemon status
@@ -343,9 +345,12 @@ reuses the placement plan. See [cluster and pool design](docs/cn/cluster-and-poo
 The management database stores cluster definitions, port reservations and
 the steps of each deployment, expansion and process operation. Use the
 `operation_id` from the list with `pctl --json cluster operation dev "$operation_id"`
-to inspect one attempt, including startup output. Management schema 2 requires
+to inspect one attempt, including startup output. Management schema 3 requires
 a fresh catalog. Keep existing deployments with their original binaries.
-The management host keeps pinned binaries and recent events under
+For [event queries](docs/en/deployment.md#query-events), read `data.next_cursor` with
+`--cursor` until the final page. Use that page's `data.checkpoint` with `--after`
+for the next poll. Check for `api_version` 2 and keep event IDs as strings.
+The management host keeps pinned binaries under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
 processes, data and logs under `nodes/<deployment_id>/` in its own home. `pctl web stop` only stops
 the console. Use `pctl daemon start` and `pctl daemon stop` to run or stop

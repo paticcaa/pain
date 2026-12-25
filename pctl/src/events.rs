@@ -1,135 +1,152 @@
-//! A bounded timeline per managed cluster. Polling records transitions, not
-//! samples. A running operation is projected from the catalog until it ends.
-use crate::error::Result;
-use crate::model::{Health, OperationDetail, TimedStep, now_ms};
-use crate::store::{Entry, Store, read_json, write_json};
+//! Best-effort management events. Actions and their detailed results are
+//! committed separately, so losing a notification cannot change the outcome.
+mod query;
+
+use crate::error::{Error, Result};
+use crate::model::{Health, OperationDetail, TimedStep, now_ms, validate_name};
+use crate::store::{Entry, Store};
+pub use query::Query;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
-use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
+use std::collections::BTreeMap;
 
-const LIMIT: usize = 500;
-
-#[derive(Default, Serialize, Deserialize)]
-struct History {
-    sequence: u64,
-    observed: BTreeMap<String, (Health, Option<bool>)>,
-    events: VecDeque<Value>,
+pub(crate) struct Event<'a> {
+    pub time_ms: i64,
+    pub level: &'a str,
+    pub kind: &'a str,
+    pub source: &'a str,
+    pub instance: Option<&'a str>,
+    pub object: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
+    pub trace_id: Option<&'a str>,
+    pub span_id: Option<&'a str>,
+    pub attributes: Value,
+    pub error: Option<&'a str>,
 }
 
-impl History {
-    fn read(entry: &Entry) -> Result<Self> {
-        Ok(read_json(&entry.dir.join("events.json"))?.unwrap_or_default())
+impl<'a> Event<'a> {
+    pub fn new(kind: &'a str, level: &'a str, object: &'a str) -> Self {
+        Self {
+            time_ms: now_ms() as i64,
+            level,
+            kind,
+            source: "pctl",
+            instance: None,
+            object: Some(object),
+            operation_id: None,
+            trace_id: None,
+            span_id: None,
+            attributes: json!({}),
+            error: None,
+        }
     }
 
-    fn push(&mut self, time: u64, level: &str, mut event: Value) {
-        self.sequence += 1;
-        event["id"] = json!(self.sequence);
-        event["time_ms"] = json!(time);
-        event["level"] = json!(level);
-        // Steps are collected at completion. An agent upgrade can already
-        // have been recorded between two of them.
-        let index = self
-            .events
-            .partition_point(|e| e["time_ms"].as_u64().is_some_and(|t| t > time));
-        self.events.insert(index, event);
-        self.events.truncate(LIMIT);
+    // Store stable codes only. Raw diagnostics can include arguments or output.
+    pub fn result(kind: &'a str, object: &'a str, error: Option<&'a Error>) -> Self {
+        let level = if error.is_some() { "error" } else { "success" };
+        Self {
+            error: error.map(Error::code),
+            ..Self::new(kind, level, object)
+        }
     }
+}
 
-    fn operation(&mut self, detail: &OperationDetail) {
-        let op = &detail.summary;
-        let event = |kind: &str| {
-            json!({
-                "kind": kind, "operation_id": op.operation_id,
-                "action": op.action, "instance": op.instance
-            })
+pub fn list(store: &Store, name: &str, query: Query) -> Result<Value> {
+    validate_name(name)?;
+    store.catalog.events(name, query)
+}
+
+fn report(entry: &Entry, result: Result<()>) {
+    if let Err(error) = result {
+        eprintln!("Cannot record events for {}: {error}", entry.config.name);
+    }
+}
+
+pub(crate) fn record(store: &Store, entry: &Entry, event: Event<'_>) {
+    report(
+        entry,
+        store
+            .catalog
+            .append_events(&entry.config.deployment_id, &[event], None),
+    );
+}
+
+fn summary<'a>(name: &'a str, detail: &'a OperationDetail) -> Vec<Event<'a>> {
+    let op = &detail.summary;
+    let mut batch = Vec::with_capacity(detail.steps.len() + 1);
+    let target = |step: &TimedStep| json!({"kind":step.kind, "instance":step.instance});
+    for step in &detail.steps {
+        let instance = step.instance.as_deref().or(op.instance.as_deref());
+        let level = if step.status == "succeeded" {
+            "success"
+        } else {
+            "info"
         };
-        let target = |step: &TimedStep| json!({"kind":step.kind, "instance":step.instance});
-        self.push(op.started_at_ms, "info", event("begin"));
-        for step in &detail.steps {
-            let mut item = event("step");
-            item["step"] = target(step);
-            self.push(
-                step.finished_at_ms.unwrap_or(step.started_at_ms),
-                if step.status == "succeeded" {
-                    "success"
-                } else {
-                    "info"
-                },
-                item,
-            );
-        }
-        if let Some(end) = op.finished_at_ms {
-            let mut item = event("finish");
-            item["status"] = json!(op.status);
-            item["step_count"] = json!(detail.steps.len());
-            let success = op.status == "succeeded";
-            if !success && let Some(last) = detail.steps.last() {
-                item["step"] = target(last);
-            }
-            self.push(end, if success { "success" } else { "error" }, item);
-        }
-        // The command accounts for the expected transitions. Establish a fresh
-        // baseline at the next idle observation.
-        self.observed.clear();
+        batch.push(Event {
+            time_ms: step.finished_at_ms.unwrap_or(step.started_at_ms) as i64,
+            instance,
+            operation_id: Some(&op.operation_id),
+            attributes: json!({"action":op.action, "step":target(step)}),
+            ..Event::new("step", level, instance.unwrap_or(name))
+        });
     }
-}
-
-// Observation and command writers can run in different CLI processes. Keep
-// this short lock separate from the potentially long-running deployment lock.
-fn update_locked(entry: &Entry, change: impl FnOnce(&mut History) -> bool) -> Result<()> {
-    let guard = File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(entry.dir.join("events.lock"))?;
-    guard.lock()?;
-    let mut history = History::read(entry)?;
-    if change(&mut history) {
-        write_json(&entry.dir.join("events.json"), &history)?;
+    let success = op.status == "succeeded";
+    let failed_step = detail.steps.last().filter(|_| !success);
+    let instance = op
+        .instance
+        .as_deref()
+        .or_else(|| failed_step?.instance.as_deref());
+    let mut attributes =
+        json!({"action":op.action, "status":op.status, "step_count":detail.steps.len()});
+    if let Some(step) = failed_step {
+        attributes["step"] = target(step);
     }
-    Ok(())
-}
-
-// A damaged history must not prevent a stop, hide a failed launch or report
-// that an already committed configuration change failed. Reads still report it.
-fn update(entry: &Entry, change: impl FnOnce(&mut History) -> bool) {
-    if let Err(error) = update_locked(entry, change) {
-        eprintln!("Cannot update events for {}: {error}", entry.config.name);
-    }
-}
-
-pub fn record(entry: &Entry, level: &str, event: Value) {
-    update(entry, |history| {
-        history.push(now_ms(), level, event);
-        true
-    })
+    batch.push(Event {
+        time_ms: op.finished_at_ms.unwrap_or(op.started_at_ms) as i64,
+        instance,
+        operation_id: Some(&op.operation_id),
+        attributes,
+        error: op.error_code.as_deref(),
+        ..Event::new(
+            "finish",
+            if success { "success" } else { "error" },
+            instance.unwrap_or(name),
+        )
+    });
+    batch
 }
 
 pub(crate) fn finish(store: &Store, entry: &Entry, id: &str) {
-    match store.catalog.operation(&entry.config.deployment_id, id) {
-        Ok(op) => update(entry, |history| {
-            history.operation(&op);
-            true
+    let deployment = &entry.config.deployment_id;
+    report(
+        entry,
+        store.catalog.operation(deployment, id).and_then(|op| {
+            store
+                .catalog
+                .append_events(deployment, &summary(&entry.config.name, &op), None)
         }),
-        Err(error) => eprintln!("Cannot summarize operation {id}: {error}"),
-    }
+    );
 }
 
-pub fn observe(entry: &Entry, states: BTreeMap<String, (Health, Option<bool>)>) {
-    update(entry, |history| history.observe(states))
+type States = BTreeMap<String, (Health, Option<bool>)>;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Observation {
+    operation: Option<String>,
+    states: States,
 }
 
-impl History {
-    fn observe(&mut self, states: BTreeMap<String, (Health, Option<bool>)>) -> bool {
-        if self.observed == states {
-            return false;
+// A completed command establishes a new baseline. Polling only reports
+// subsequent transitions until the service itself supplies those events.
+impl Observation {
+    fn changes(&self, previous: &Self) -> Vec<Event<'_>> {
+        let mut events = Vec::new();
+        if previous.operation != self.operation {
+            return events;
         }
-        let time = now_ms();
-        for (id, &(health, online)) in &states {
-            let Some(&(old, previous)) = self.observed.get(id) else {
+        for (id, &(health, online)) in &self.states {
+            let Some(&(old, before)) = previous.states.get(id) else {
                 continue;
             };
             if health != old {
@@ -139,42 +156,44 @@ impl History {
                     Health::Unknown => "warning",
                     Health::Exited | Health::Unhealthy => "error",
                 };
-                self.push(
-                    time,
-                    level,
-                    json!({"kind":"health","instance":id,"health":health}),
-                );
-            } else if let (Some(was), Some(is)) = (previous, online)
+                events.push(Event {
+                    instance: Some(id),
+                    attributes: json!({"health":health}),
+                    ..Event::new("health", level, id)
+                });
+            } else if let (Some(was), Some(is)) = (before, online)
                 && was != is
             {
-                self.push(
-                    time,
-                    if is { "success" } else { "warning" },
-                    json!({"kind":"heartbeat","instance":id,"online":is}),
-                );
+                events.push(Event {
+                    instance: Some(id),
+                    attributes: json!({"online":is}),
+                    ..Event::new("heartbeat", if is { "success" } else { "warning" }, id)
+                });
             }
         }
-        self.observed = states;
-        true
+        events
     }
 }
 
-pub fn list(store: &Store, entry: &Entry) -> Result<Value> {
-    let current = store.progress(entry)?;
-    let mut history = History::read(entry)?;
-    if let Some(op) = current.filter(|op| op.status == "running")
-        && !history
-            .events
-            .iter()
-            .any(|e| e["operation_id"] == op.operation_id)
-    {
-        history.operation(
-            &store
+pub(crate) fn observe(store: &Store, entry: &Entry, operation: Option<&str>, states: States) {
+    let deployment = &entry.config.deployment_id;
+    let current = Observation {
+        operation: operation.map(str::to_owned),
+        states,
+    };
+    report(
+        entry,
+        store.catalog.observed(deployment).and_then(|before| {
+            let after = serde_json::to_string(&current)?;
+            if before == after {
+                return Ok(());
+            }
+            let batch = current.changes(&serde_json::from_str(&before)?);
+            store
                 .catalog
-                .operation(&entry.config.deployment_id, &op.operation_id)?,
-        );
-    }
-    Ok(json!({"events":history.events}))
+                .append_events(deployment, &batch, Some((&before, &after)))
+        }),
+    );
 }
 
 #[cfg(test)]
@@ -182,50 +201,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_observations_only_log_changes() {
-        let mut history = History::default();
-        for (health, online) in [
-            (Health::Running, true),
-            (Health::Running, true),
-            (Health::Running, false),
-            (Health::Running, false),
-            (Health::Unknown, false),
-            (Health::Running, true),
-        ] {
-            history.observe(BTreeMap::from([(
-                "asura-1".to_owned(),
-                (health, Some(online)),
-            )]));
-        }
-        let events = history.events;
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0]["health"], "running");
-        assert_eq!(events[1]["level"], "warning");
-        assert_eq!(events[2]["kind"], "heartbeat");
-    }
-
-    #[test]
-    fn completed_steps_do_not_move_upgrades_before_deployment() {
-        let mut history = History::default();
-        history.push(20, "success", json!({"kind":"agent_upgrade"}));
-        history.push(10, "info", json!({"kind":"begin"}));
-        history.push(30, "success", json!({"kind":"finish"}));
-        let events: Vec<_> = history
-            .events
-            .iter()
-            .map(|e| e["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(events, ["finish", "agent_upgrade", "begin"]);
-    }
-
-    #[test]
-    fn recent_events_are_bounded_and_ordered_even_with_matching_times() {
-        let mut history = History::default();
-        for _ in 0..LIMIT + 10 {
-            history.push(123, "info", json!({"kind":"create"}));
-        }
-        assert_eq!(history.events.len(), LIMIT);
-        assert_eq!(history.events.front().unwrap()["id"], LIMIT + 10);
-        assert_eq!(history.events.back().unwrap()["id"], 11);
+    fn observations_report_transitions_once_and_reset_after_a_command() {
+        let observe = |op: &str, health, online| Observation {
+            operation: Some(op.to_owned()),
+            states: BTreeMap::from([("oni-1".into(), (health, online))]),
+        };
+        let running = observe("start", Health::Running, Some(true));
+        let late = observe("start", Health::Running, Some(false));
+        let unknown = observe("start", Health::Unknown, None);
+        let stopped = observe("stop", Health::Stopped, None);
+        assert!(running.changes(&Observation::default()).is_empty());
+        assert!(running.changes(&running).is_empty());
+        let lost = late.changes(&running);
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0].kind, "heartbeat");
+        assert_eq!(lost[0].attributes["online"], false);
+        assert_eq!(running.changes(&late)[0].level, "success");
+        assert_eq!(unknown.changes(&late)[0].kind, "health");
+        assert!(stopped.changes(&running).is_empty());
     }
 }

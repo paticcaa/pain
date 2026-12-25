@@ -215,7 +215,7 @@ pub(crate) fn plan(
 
 impl Preparation {
     pub fn apply(self, store: &Store, entry: Option<&Entry>) -> Result<Vec<Outcome>> {
-        let results = parallel(4, self.plans, |plan| plan?.apply(&self.build, entry));
+        let results = parallel(4, self.plans, |plan| plan?.apply(store, &self.build, entry));
         let mut failure = None;
         let mut rows = Vec::new();
         for (&machine, result) in self.machines.iter().zip(results) {
