@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     viewBox="0 0 640 152" font-family="monospace" text-anchor="middle" fill="#172c3b">
+     viewBox="0 0 640 152" font-family="monospace" text-anchor="middle" fill="#1c1c1c">
   <style>text { font-size: 17px } @media (max-width: 480px) { text { font-size: 24px } }</style>
   <defs>
     <g id="stream">
-      <path d="M0 0h42m-7-6 7 6-7 6" fill="none" stroke="#539c9b" stroke-width="2"/>
-      <rect x="46" y="-22" width="224" height="44" rx="8" fill="white" stroke="#b6cdd4"/>
+      <path d="M0 0h42m-7-6 7 6-7 6" fill="none" stroke="#808080" stroke-width="2"/>
+      <rect x="46" y="-22" width="224" height="44" rx="8" fill="white" stroke="#cccccc"/>
       <text x="158" y="1" dominant-baseline="central">/db/t042/wal</text>
     </g>
   </defs>
-  <rect width="640" height="152" rx="10" fill="#f5f8fa"/>
+  <rect width="640" height="152" rx="10" fill="#f7f7f7"/>
   <path d="M90 76h46q12 0 12-12V53q0-12 12-12h34m-58 35q12 0 12 12v11q0 12 12 12h34"
-        stroke="#539c9b" stroke-width="2" fill="none"/>
-  <circle cx="148" cy="76" r="4" fill="#087d68"/>
-  <rect x="22" y="54" width="94" height="44" rx="8" fill="#142d3a"/>
+        stroke="#808080" stroke-width="2" fill="none"/>
+  <circle cx="148" cy="76" r="4" fill="#1c1c1c"/>
+  <rect x="22" y="54" width="94" height="44" rx="8" fill="#1c1c1c"/>
   <text x="69" y="77" dominant-baseline="central" fill="white">dev</text>
-  <g fill="#d8f6ed" stroke="#70beab">
+  <g fill="#e8e8e8" stroke="#808080">
     <rect x="192" y="19" width="156" height="44" rx="8"/>
     <rect x="192" y="89" width="156" height="44" rx="8"/>
   </g>

@@ -28,6 +28,15 @@ async function verify(browser, width, en) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, name);
     const language = await page.locator('html').getAttribute('lang');
     assert.equal(await page.locator('.languages [aria-current]').getAttribute('lang'), language);
+    const active = page.locator('.examples input:checked + label, .links [aria-current], .outline [aria-current]');
+    assert.ok(await active.evaluateAll(items => {
+      const ink = getComputedStyle(document.body).color;
+      return items.length && items.every(item => getComputedStyle(item).color === ink);
+    }), name);
+    // Inline links must remain distinguishable without a separate accent color.
+    const linksInText = page.locator('article p a:not(:has(img)), article .source');
+    assert.ok(await linksInText.evaluateAll(items =>
+      items.every(link => getComputedStyle(link).textDecorationLine === 'underline')), name);
     const base = site + (language === 'en' ? 'en/' : 'cn/');
     const featured = ['quickstart/', 'deployment/', 'sdk/'].map(path => base + path);
     assert.deepEqual(await links('.bar > a.wide:not(.github)'), [...featured, base + 'sdk/cpp/api/']);
