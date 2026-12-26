@@ -165,12 +165,7 @@ pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
     if !busy && installed {
         let observed = states
             .iter()
-            .map(|s| {
-                let online = topology
-                    .and_then(|t| t.member(entry, &s.instance))
-                    .map(|m| m.online);
-                (s.instance.id.clone(), (s.health, online))
-            })
+            .map(|s| (s.instance.id.clone(), s.health))
             .collect();
         events::observe(
             store,

@@ -44,6 +44,19 @@ class Monitoring(InstalledManager):
         expected = {i["id"]: i["endpoint"] for i in expanded["instances"]}
         self.wait_for("9090/api/v1/targets", all_scraped)
 
+        # Traces go to Jaeger while member events go to the local daemon.
+        self.call("instance", "stop", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
+        self.member_events(1)
+        self.call("instance", "start", "oni-1", "--cluster", "dev")
+        recovered, _ = self.member_events(2)
+
+        def has_heartbeat(body):
+            return any(span["spanId"] == recovered["span_id"] and span["name"] == "Heartbeat"
+                       for resource in body["result"]["resourceSpans"]
+                       for scope in resource["scopeSpans"] for span in scope["spans"])
+
+        self.wait_for(f"16686/api/v3/traces/{recovered['trace_id']}", has_heartbeat)
+
     def wait_for(self, path, ready):
         last = None
         for _ in range(60):

@@ -60,6 +60,7 @@ export default {
   noEvents: '暂无事件',
   eventFailed: '无法加载事件',
   eventSummary: {
+    timeout:'成员心跳超时', recovered:'成员心跳已恢复',
     create:'已创建集群配置', edit:'已更新集群配置', copy:name => `已从 ${name} 复制配置`,
     pool:'已创建 Pool', poolFailed:'创建 Pool 失败',
     flag:(name,persist,error) => (error ? '调整失败' : persist ? '已应用并持久化' : '已临时应用') + ' · ' + name,

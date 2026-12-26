@@ -76,7 +76,7 @@ class InstalledManager(unittest.TestCase):
             subprocess.run([self.bin / "pctl", service, "stop"], capture_output=True, env=self.env, timeout=30)
 
     def member_events(self, count, name="dev"):
-        for _ in range(60):
+        for _ in range(120):
             rows = self.call("cluster", "events", name, "--source", "yama")["events"]
             if len(rows) >= count:
                 self.assertEqual(len(rows), count)
@@ -1813,6 +1813,7 @@ class LocalClusters(InstalledManager):
         self.assertEqual([p["id"] for p in recovered["pools"]], [pool["id"]])
 
     def test_membership_and_timeout(self):
+        self.start_console()
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
         with socket.socket() as sock:
@@ -1840,12 +1841,16 @@ class LocalClusters(InstalledManager):
         self.assertFalse(external["online"])
         self.assertEqual(external["last_heartbeat_ms"], 0)
         original = dev["instances"][-1]["membership"]
+        self.member_events(0)
         self.call("instance", "stop", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
-        for _ in range(25):
-            latest = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
-            if not latest["online"]:
-                break
-            time.sleep(.3)
+        # No cluster status poll between the last heartbeat and the event.
+        offline, = self.member_events(1)
+        self.assertEqual((offline["kind"], offline["level"]), ("pain.member.offline", "warning"))
+        self.assertEqual(offline["instance"], "oni-1")
+        self.assertEqual(offline["object"], f"oni:{original['node']['id']}")
+        self.assertEqual(offline["attributes"], {"role": "oni", "node_id": original["node"]["id"],
+                                                 "endpoint": original["node"]["endpoint"]})
+        latest = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
         self.assertFalse(latest["online"])
         self.assertEqual(latest["node"], original["node"])
         started = self.call("instance", "start", "oni-1", "--cluster", "dev")
@@ -1853,6 +1858,39 @@ class LocalClusters(InstalledManager):
         self.assertTrue(current["online"])
         self.assertEqual(current["node"], original["node"])
         self.assertGreater(current["last_heartbeat_ms"], original["last_heartbeat_ms"])
+        online, first = self.member_events(2)
+        self.assertEqual(first, offline)
+        self.assertEqual((online["kind"], online["level"]), ("pain.member.online", "success"))
+        self.assertEqual(online["attributes"], offline["attributes"])
+        self.assertRegex(online["trace_id"], r"^[0-9a-f]{32}$")
+        self.assertRegex(online["span_id"], r"^[0-9a-f]{16}$")
+        self.assertEqual(self.call("cluster", "events", "dev", "--kind", "heartbeat")["events"], [])
+
+    def test_heartbeat_log_survives_receiver_outage(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        yama, asura, _ = self.deploy("dev")["instances"]
+        log = Path(yama["directory"]) / "yama.log"
+
+        def wait_for_event(kind):
+            marker = (f"event:pain.member.{kind} role:asura node_id:{asura['membership']['node']['id']} "
+                      f"endpoint:{asura['endpoint']}")
+            for _ in range(100):
+                if marker in log.read_text(errors="replace"):
+                    return
+                time.sleep(.1)
+            self.fail(f"Yama did not log {marker}")
+
+        self.call("daemon", "stop")
+        self.addCleanup(self.call, "daemon", "start")
+        member = os.pidfd_open(asura["pid"])
+        self.addCleanup(os.close, member)
+        signal.pidfd_send_signal(member, signal.SIGSTOP)
+        try:
+            wait_for_event("offline")
+        finally:
+            signal.pidfd_send_signal(member, signal.SIGCONT)
+        wait_for_event("online")
+        self.assertFalse(self.call("daemon", "status")["running"])
 
     def test_batch_disk_registration_and_reporting(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
@@ -2069,6 +2107,7 @@ class LocalClusters(InstalledManager):
         self.assertGreater(first["received_ms"], first["time_ms"])
         self.assertNotIn("operation_id", first)
         self.assertEqual(self.get("/clusters/dev/events?source=yama&instance=asura-1")["events"], [first])
+        return [newest, first]
 
     def test_full_lifecycle(self):
         url_file = os.environ.get("PCTL_TEST_LIFECYCLE_URL_FILE")
@@ -2097,7 +2136,7 @@ class LocalClusters(InstalledManager):
             self.call("cluster", "deploy", "dev", error="conflict")
             self.assertEqual(self.get("/clusters/dev")["state"], "failed")
         dev = self.deploy("dev")
-        self.check_local_events(dev)
+        baseline = self.check_local_events(dev)
         self.assertFalse((Path(dev["directory"]) / "deployment.json").exists())
         path = "/clusters/dev/operations"
         page = self.get(path + "?limit=1")
@@ -2194,6 +2233,11 @@ class LocalClusters(InstalledManager):
         self.assertEqual(member["replica_count"], len(pool["partitions"]))
         self.assertEqual(len(rejoined["pools"]), 1)
         self.sdk(rejoined, "default", "/hello.txt", create=False)
+        changes = self.member_events(len(baseline) + 2)
+        self.assertEqual(changes[2:], baseline)
+        self.assertEqual([(e["instance"], e["kind"]) for e in changes[:2]],
+                         [(leader, "pain.member.online"), (leader, "pain.member.offline")])
+        self.member_events(0, "test")
         self.assertTrue(self.call("instance", "logs", leader, "--cluster", "dev")["text"])
         warning = self.call("instance", "restart", "yama-1", "--cluster", "dev", error="confirmation_required")
         self.assertIn("Pool", warning["reason"])
@@ -2219,6 +2263,8 @@ class LocalClusters(InstalledManager):
         self.assertTrue(new_pool["ready"])
         self.sdk(fresh, "next", "/hello.txt", create=False, success=False)
         self.sdk(fresh, "next", "/hello.txt")
+        # Restarting Yama and serving both successful and failed I/O stays quiet.
+        self.assertEqual(self.member_events(len(changes)), changes)
         self.assertEqual(self.get("/clusters/dev")["running"], 5)
         # An unexpected exit must stay visible until explicitly recovered.
         os.kill(second["instances"][-1]["pid"], signal.SIGINT)

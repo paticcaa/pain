@@ -1,4 +1,9 @@
 #include <gflags/gflags.h>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include "common/cluster/server.h"
 #include "yama/yama_service_impl.h"
 
@@ -20,7 +25,8 @@ int main(int argc, char* argv[]) {
         LOG(ERROR) << "Heartbeat timeout must be positive";
         return 1;
     }
-    pain::yama::Topology topology{std::chrono::milliseconds(FLAGS_pain_yama_heartbeat_timeout_ms)};
+    const std::chrono::milliseconds timeout(FLAGS_pain_yama_heartbeat_timeout_ms);
+    pain::yama::Topology topology{timeout, pain::yama::make_member_event_sink()};
     auto status =
         topology.open(FLAGS_pain_yama_data_path, FLAGS_pain_yama_cluster_id, FLAGS_pain_yama_create_if_missing);
     if (!status.ok()) {
@@ -41,6 +47,20 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    std::jthread monitor([&topology, timeout](std::stop_token stop) {
+        using namespace std::chrono_literals;
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+        std::condition_variable_any cv;
+        while (!stop.stop_requested()) {
+            cv.wait_for(lock, stop, std::min(timeout, 250ms), [] {
+                return false;
+            });
+            if (!stop.stop_requested()) {
+                topology.check_heartbeats();
+            }
+        }
+    });
     server.RunUntilAskedToQuit();
     return 0;
 }

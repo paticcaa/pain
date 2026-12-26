@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -132,6 +133,20 @@ class PrivateNetwork(unittest.TestCase):
         # Neither client needs a daemon on the management host to run a remote cluster.
         request("", {"name": "remote", "machines": hosts, "asuras": 1})
         self.assertEqual(request("/remote/deploy", {})["running"], 3)
+        # Rinne pulls from the remote Yama's daemon even with no local daemon.
+        def member_events(count):
+            for _ in range(60):
+                events = request("/remote/events?source=yama")["events"]
+                if len(events) >= count:
+                    return [(e["instance"], e["kind"]) for e in reversed(events)]
+                time.sleep(.2)
+            self.fail(f"Missing remote heartbeat events: {events}")
+
+        pctl("instance", "stop", "asura-1", "--cluster", "remote", "--confirm", "asura-1")
+        lost = [("asura-1", "pain.member.offline")]
+        self.assertEqual(member_events(1), lost)
+        pctl("instance", "start", "asura-1", "--cluster", "remote")
+        self.assertEqual(member_events(2), lost + [("asura-1", "pain.member.online")])
         self.assertEqual(pctl("cluster", "stop", "remote", "--confirm", "remote")["active"], 0)
         request("/remote/delete", {"confirm": "remote"})
         self.assertFalse(pctl("daemon", "status")["running"])

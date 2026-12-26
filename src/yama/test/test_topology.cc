@@ -26,6 +26,7 @@ using proto::yama::Pool;
 
 constexpr int kFirstAsuraPort = 8001;
 constexpr int kOniPort = 8101;
+constexpr auto kHeartbeatTimeout = 5s;
 
 class TopologyTest : public testing::Test {
 protected:
@@ -79,7 +80,11 @@ protected:
 
     butil::ScopedTempDir _dir;
     Topology::Clock::time_point _now;
-    Topology _topology{5s, [this] {
+    std::vector<MemberEvent> _events;
+    MemberEventSink _record = [this](const MemberEvent& event) {
+        _events.push_back(event);
+    };
+    Topology _topology{kHeartbeatTimeout, std::ref(_record), [this] {
                            return _now;
                        }};
     static constexpr uint32_t kClusterId = 1;
@@ -87,6 +92,88 @@ protected:
     std::vector<Node> _asuras;
     Node _oni;
 };
+
+TEST_F(TopologyTest, OnlyHeartbeatTransitionsEmitEvents) {
+    auto oni = node(ROLE_ONI, kOniPort);
+    ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
+    _now += 10s;
+    _topology.check_heartbeats();
+    constexpr int kRenewals = 100;
+    for (int i = 0; i < kRenewals; ++i) {
+        ASSERT_TRUE(beat(oni).ok());
+        _now += kHeartbeatTimeout - 1ms;
+        _topology.check_heartbeats();
+    }
+    _now += 1ms;
+    EXPECT_FALSE(describe().nodes(0).online());
+    EXPECT_TRUE(_events.empty());
+    _topology.check_heartbeats();
+    ASSERT_EQ(_events.size(), 1);
+    EXPECT_FALSE(_events.front().online);
+    EXPECT_EQ(_events.front().role, ROLE_ONI);
+    EXPECT_EQ(_events.front().node_id, oni.id());
+    EXPECT_EQ(_events.front().endpoint, oni.endpoint());
+
+    // Neither an invalid report nor rebuilding catalog indexes resets the timeout.
+    EXPECT_EQ(beat(oni, {{1, true}}).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    ASSERT_TRUE(_topology.register_node(node(ROLE_ASURA, kFirstAsuraPort)).ok());
+    _now += 30s;
+    _topology.check_heartbeats();
+    EXPECT_EQ(_events.size(), 1);
+    ASSERT_TRUE(beat(oni).ok());
+    ASSERT_TRUE(beat(oni).ok());
+    ASSERT_EQ(_events.size(), 2);
+    EXPECT_TRUE(_events.back().online);
+}
+
+TEST_F(TopologyTest, AHeartbeatAtExpiryCannotHideTheTimeout) {
+    auto asura = node(ROLE_ASURA, kFirstAsuraPort);
+    ASSERT_TRUE(_topology.register_node(asura, &asura).ok());
+    ASSERT_TRUE(beat(asura).ok());
+    _now += kHeartbeatTimeout;
+    ASSERT_TRUE(beat(asura).ok());
+    _topology.check_heartbeats();
+    ASSERT_EQ(_events.size(), 2);
+    EXPECT_EQ(_events.front().role, ROLE_ASURA);
+    EXPECT_FALSE(_events.front().online);
+    EXPECT_TRUE(_events.back().online);
+}
+
+TEST_F(TopologyTest, SlowTimeoutDeliveryDoesNotBlockTopologyOrReorderRecovery) {
+    auto asura = node(ROLE_ASURA, kFirstAsuraPort);
+    ASSERT_TRUE(_topology.register_node(asura, &asura).ok());
+    ASSERT_TRUE(beat(asura).ok());
+    _now += kHeartbeatTimeout;
+    std::promise<void> started;
+    std::promise<void> resume;
+    _record = [&](const MemberEvent& event) {
+        if (!event.online) {
+            started.set_value();
+            EXPECT_EQ(resume.get_future().wait_for(5s), std::future_status::ready);
+        }
+        _events.push_back(event);
+    };
+    std::jthread scan([this] {
+        _topology.check_heartbeats();
+    });
+    ASSERT_EQ(started.get_future().wait_for(5s), std::future_status::ready);
+    std::jthread recovery([&] {
+        EXPECT_TRUE(beat(asura).ok());
+    });
+    const auto deadline = Topology::Clock::now() + 5s;
+    while (!describe().nodes(0).online() && Topology::Clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    EXPECT_TRUE(describe().nodes(0).online());
+    const auto before_delivery = std::chrono::system_clock::now();
+    resume.set_value();
+    scan.join();
+    recovery.join();
+    ASSERT_EQ(_events.size(), 2);
+    EXPECT_FALSE(_events.front().online);
+    EXPECT_TRUE(_events.back().online);
+    EXPECT_LE(_events.back().detected_at, before_delivery);
+}
 
 TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
     auto oni = node(ROLE_ONI, kOniPort);
@@ -178,6 +265,11 @@ TEST_F(TopologyTest, HeartbeatsCannotRegisterDisks) {
     EXPECT_EQ(current.node().disks_size(), 1);
     ASSERT_EQ(current.reported_disks_size(), 1);
     EXPECT_EQ(current.reported_disks(0).index(), 0);
+
+    _now += 5s;
+    EXPECT_EQ(_topology.heartbeat(request, &reply).error_code(), PAIN_ERR_NOT_FOUND);
+    ASSERT_EQ(_events.size(), 2);
+    EXPECT_TRUE(_events.back().online);
 
     oni.add_disks()->set_index(1);
     ASSERT_TRUE(_topology.register_node(oni).ok());
@@ -315,6 +407,20 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     EXPECT_NE(asura.partition_id.load(), id.partition_id());
     handle->close();
     EXPECT_EQ(handle->file_id(), id);
+
+    // Neither successful SDK traffic nor repeated per-request failures are
+    // membership changes, even while the replica host is sending heartbeats.
+    constexpr int kOpenAttempts = 256;
+    for (int i = 0; i < kOpenAttempts; ++i) {
+        asura.reply_pool = 0;
+        ASSERT_EQ(logs->open("/m", {}, &stream).error_code(), PAIN_ERR_NOT_FOUND);
+        asura.reply_pool = routes.id();
+        ASSERT_TRUE(logs->open("/m", {}, &stream).ok());
+        std::unique_ptr<FileStream> file(stream);
+    }
+    reporter.request_stop();
+    reporter.join();
+    EXPECT_TRUE(_events.empty());
 }
 
 TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomically) {
@@ -404,8 +510,11 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
         Topology wrong(5s);
         EXPECT_EQ(wrong.open(path, kClusterId + 1).error_code(), PAIN_ERR_FAILED_PRECONDITION);
     }
-    Topology after(5s);
+    Topology after(5s, [](const MemberEvent&) {
+        ADD_FAILURE() << "A new session has no previous heartbeats";
+    });
     ASSERT_TRUE(after.open(path, kClusterId).ok());
+    after.check_heartbeats();
     GetClusterResponse cluster;
     after.describe(&cluster);
     EXPECT_TRUE(cluster.initialized());
@@ -529,6 +638,11 @@ TEST_F(TopologyTest, RebindAnOfflineNodeWithoutReassigningItsNumber) {
     ASSERT_TRUE(_topology.register_node(changed).ok());
     EXPECT_EQ(beat(_oni).error_code(), PAIN_ERR_PERMISSION_DENIED);
     EXPECT_TRUE(beat(changed).ok());
+    ASSERT_EQ(_events.size(), 2);
+    EXPECT_FALSE(_events.front().online);
+    EXPECT_EQ(_events.front().endpoint, _oni.endpoint());
+    EXPECT_TRUE(_events.back().online);
+    EXPECT_EQ(_events.back().endpoint, changed.endpoint());
     auto wrong = changed;
     wrong.set_id(changed.id() + 1);
     EXPECT_EQ(beat(wrong).error_code(), PAIN_ERR_PERMISSION_DENIED);

@@ -252,7 +252,11 @@ Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `e
 
 Start Rinne with `pctl web start`. It polls the node daemons in the background every second, even with the browser closed. The same API serves local and remote nodes. A remote-only cluster needs neither a daemon on the manager nor a connection from the nodes back to Rinne.
 
-Rinne currently polls machines assigned a Yama instance. Each daemon sets a dedicated loopback OTLP/HTTP endpoint for Yama, even with tracing disabled. The management package accepts `pain.member.offline` and `pain.member.online`. Query them with `pctl --json cluster events dev --source yama`. The current core does not yet emit these events. Changes detected during status queries still have source `pctl`.
+Use `pctl --json cluster events dev --source yama` to read member heartbeat events. After each Yama start, the first valid heartbeat from each Asura or Oni sets a baseline. Yama emits one `pain.member.offline` (warning) on timeout and one `pain.member.online` (success) on recovery, even if nobody checks cluster status. Routine heartbeats and individual I/O successes or failures produce no events.
+
+Rinne polls only machines assigned a Yama instance. Yama writes to `yama.log` first. An OTel worker sends batches over OTLP/HTTP to the local daemon's loopback address, even with tracing disabled. Events may be lost while the receiver is unavailable. Read the log in Yama's instance directory or run `pctl instance logs yama-1 --cluster dev` once the daemon is back. Each event includes the member's role, ID and endpoint in `attributes`. Filter by instance name, such as `--instance oni-1`, for managed members.
+
+Recovery events include the `trace_id` and `span_id` of the heartbeat request. With tracing enabled, look up the trace in Jaeger and match the span ID to `Heartbeat`. Timeouts detected by the background check have no associated request.
 
 `pctl web stop` pauses collection and periodic cleanup. The CLI can still query the management database. Each daemon holds up to 1,024 pending events across all deployments. It rejects new events when full and loses the queue on restart. Rinne drains what remains when it starts again. Check `daemon/stdout.log` on the node and `web/stdout.log` on the manager for diagnostics. If the original OTLP port is unavailable when the daemon restarts, existing Yama processes pick up the new endpoint on their next start.
 
@@ -278,7 +282,7 @@ pctl --json cluster events dev --after "$checkpoint"
 
 Check the exit status, `api_version` 2 and `ok` before reading `data.events`. Follow `next_cursor` until it is null. Save `checkpoint` only after processing the final page, even when no events matched. Queries with `--until` have no checkpoint. Use either continuation option by itself.
 
-Deduplicate by `(deployment_id, id)` and keep the decimal `id` as a string. Each event has an occurrence time `time_ms`, an affected `object`, an optional `instance` and structured `attributes`. The `error` field holds a code. Look up `operation_id` for diagnostics. Health and heartbeat transitions are sampled during cluster status queries and may miss brief outages.
+Deduplicate by `(deployment_id, id)` and keep the decimal `id` as a string. Each event has an occurrence time `time_ms`, an affected `object`, an optional `instance` and structured `attributes`. The `error` field holds a code. Look up `operation_id` for diagnostics. Cluster status queries sample process health and may miss brief process outages.
 
 `from_ms` and `until_ms` describe the effective window. A null end means no explicit upper time bound. `history_limited` indicates that retention clipped the range. If a deployment was recreated or the start of a poll has expired, `cursor_expired` (HTTP 410) signals a gap. Record the gap and query again by time. Events are best effort. Check live state with `cluster show` and use service logs for diagnosis.
 

@@ -318,7 +318,7 @@ fn event_history(db: &Catalog, config: &Cluster, other: &Cluster, operation: &st
         Err(Error::CursorExpired)
     ));
 
-    let unmatched = read(json!({"kind":"heartbeat","since":"30m"})).unwrap();
+    let unmatched = read(json!({"kind":"pain.member.offline","since":"30m"})).unwrap();
     assert_eq!(unmatched["from_ms"], NOW - 30 * 60_000);
     assert_eq!(unmatched["events"], json!([]));
     // The first page fixes the read ceiling. Keep all filters on later

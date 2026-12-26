@@ -238,10 +238,11 @@ confirmation and recovery.
 
 **View details** opens the latest operation's steps, timings and diagnostics.
 **Events** shows up to 500 recent events per cluster, including configuration
-changes, lifecycle operations and observed health changes. Filter by level,
-instance or text. Click a row to inspect the recorded details. The management
-database retains seven days by default. Set `[events] retention_days` in
-`pctl.toml` to change the window. The CLI can page through the full window.
+changes, lifecycle operations, process health changes, heartbeat timeouts
+and recoveries. Filter by level, instance or text. Click a row to inspect
+the recorded details. The management database retains seven days by default.
+Set `[events] retention_days` in `pctl.toml` to change the window. Use the
+CLI to page through the full window.
 
 ### Runtime settings
 
@@ -354,7 +355,9 @@ The management host keeps pinned binaries under
 `${PCTL_HOME:-$HOME/deployment/pain}/clusters`. Each daemon keeps its assigned
 processes, data and logs under `nodes/<deployment_id>/` in its own home. Rinne polls daemons
 on machines running Yama for control-plane events, even with the browser closed.
-The receiver is ready for member events. The current core does not yet emit them.
+Yama logs each member heartbeat timeout and recovery and sends it to the local
+daemon in the background. Use `pctl --json cluster events dev --source yama`
+to see these events. They work with tracing disabled.
 `pctl web stop` stops the console, node event collection and periodic cleanup.
 The CLI can still query stored events. Use `pctl daemon start` and `pctl daemon stop` to run or stop
 the daemon independently. Install the management package with `./z.py install management` or the

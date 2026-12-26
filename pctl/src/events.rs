@@ -131,25 +131,23 @@ pub(crate) fn finish(store: &Store, entry: &Entry, id: &str) {
     );
 }
 
-type States = BTreeMap<String, (Health, Option<bool>)>;
-
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Observation {
     operation: Option<String>,
-    states: States,
+    health: BTreeMap<String, Health>,
 }
 
-// A completed command establishes a new baseline. Polling only reports
-// subsequent transitions until the service itself supplies those events.
+// A completed command establishes a new process health baseline. Only Yama
+// knows whether a heartbeat expired between two polls.
 impl Observation {
     fn changes(&self, previous: &Self) -> Vec<Event<'_>> {
         let mut events = Vec::new();
         if previous.operation != self.operation {
             return events;
         }
-        for (id, &(health, online)) in &self.states {
-            let Some(&(old, before)) = previous.states.get(id) else {
+        for (id, &health) in &self.health {
+            let Some(&old) = previous.health.get(id) else {
                 continue;
             };
             if health != old {
@@ -164,25 +162,22 @@ impl Observation {
                     attributes: json!({"health":health}),
                     ..Event::new("health", level, id)
                 });
-            } else if let (Some(was), Some(is)) = (before, online)
-                && was != is
-            {
-                events.push(Event {
-                    instance: Some(id),
-                    attributes: json!({"online":is}),
-                    ..Event::new("heartbeat", if is { "success" } else { "warning" }, id)
-                });
             }
         }
         events
     }
 }
 
-pub(crate) fn observe(store: &Store, entry: &Entry, operation: Option<&str>, states: States) {
+pub(crate) fn observe(
+    store: &Store,
+    entry: &Entry,
+    operation: Option<&str>,
+    health: BTreeMap<String, Health>,
+) {
     let deployment = &entry.config.deployment_id;
     let current = Observation {
         operation: operation.map(str::to_owned),
-        states,
+        health,
     };
     report(
         entry,
@@ -205,22 +200,20 @@ mod tests {
 
     #[test]
     fn observations_report_transitions_once_and_reset_after_a_command() {
-        let observe = |op: &str, health, online| Observation {
+        let observe = |op: &str, health| Observation {
             operation: Some(op.to_owned()),
-            states: BTreeMap::from([("oni-1".into(), (health, online))]),
+            health: BTreeMap::from([("oni-1".into(), health)]),
         };
-        let running = observe("start", Health::Running, Some(true));
-        let late = observe("start", Health::Running, Some(false));
-        let unknown = observe("start", Health::Unknown, None);
-        let stopped = observe("stop", Health::Stopped, None);
+        let running = observe("start", Health::Running);
+        let unknown = observe("start", Health::Unknown);
+        let stopped = observe("stop", Health::Stopped);
         assert!(running.changes(&Observation::default()).is_empty());
         assert!(running.changes(&running).is_empty());
-        let lost = late.changes(&running);
+        let lost = unknown.changes(&running);
         assert_eq!(lost.len(), 1);
-        assert_eq!(lost[0].kind, "heartbeat");
-        assert_eq!(lost[0].attributes["online"], false);
-        assert_eq!(running.changes(&late)[0].level, "success");
-        assert_eq!(unknown.changes(&late)[0].kind, "health");
+        assert_eq!(lost[0].kind, "health");
+        assert_eq!(lost[0].attributes["health"], "unknown");
+        assert_eq!(running.changes(&unknown)[0].level, "success");
         assert!(stopped.changes(&running).is_empty());
     }
 }
