@@ -297,6 +297,11 @@ fn event_history(db: &Catalog, config: &Cluster, other: &Cluster, operation: &st
     assert_eq!(page["events"][0]["received_ms"], NOW);
     assert_eq!(page["from_ms"], NOW - DAY);
     let cursor = page["next_cursor"].clone();
+    let head = page["head_checkpoint"].clone();
+    assert!(head.is_string());
+    let bounded = read(json!({"limit":1,"until":NOW+1})).unwrap();
+    assert!(bounded["next_cursor"].is_string());
+    assert!(bounded["head_checkpoint"].is_null());
     assert!(matches!(
         read(json!({"after":cursor})),
         Err(Error::Invalid(_))
@@ -331,6 +336,7 @@ fn event_history(db: &Catalog, config: &Cluster, other: &Cluster, operation: &st
             Event::new("edit", "success", &config.name),
         ],
     );
+    let live = read(json!({"after":head})).unwrap();
     let mut ids = vec![];
     loop {
         ids.extend(
@@ -345,9 +351,11 @@ fn event_history(db: &Catalog, config: &Cluster, other: &Cluster, operation: &st
         }
         assert!(page["checkpoint"].is_null());
         page = read(json!({"cursor":page["next_cursor"]})).unwrap();
+        assert!(page["head_checkpoint"].is_null());
     }
     assert_eq!(ids, (1..=48).rev().collect::<Vec<_>>());
     let delta = read(json!({"after":page["checkpoint"]})).unwrap();
+    assert_eq!(live, delta);
     assert_eq!(delta["events"].as_array().unwrap().len(), 2);
     assert_eq!(delta["events"][0]["id"], "50");
     assert_eq!(delta["events"][1]["id"], "49");

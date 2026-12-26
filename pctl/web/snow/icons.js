@@ -18,6 +18,7 @@ import refresh from '@snowui-design-system/resources/assets/icons/phosphor/regul
 import copy from '@snowui-design-system/resources/assets/icons/phosphor/regular/copy.svg';
 import more from '@snowui-design-system/resources/assets/icons/snowui/regular/three-dots.svg';
 import search from '@snowui-design-system/resources/assets/icons/snowui/regular/search.svg';
+import filter from '@snowui-design-system/resources/assets/icons/phosphor/regular/funnel-simple.svg';
 import trash from '@snowui-design-system/resources/assets/icons/phosphor/regular/trash.svg';
 import alert from '@snowui-design-system/resources/assets/icons/phosphor/regular/warning.svg';
 import info from '@snowui-design-system/resources/assets/icons/phosphor/regular/info.svg';
@@ -26,7 +27,7 @@ import pause from '@snowui-design-system/resources/assets/icons/phosphor/regular
 
 const icons = {
   globe, cluster, box, server, check, circle, stop, play, plus, upload, back, down, right,
-  external, close, edit, refresh, copy, more, search, trash, alert, info, clock, pause
+  external, close, edit, refresh, copy, more, search, filter, trash, alert, info, clock, pause
 };
 
 // Only package assets are emitted as markup. Labels are separate, escaped text.

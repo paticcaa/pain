@@ -327,6 +327,108 @@ async function verify(page) {
     await page.setViewportSize({width:1360,height:900});
     await language('zh-CN');
   }
+  async function eventHistory() {
+    const create = () => pctl('cluster','create','archive','--machine',first.host);
+    const edit = () => pctl('cluster','edit','archive','--asuras','1');
+    const remove = () => pctl('cluster','delete','archive','--confirm','archive');
+    const ids = (...args) => pctl('cluster','events','archive',...args).events.map(e => e.id);
+    const rows = page.locator('.event-table tbody tr:visible');
+    const shown = () => rows.evaluateAll(items => items.map(item => item.dataset.id));
+    create();
+    for (let i = 0; i < 51; i++) edit();
+    await page.goto(url + '/#/archive');
+    await page.getByRole('tab',{name:'事件'}).click();
+    await page.getByText('已加载 50 条').waitFor();
+    assert.deepEqual(await shown(),ids('--limit','50'));
+    assert.match(await rows.first().locator('td').first().innerText(),/\d{4}年\d{1,2}月\d{1,2}日/);
+
+    // Follow the live edge without reading the rest of the snapshot.
+    edit();
+    const delta = await page.waitForResponse('**/archive/events?after=*');
+    assert.deepEqual([...new URL(delta.url()).searchParams.keys()],['after']);
+    await page.locator('.event-table tr[data-id="53"]').waitFor();
+    assert.deepEqual(await shown(),ids('--limit','51'));
+    await page.route('**/archive/events?cursor=*',route => route.fulfill({status:503}),{times:1});
+    await button('加载更早的事件').press('Enter');
+    await page.getByText('无法加载事件').waitFor();
+    assert.deepEqual(await shown(),ids('--limit','51'));
+    await button('重试').click();
+    await page.locator('.event-table tr[data-id="1"]').waitFor();
+    const snapshot = ids();
+    assert.deepEqual(await shown(),snapshot);
+    await page.evaluate(() => window.scrollTo(0,800));
+    const position = await page.evaluate(() => window.scrollY);
+    edit();
+    await button('查看新事件').waitFor();
+    const latest = await button('查看新事件').boundingBox();
+    assert(latest.y >= 0 && latest.y + latest.height <= page.viewportSize().height);
+    assert.equal(await page.evaluate(() => window.scrollY),position);
+    assert.deepEqual(await shown(),snapshot);
+    await button('查看新事件').click();
+    await page.locator('.event-table tr[data-id="54"]').waitFor();
+    assert.deepEqual(await shown(),ids('--limit','50'));
+
+    await choose(page.locator('#source'),'yama');
+    await page.locator('#no-match').waitFor();
+    await choose(page.locator('#source'),'pctl');
+    await button('更多筛选').press('Enter');
+    await modal.locator('[name=kind]').fill('create');
+    await modal.locator('[name=object]').fill('archive');
+    await modal.locator('[name=since]').fill('2001-01-01T00:00:31');
+    await modal.locator('[name=until]').fill('2000-01-01T00:00');
+    await button('应用筛选').click();
+    await modal.getByText(/结束时间须晚于/).waitFor();
+    await modal.locator('[name=until]').fill('2099-01-01T00:00');
+    await checkMobile();
+    await page.setViewportSize({width:320,height:844});
+    const seconds = modal.locator('.snowui-input-date-segment').nth(5);
+    const calendar = modal.locator('.snowui-input-date-trigger').first();
+    const bounds = await seconds.boundingBox();
+    assert(bounds.x + bounds.width <= (await calendar.boundingBox()).x);
+    await shot('mobile-event-filters');
+    const [filtered] = await Promise.all([
+      page.waitForRequest('**/archive/events?*until=*'),
+      button('应用筛选').click(),
+    ]);
+    assert.deepEqual(Object.fromEntries(new URL(filtered.url()).searchParams), {
+      limit:'50',source:'pctl',kind:'create',object:'archive',
+      since:String(Date.parse('2001-01-01T00:00:31')),until:String(Date.parse('2099-01-01T00:00')),
+    });
+    await page.getByText(/受保留期限影响/).waitFor();
+    assert.deepEqual(await shown(),ids('--source','pctl','--kind','create','--object','archive'));
+    await language('en');
+    await page.getByText(/Retention limits/).waitFor();
+    await button('More filters').click();
+    assert.equal(await modal.locator('[name=since]').inputValue(),'2001-01-01T00:00:31');
+    await page.keyboard.press('Escape');
+    await checkMobile();
+    await shot('mobile-event-history-en');
+    await language('zh-CN');
+    await page.setViewportSize({width:1440,height:960});
+    await button('清除筛选').click();
+    await page.getByText('已加载 50 条').waitFor();
+    await page.locator('#query').fill('已创建集群配置');
+    await page.locator('#no-match').waitFor();
+    await button('加载更早的事件').click();
+    await page.locator('.event-table tr[data-id="1"]').waitFor();
+    assert.deepEqual(await shown(),['1']);
+    assert.equal(await page.locator('#matches').textContent(),'匹配 1 / 54');
+    await shot('event-search');
+
+    // Names and event numbers can be reused by an unrelated deployment.
+    remove();
+    create();
+    await button('立即刷新').click();
+    await page.getByText('事件历史可能有缺口').waitFor();
+    assert.equal(await rows.count(),0);
+    await shot('event-gap');
+    await button('重新查询').click();
+    await rows.first().waitFor();
+    assert.deepEqual(await shown(),ids());
+    remove();
+    await page.goto(url);
+    await page.getByText('还没有集群').waitFor();
+  }
   async function failedDeployment() {
     // A real, short-lived executable that rejects the core's flags and prints
     // to stderr. Only use it on our disposable loopback worker.
@@ -401,8 +503,9 @@ async function verify(page) {
     assert.equal(await page.locator('#drawer #output').textContent(),op.output);
     await page.keyboard.press('Escape');
     // The operation log must remain independently accessible without any events.
-    const stagingEvents = '**/clusters/staging/events?limit=500';
+    const stagingEvents = '**/clusters/staging/events?limit=*';
     await page.route(stagingEvents, route => route.continue({url:route.request().url() + '&until=1'}));
+    await button('清除筛选').click();
     await page.getByText('暂无事件').waitFor();
     const history = '**/clusters/staging/operations';
     await page.route(history, route => route.continue({url:route.request().url() + '?limit=1'}));
@@ -499,7 +602,10 @@ async function verify(page) {
     await page.setViewportSize({width:1440,height:960});
     await button('Cancel',modal).click();
     await language('zh-CN');
-    if (!process.env.PCTL_BROWSER_NODES) await failedDeployment();
+    if (!process.env.PCTL_BROWSER_NODES) {
+      await eventHistory();
+      await failedDeployment();
+    }
     await button('创建集群').click();
     await modal.locator('input[name=name]').fill('dev');
     await modal.locator('input[name=host]').fill('127.invalid');
@@ -939,14 +1045,19 @@ async function verify(page) {
     assert(await button('查看详情').evaluate(el => el === document.activeElement));
     assert.equal(await panelTop(),draftTop);
     await page.locator('#query').fill('oni-1');
-    const events = '**/clusters/dev/events?limit=500';
+    const events = '**/clusters/dev/events?*';
+    const unknown = 'future.' + 'x'.repeat(100) + '<b>name</b>';
+    const longObject = 'node-'.repeat(50);
     await page.route(events,async route => {
       const response = await route.fetch();
       const json = await response.json();
-      const member = {source:'yama',instance:'oni-1',object:'oni:1',time_ms:Date.now(),
+      if (!new URL(route.request().url()).searchParams.has('limit')) return route.fulfill({response});
+      const member = {source:'yama',instance:'oni-1',object:'oni:1',time_ms:Date.now(),received_ms:Date.now(),
         attributes:{role:'oni',node_id:1,endpoint:'127.0.0.1:8101'}};
-      json.data.events.unshift({...member,id:'9002',kind:'pain.member.online',level:'success'},
-                               {...member,id:'9001',kind:'pain.member.offline',level:'warning'});
+      json.data.events.unshift({...member,id:'9002',kind:'pain.member.online',level:'success',
+                                 trace_id:'ab'.repeat(16),span_id:'cd'.repeat(8)},
+                               {...member,id:'9001',kind:'pain.member.offline',level:'warning'},
+                               {...member,id:'9000',kind:unknown,object:longObject,level:'info'});
       await route.fulfill({response,json});
     });
     await page.getByRole('tab',{name:'事件'}).click();
@@ -955,7 +1066,11 @@ async function verify(page) {
     await button('成员心跳超时').click();
     await page.locator('#drawer').getByText('oni:1').waitFor();
     await page.keyboard.press('Escape');
-    await button('成员心跳已恢复').waitFor();
+    await button('成员心跳已恢复').click();
+    for (const field of ['Yama','pain.member.online','127.0.0.1:8101','ab'.repeat(16),'cd'.repeat(8)]) {
+      await page.locator('#drawer').getByText(field,{exact:true}).waitFor();
+    }
+    await page.keyboard.press('Escape');
     if (workers.length) {
       await button('远程 pctl-daemon 已升级').click();
       await page.locator('#drawer').getByText(/backups\/upgrade-/).waitFor();
@@ -963,7 +1078,13 @@ async function verify(page) {
       await page.keyboard.press('Escape');
     }
     await shot('events');
+    assert.equal(await height('.event-table tr[data-id="9000"]'),40);
     await checkMobile();
+    assert.equal(await height('.event-table tr[data-id="9000"]'),await height('.event-table tr[data-id="9001"]'));
+    await button(unknown).click();
+    await page.locator('#drawer').getByText(longObject,{exact:true}).waitFor();
+    await page.locator('#drawer').getByText(unknown,{exact:true}).first().waitFor();
+    await page.keyboard.press('Escape');
     await shot('mobile-events');
     await language('en');
     await button('Member heartbeat timed out').waitFor();
@@ -971,8 +1092,23 @@ async function verify(page) {
     await language('zh-CN');
     await page.unroute(events);
     await page.setViewportSize({width:1440,height:960});
-    await choose(page.locator('#level'),'success');
-    await choose(page.locator('#object'),'asura-1');
+    // Resolve an older filter last. Its result must never replace the newer selection.
+    const levelOnly = url => url.pathname.endsWith('/dev/events') &&
+      url.searchParams.get('level') === 'success' && !url.searchParams.has('instance');
+    let release;
+    const delayed = new Promise(resolve => { release = resolve; });
+    await page.route(levelOnly,async route => { await delayed; await route.continue(); },{times:1});
+    await Promise.all([
+      page.waitForRequest(req => levelOnly(new URL(req.url()))),
+      choose(page.locator('#level'),'success'),
+    ]);
+    assert.equal(await page.locator('.event-table:visible').count(),0);
+    await choose(page.locator('#instance'),'asura-1');
+    await page.locator('#matches').filter({hasText:/^1 条事件$/}).waitFor();
+    const lateResponse = page.waitForResponse(res => levelOnly(new URL(res.url())));
+    release();
+    await lateResponse;
+    await settle();
     assert.equal(await page.locator('tr[data-key]:visible').count(),1);
     const event = page.locator('tr[data-key]:visible button');
     await event.click();
@@ -986,7 +1122,7 @@ async function verify(page) {
       page.waitForResponse(events),
       page.locator('#processes-tab').press('ArrowRight'),
     ]);
-    assert.equal(await selected(page.locator('#object')),'asura-1');
+    assert.equal(await selected(page.locator('#instance')),'asura-1');
     assert.equal(await selected(page.locator('#level')),'success');
     await page.locator('#events-tab').press('ArrowRight');
     const samples = page.locator('#results .charts figcaption small');
@@ -1031,6 +1167,7 @@ async function verify(page) {
     await page.keyboard.press('Escape');
     await page.unroute(events);
     await button('重试').click();
+    await page.locator('.event-error').waitFor({state:'hidden'});
     await page.locator('.event-table').waitFor();
     await page.getByRole('tab',{name:'进程管理'}).click();
     await page.locator('#query').fill('');

@@ -4,8 +4,8 @@
 
 | 进度 | 范围 |
 | --- | --- |
-| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)、[操作持久化](#操作和外部副作用)、[事件查询](#通过-pctl-和-rinne-查询事件)、[本机 OTLP 接收与 Rinne 拉取](#事件怎样到达数据库)和[Yama 心跳变化检测与发送](#哪些变化产生事件)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
-| 待实现 | [核心与管控分开发布](#版本管理与发布策略)、[独立发起机器升级](#已登记机器如何升级-daemon)和[Rinne 历史翻页](#字段和-web-展示) |
+| 已实现 | [机器登记与进程互斥](#一台机器一个-daemon)、[批量准备](#第一步如何准备机器)、[三个独立程序和统一的节点接口](#进程和数据流)、准备时按需升级远程 daemon、[管理数据库](#管理库的数据模型)、[操作持久化](#操作和外部副作用)、[事件查询](#通过-pctl-和-rinne-查询事件)、[本机 OTLP 接收与 Rinne 拉取](#事件怎样到达数据库)、[Yama 心跳变化检测与发送](#哪些变化产生事件)和[Rinne 事件历史](#字段和-web-展示)。当前用法见[部署指南](../docs/cn/deployment.md#管理-daemon) |
+| 待实现 | [核心与管控分开发布](#版本管理与发布策略)和[独立发起机器升级](#已登记机器如何升级-daemon) |
 
 事件管道的目标是让管理员能查到两次轮询之间的状态变化。例如 `asura-2` 一度心跳超时，随后恢复。即使这期间没有打开浏览器，也希望能从 CLI 和 Rinne 查到相同的两条记录。事件允许丢失，诊断依靠服务日志，当前状态向 Yama 和各机 daemon 核实，操作结果单独保存。
 
@@ -369,6 +369,7 @@ pctl --json cluster events dev --after "$checkpoint"
       }
     ],
     "next_cursor": null,
+    "head_checkpoint": null,
     "checkpoint": "c-4vF1Q"
   }
 }
@@ -395,7 +396,11 @@ pctl --json cluster events dev --after "$checkpoint"
 
 `source` 表示报告组件，`object` 表示受影响对象，`instance` 是受影响的受管实例。Yama 在成员事件中附上目标角色和登记地址，管理端据此关联实例，无法匹配时留空。Yama 的成员编号和 pctl 实例名后缀各自分配，不能互相推算。错误与警告映射到 `error` 和 `warning`，恢复和操作成功映射到 `success`，其余为 `info`。
 
-Rinne 的[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)目前显示最近 500 条事件，在浏览器[按文本、级别和实例筛选](../pctl/web/assets/events.js)。事件 ID 按字符串匹配，实例筛选匹配 `instance`，对象列优先显示 `object`。按事件名和参数生成中英文摘要，未知事件名按纯文本展示。任务 10 将使用检查点[增量刷新](../pctl/web/assets/app.js)，支持向前翻页和历史缺口提示。
+Rinne 的[集群事件页](https://www.figma.com/design/kQrZSWXDcE3epXUflh65nw?node-id=16-643)每次[读取 50 条](../pctl/web/assets/events.js)。级别、来源、实例、事件类型、对象和接收时间由管理库筛选，与 CLI 使用相同条件。关键词匹配已加载的对象、实例、类型和本地化摘要。对象列优先显示 `object`，实例筛选匹配 `instance`。时间列显示发生日期和时间，未识别的事件名按纯文本展示。
+
+未指定结束时间且有多页结果时，首页额外提供 `head_checkpoint`，以首次查询的事件号上界追踪新记录。Rinne 用它单独发起 `after` 查询，同时保留原来的 `next_cursor` 供用户向前翻页。两条读取路径互不推进。一页能显示全部结果时直接使用 `checkpoint`。需要完整读取历史的工具仍在末页处理完成后保存进度。
+
+[增量刷新](../pctl/web/assets/app.js)时，查看历史的用户可以等读完当前记录后再点击「查看新事件」。指定结束时间的查询不轮询事件。保留范围缩短时显示有效起点，续读过期或部署变更时清空旧结果并提示重新查询。
 
 CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --json cluster operation dev "$operation_id"` 查看单次详情。Rinne 通过两个只读接口查询。操作列表由 `GET /api/v1/clusters/{name}/operations` 按开始时间和操作 ID 倒序分页返回。点击操作或关联事件时，通过 `GET /api/v1/clusters/{name}/operations/{operation_id}` 查询步骤和启动输出。即使操作摘要丢失，仍可从操作记录进入详情。
 
@@ -430,7 +435,8 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | 6. 操作与步骤 | [#52](https://github.com/paticcaa/pain/pull/52) 的[管理库](../pctl/src/catalog/operations.rs)保存每次部署、扩容和启停的详情，CLI 和 Rinne 可独立翻页查询。中断后核实远端状态再重试 | [三后端共用测试](../pctl/src/catalog/tests.rs)、[扩容中断与恢复](../pctl/tests/integration.py)、[历史详情](../pctl/tests/browser.cjs) |
 | 7. 事件存储与 CLI 查询 | [#53](https://github.com/paticcaa/pain/pull/53) [按部署存储](../pctl/src/catalog/events.rs)，按天保留。CLI 和 HTTP 共用时间、筛选、分页和检查点 | [并发入库与保留边界](../pctl/src/catalog/tests.rs)、[命令行续读](../pctl/cli/tests/cli.rs)、[写入失败与跨接口翻页](../pctl/tests/integration.py) |
 | 8. 本机 OTLP 与事件汇总 | [#54](https://github.com/paticcaa/pain/pull/54) [daemon 接收本机 OTLP](../pctl/src/events/otlp.rs)，[Rinne 后台拉取并清理](../pctl/src/events/relay.rs)，管理机和远程节点走同一路径 | [模拟发送端](../pctl/tests/otlp.py)、[纯远程与本机部署、重启、隔离和超时](../pctl/tests/integration.py)、[三后端清理](../pctl/src/catalog/tests.rs) |
-| 9. Yama 心跳事件 | [Yama 检测成员心跳变化](../src/yama/topology.cc)，[先记日志再异步导出](../src/yama/events.cc)。pctl 查询只记录进程健康变化 | [到期边界、并发恢复和 I/O](../src/yama/test/test_topology.cc)、[本机和接收端停机](../pctl/tests/integration.py)、[纯远程](../pctl/tests/network.py)、[核对 Jaeger 中的心跳 Span](../pctl/tests/monitoring.py) |
+| 9. Yama 心跳事件 | [#55](https://github.com/paticcaa/pain/pull/55) [Yama 检测成员心跳变化](../src/yama/topology.cc)，[先记日志再异步导出](../src/yama/events.cc)。pctl 查询只记录进程健康变化 | [到期边界、并发恢复和 I/O](../src/yama/test/test_topology.cc)、[本机和接收端停机](../pctl/tests/integration.py)、[纯远程](../pctl/tests/network.py)、[核对 Jaeger 中的心跳 Span](../pctl/tests/monitoring.py) |
+| 10. Rinne 事件历史 | [按条件翻页并增量刷新](../pctl/web/assets/events.js)，链接操作详情，提示保留范围和缺口 | [首屏与末页读取](../pctl/src/catalog/tests.rs)、[CLI 与 HTTP 交叉续读](../pctl/tests/integration.py)、[中英文及窄屏交互](../pctl/tests/browser.cjs) |
 
 后续任务各自提交，连同调用方、测试、[pctl 使用说明](../.agents/skills/pain-pctl/SKILL.md)和中英文文档一起评审。尚未接入的依赖先用最小接口验证。
 
@@ -438,6 +444,5 @@ CLI 用 `pctl --json cluster operations dev` 查看操作历史，用 `pctl --js
 | --- | --- | --- |
 | 2c. 按机器独立升级 daemon | 2a、2b | 验证同版本不同构建、过期确认、并发冲突、停机升级、断连复查、回滚与部分重试。共用机器只切换一次，所有 Pain 实例 PID 不变 |
 | 4b. 核心与管控分开发布 | 2b、4a | 按标签校验版本和产物。只改 Rinne 时另两个文件摘要不变，核心版本不同但 `management_api` 相同的集群各用自己的 `sad`，接口冲突时阻止单独升级 |
-| 10. Rinne 事件历史 | 7 | 与 CLI 对照筛选和翻页结果，核对操作详情、增量刷新、历史缺口及中英文展示 |
 
 Pool 与磁盘状态事件在心跳事件验证后按来源单独评审。整机参数修改另行设计。

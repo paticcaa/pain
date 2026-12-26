@@ -237,12 +237,12 @@ See [agent upgrades](docs/cn/deployment.md#升级远程-pctl-daemon) for CLI
 confirmation and recovery.
 
 **View details** opens the latest operation's steps, timings and diagnostics.
-**Events** shows up to 500 recent events per cluster, including configuration
-changes, lifecycle operations, process health changes, heartbeat timeouts
-and recoveries. Filter by level, instance or text. Click a row to inspect
-the recorded details. The management database retains seven days by default.
-Set `[events] retention_days` in `pctl.toml` to change the window. Use the
-CLI to page through the full window.
+**Events** follows configuration changes, operations, process health and
+member heartbeat changes. Filter the full history by level, instance, source,
+kind, object or receipt time. Text search covers loaded events. Select
+**Load earlier events** to read back in batches of 50. Select a row to
+inspect the event or its operation. The management database retains seven
+days by default. Set `[events] retention_days` in `pctl.toml` to change it.
 
 ### Runtime settings
 
