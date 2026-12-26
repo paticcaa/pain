@@ -3,7 +3,8 @@ import { $, button, copyText, dialogs, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
 import { runtimeFlags } from './flags.js';
-import { requestOperation, confirmAction, copyCluster, createPool, poolInfo, instanceInfo, systemInfo } from './forms.js';
+import { requestOperation, confirmAction, copyCluster, createPool, eventFilters, poolInfo, instanceInfo, systemInfo } from './forms.js';
+import { readTimeline } from './events.js';
 import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
 import { setValue } from './select.js';
 
@@ -11,7 +12,7 @@ const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
 let info, current, list, revision = 0, timer, previous;
-const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',object:''}});
+const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',instance:'',source:''}});
 let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
 
 function selected() {
@@ -26,32 +27,34 @@ function drawHeader() {
 }
 
 function applyFilters() {
-  if (!$('#query')) return;
+  if (!$('#query') || $('#event-history')?.inert) return;
   const selected = filters[tab];
   const query = selected.query.trim().toLowerCase();
   const events = tab === 'events';
   const rows = main.querySelectorAll('tr[data-key]');
   let matches = 0;
   for (const row of rows) {
-    const {role,state,key,level,object} = row.dataset;
+    const {role,state,key} = row.dataset;
     const status = ['stopped','running'].includes(state) ? state : 'error';
-    const mismatch = events
-      ? (selected.level && selected.level !== level) || (selected.object && selected.object !== object)
-      : (selected.role && selected.role !== role) || (selected.health && selected.health !== status);
+    const mismatch = !events && ((selected.role && selected.role !== role) || (selected.health && selected.health !== status));
     row.hidden = Boolean(mismatch || !key.includes(query));
     if (!row.hidden) matches++;
   }
-  const count = (events ? t.eventCount : t.processCount)(rows.length);
-  $('#matches').textContent = matches === rows.length ? count : `${matches} / ${count}`;
+  const count = events ? (timeline.next_cursor ? t.loadedEvents : t.eventCount) : t.processCount;
+  let label = count(rows.length);
+  if (matches !== rows.length) label = events ? t.eventMatches(matches,rows.length) : `${matches} / ${label}`;
+  $('#matches').textContent = events && !timeline.events ? '' : label;
   $('.toolbar [data-action=clear]').hidden = !Object.values(selected).some(Boolean);
-  $('#no-match').hidden = matches > 0;
+  const empty = $('#no-match');
+  if (empty) empty.hidden = matches > 0;
 }
 
 function draw() {
   if (current?.state === 'scaling' && $('#modal .scale-plan')) dialogs.close($('#modal'));
   if (current) updateDrawer(current);
   if (main.inert || main.querySelector('button[aria-expanded=true]')) return;
-  const content = current ? detail(current,tab,timeline) : overview(list);
+  const content = current ? detail(current,tab,timeline,filters.events) : overview(list);
+  displayedEvents = timeline.events || [];
   if (previous !== content) {
     const active = document.activeElement;
     const focus = main.contains(active) ? active : null;
@@ -59,12 +62,11 @@ function draw() {
     const tableScroll = $('.table-wrap')?.scrollLeft || 0;
     main.innerHTML = content;
     previous = content;
-    displayedEvents = timeline.events || [];
     if ($('.table-wrap')) $('.table-wrap').scrollLeft = tableScroll;
     if ($('#query')) {
       for (const [key,value] of Object.entries(filters[tab])) {
         if (key === 'query') $('#query').value = value;
-        else setValue($('#' + key),value);
+        else if ($('#' + key,main)) setValue($('#' + key,main),value);
       }
       applyFilters();
     }
@@ -87,7 +89,8 @@ function schedule() {
   }, pending.size || current?.busy ? 700 : 3000);
 }
 
-async function refresh(manual = false) {
+async function refresh(action = '') {
+  clearTimeout(timer);
   const token = ++revision;
   const name = selected();
   try {
@@ -95,18 +98,21 @@ async function refresh(manual = false) {
       info = await request('/version');
       drawHeader();
     }
-    const data = await request(name ? base + '/' + name : base);
+    // Paging and filtering only query the event store, even on a large cluster.
+    const eventsOnly = (action === 'earlier' || action === 'latest') && !timeline.expired && current?.name === name;
+    const data = eventsOnly ? current : await request(name ? base + '/' + name : base);
     if (token !== revision) return;
     if (name && tab === 'events') {
       // A timeline error must not disable cluster management or the process tab.
-      const history = await request(base + '/' + name + '/events?limit=500').catch(e => ({error:e.message}));
+      const reading = () => main.inert || $('.event-table :focus') || $('.event-table')?.getBoundingClientRect().top < 0;
+      const history = await readTimeline(data,filters.events,timeline,action,reading);
       if (token !== revision) return;
       timeline = history;
     }
     current = name ? data : null;
     if (!name) list = data;
     draw();
-    if (manual && (tab !== 'events' || !timeline.error)) toast(t.refreshed);
+    if (action === 'refresh' && (tab !== 'events' || !timeline.error && !timeline.expired)) toast(t.refreshed);
   } catch (error) {
     if (token !== revision) return;
     if (error.code === 'not_found' && name) {
@@ -174,11 +180,40 @@ function destructive(c, action, id, run) {
   confirmAction(label, t.confirmInstance(t[action],id), '', run);
 }
 
+function changeEventFilters(values) {
+  Object.assign(filters.events,values);
+  timeline = {};
+  // Keep the picker mounted until it closes, but retire its old results now.
+  $('#event-history').inert = true;
+  $('#matches').textContent = t.loading;
+  previous = null;
+  return refresh('latest');
+}
+
 async function handleAction(el, {action, name, id}) {
-  if (action === 'refresh') return refresh(true);
+  if (action === 'refresh') return refresh(action);
+  if (action === 'event-filters') return eventFilters(filters.events,changeEventFilters);
+  if (action === 'latest') {
+    await refresh(action);
+    $('#events-tab')?.focus();
+    return;
+  }
+  if (action === 'earlier') {
+    el.disabled = true;
+    const count = main.querySelectorAll('.event-table tbody tr:not([hidden])').length;
+    await refresh(action);
+    if (el.isConnected) el.disabled = false;
+    if (timeline.error) $('.event-error button')?.focus({preventScroll:true});
+    else main.querySelectorAll('.event-table tbody tr:not([hidden]) button')[count]?.focus({preventScroll:true});
+    return;
+  }
   if (action === 'clear') {
     filters[tab] = emptyFilters()[tab];
     previous = null;
+    if (tab === 'events') {
+      timeline = {};
+      refresh('latest');
+    }
     draw();
     $('#query').focus({preventScroll:true});
     return;
@@ -246,6 +281,10 @@ main.addEventListener('tabchange', event => {
 });
 main.addEventListener('input', event => {
   if (filters[tab] && Object.hasOwn(filters[tab],event.target.id)) {
+    if (tab === 'events' && event.target.id !== 'query') {
+      changeEventFilters({[event.target.id]:event.target.value});
+      return;
+    }
     filters[tab][event.target.id] = event.target.value;
     applyFilters();
   }

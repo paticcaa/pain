@@ -14,6 +14,7 @@ export function open(title, content, submit, fn) {
   // Browser validation messages otherwise follow the browser, even after a language switch.
   form.addEventListener('invalid', ({target}) => {
     const message = target.validity.valueMissing ? t.required
+      : target.type === 'datetime-local' ? t.eventRangeError
       : target.type === 'number' ? t.numberRange(target.min, target.max) : t.nameHint;
     target.setCustomValidity(message);
   }, true);
@@ -47,6 +48,21 @@ export function open(title, content, submit, fn) {
 export function copyCluster(name, submit) {
   open(t.copyCluster, `<p>${t.copyHint(`<b>${esc(name)}</b>`)}</p>${nameField()}`,
     t.createCopy, submit);
+}
+
+export function eventFilters(filters, apply) {
+  const time = name => input({name,type:'datetime-local',step:1,value:filters[name]});
+  open(t.eventOptions,`<div class="event-fields">
+    <label>${t.eventKind}${input({name:'kind',value:filters.kind,autofocus:true,placeholder:'pain.member.offline',maxlength:128})}</label>
+    <label>${t.eventObject}${input({name:'object',value:filters.object,placeholder:'oni:1',maxlength:255})}</label>
+    <label>${t.receivedSince}${time('since')}</label>
+    <label>${t.receivedUntil}${time('until')}</label>
+  </div><small>${t.eventFilterHint}</small>`,t.applyFilters, data => {
+    const since = data.since && Date.parse(data.since);
+    const until = data.until && Date.parse(data.until);
+    if (since < 0 || until < 0 || (data.since && data.until && since >= until)) throw new Error(t.eventRangeError);
+    apply({...data,kind:data.kind.trim(),object:data.object.trim()});
+  });
 }
 
 export function confirmAction(title, reason, target, submit) {

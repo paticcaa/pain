@@ -221,6 +221,10 @@ In **Events**, filter by **Success**. The newest events appear first. Look for t
 
 [events]: ../images/rinne/en/events.png
 
+Rinne starts with the latest 50 events. Level, instance and source filters cover all retained history. Use **More filters** to match the exact event kind or object, or to set the receipt time range. Enter times in the browser's time zone. The range includes the start and excludes the end. The table shows when events occurred. Text search covers only the rows you have loaded.
+
+Select **Load earlier events** to read up to 50 more at a time. When browsing history, select **View new events** to return to the latest records. Setting an end time stops live updates. If the query expires or the cluster is recreated, select **Run query again** to see the retained records. Select a row to inspect the associated operation or event details such as source and receipt time.
+
 For a cluster with one pool, check initialization and the pool count.
 
 ```bash
@@ -262,7 +266,7 @@ Recovery events include the `trace_id` and `span_id` of the heartbeat request. W
 
 ### Query events
 
-Rinne shows up to 500 recent events. Use the CLI to read the full retention window on the manager, even when Rinne, the daemons and Yama are offline. The last two examples use non-null values from a previous successful response.
+Use the CLI to read the full retention window on the manager, even when Rinne, the daemons and Yama are offline. The last two examples use non-null values from a previous successful response.
 
 ```bash
 pctl --json cluster events dev --since 24h --level error --limit 50
@@ -281,6 +285,8 @@ pctl --json cluster events dev --after "$checkpoint"
 | `--after` | Read events beyond the previous ceiling with the same filters and page size, including events added during pagination |
 
 Check the exit status, `api_version` 2 and `ok` before reading `data.events`. Follow `next_cursor` until it is null. Save `checkpoint` only after processing the final page, even when no events matched. Queries with `--until` have no checkpoint. Use either continuation option by itself.
+
+For live views, the first page of a multi-page query without an end time also provides `head_checkpoint`. Pass it to `--after` to follow new arrivals while paging through the original history with `next_cursor`. Consumers that need a complete history should save `checkpoint` after the last page.
 
 Deduplicate by `(deployment_id, id)` and keep the decimal `id` as a string. Each event has an occurrence time `time_ms`, an affected `object`, an optional `instance` and structured `attributes`. The `error` field holds a code. Look up `operation_id` for diagnostics. Cluster status queries sample process health and may miss brief process outages.
 

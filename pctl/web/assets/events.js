@@ -1,5 +1,5 @@
-import { duration, locale, stepMessage, t, when } from './i18n.js';
-import { badge, button, esc, icon, snow } from './ui.js';
+import { duration, stepMessage, t, when } from './i18n.js';
+import { badge, button, esc, icon, request, roleLabels, snow } from './ui.js';
 
 function operationLabel(op) {
   const labels = {running:t.executing, succeeded:t.completed, failed:t.failed, interrupted:t.interrupted};
@@ -91,6 +91,60 @@ function object(name, event) {
   return event.object || event.instance || name;
 }
 
+const pageSize = 50;
+
+// Older pages belong to the original snapshot. Only the live end advances
+// with each poll, even when no new records match the server-side filters.
+export async function readTimeline(cluster, filters, timeline, action, reading) {
+  const deployment = cluster.config.deployment_id;
+  const expired = {deployment_id:deployment,expired:true};
+  const read = async params => {
+    const page = await request(`/clusters/${cluster.name}/events?` + new URLSearchParams(params));
+    if (page.deployment_id !== deployment) throw Object.assign(new Error(),{code:'cursor_expired'});
+    return page;
+  };
+  async function latest() {
+    const params = {limit:pageSize};
+    for (const [key,value] of Object.entries(filters)) {
+      if (key === 'query' || !value) continue;
+      params[key] = key === 'since' || key === 'until' ? Date.parse(value) : value;
+    }
+    const page = await read(params);
+    return {...page,checkpoint:page.head_checkpoint ?? page.checkpoint};
+  }
+  try {
+    if (action === 'latest') return await latest();
+    if (timeline.deployment_id && timeline.deployment_id !== deployment) return expired;
+    if (!action && (timeline.expired || timeline.error)) return timeline;
+    if (!timeline.events) return await latest();
+    const older = action === 'earlier';
+    if (!older && (timeline.newer || !timeline.checkpoint)) {
+      return action === 'refresh' ? await latest() : timeline;
+    }
+    const page = await read(older ? {cursor:timeline.next_cursor} : {after:timeline.checkpoint});
+    const kept = timeline.events.filter(e => e.received_ms >= page.from_ms);
+    const result = {...timeline,error:null};
+    // Do not rebuild a long table on every tick of the retention clock.
+    if (page.history_limited || kept.length < timeline.events.length) {
+      result.history_limited = true;
+      result.from_ms = page.from_ms;
+    }
+    if (older) {
+      return {...result,expanded:true,events:kept.concat(page.events),next_cursor:page.next_cursor};
+    }
+    if (page.events.length && (timeline.expanded || reading())) {
+      return {...result,events:kept,newer:true};
+    }
+    // Bound unattended tabs. Reopen at the latest page so the older cursor
+    // always starts immediately below the rows we show, even after a burst.
+    if (page.next_cursor || kept.length + page.events.length > 2 * pageSize) return await latest();
+    return {...result,events:page.events.concat(kept),checkpoint:page.checkpoint};
+  } catch (error) {
+    if (error.code === 'cursor_expired') return expired;
+    return {...timeline,expired:false,error:{message:error.message,action}};
+  }
+}
+
 function description(event) {
   const labels = t.eventSummary;
   const fields = event.attributes;
@@ -116,10 +170,18 @@ function levelLabel(level) {
 
 export function eventDetails(name, event) {
   const fields = event.attributes;
+  const source = Object.hasOwn(roleLabels,event.source) ? roleLabels[event.source] : event.source;
   return `<dl>
     <dt>${t.eventTime}</dt><dd>${when(event.time_ms,'medium')}</dd>
+    <dt>${t.receivedTime}</dt><dd>${when(event.received_ms,'medium')}</dd>
     <dt>${t.eventLevel}</dt><dd>${levelLabel(event.level)}</dd>
+    <dt>${t.eventSource}</dt><dd>${esc(source)}</dd>
+    <dt>${t.eventKind}</dt><dd>${esc(event.kind)}</dd>
     <dt>${t.eventObject}</dt><dd>${esc(object(name,event))}</dd>
+    ${event.instance ? `<dt>${t.instanceName}</dt><dd>${esc(event.instance)}</dd>` : ''}
+    ${fields.endpoint ? `<dt>${t.listenAddress}</dt><dd>${esc(fields.endpoint)}</dd>` : ''}
+    ${event.trace_id ? `<dt>Trace ID</dt><dd>${esc(event.trace_id)}</dd>` : ''}
+    ${event.span_id ? `<dt>Span ID</dt><dd>${esc(event.span_id)}</dd>` : ''}
     <dt>${t.events}</dt><dd>${esc(description(event))}</dd>
     ${event.kind === 'agent_upgrade' ? `
     <dt>${t.currentBuild}</dt><dd>${esc(fields.previous.slice(0,10))}</dd>
@@ -129,19 +191,15 @@ export function eventDetails(name, event) {
 }
 
 export function eventTable(name, events) {
-  const today = new Date().toDateString();
-  const time = new Intl.DateTimeFormat(locale,{hourCycle:'h23',timeStyle:'medium'});
   return `<div class="table-wrap"><table class="event-table"><thead><tr>
     <th>${t.eventTime}</th><th>${t.eventLevel}</th><th>${t.eventObject}</th><th>${t.events}</th><th></th>
     </tr></thead><tbody>${events.map(event => {
       const target = object(name,event);
       const message = description(event);
-      const date = new Date(event.time_ms);
-      const stamp = date.toDateString() === today ? time.format(date) : when(event.time_ms,'medium');
-      return `<tr data-action="event" data-id="${event.id}" data-level="${event.level}" data-object="${esc(event.instance || '')}"
-          data-key="${esc((target + ' ' + message).toLowerCase())}">
-        <td title="${when(event.time_ms,'medium')}"><code>${stamp}</code></td>
-        <td>${levelLabel(event.level)}</td><td><code>${esc(target)}</code></td>
+      const key = [target,event.instance,event.kind,message].join(' ').toLowerCase();
+      return `<tr data-action="event" data-id="${esc(event.id)}" data-key="${esc(key)}">
+        <td><code>${when(event.time_ms,'medium')}</code></td>
+        <td>${levelLabel(event.level)}</td><td><code title="${esc(target)}">${esc(target)}</code></td>
         <td>${button('event',message,null,'link','',event.id)}</td><td>${icon('right')}</td></tr>`;
     }).join('')}</tbody></table></div>`;
 }

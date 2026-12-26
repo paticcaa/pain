@@ -191,15 +191,32 @@ td code, td .snowui-link { font: inherit; }
 .process-table th:last-child { width: 40px; }
 .process-table code { color: inherit; }
 .process-table .health { padding-left: 8px; }
-.event-table th:first-child { width: 14%; }
-.event-table th:nth-child(2) { width: 12%; }
+#event-history[inert] { visibility: hidden; }
+.event-fields { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
+.event-fields .snowui-input-error-layout { min-width: 100%; }
+.event-criteria { display: block; margin: 0 8px 12px; overflow-wrap: anywhere; color: var(--ink-80); }
+.event-notice, .event-error { margin-bottom: 12px; font-size: 12px; }
+.event-error {
+  display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; color: var(--red);
+  overflow-wrap: anywhere; padding: 8px 12px; background: var(--hover); border-radius: 12px;
+}
+.event-error button { margin-left: auto; }
+.event-boundary { display: block; margin-top: 12px; text-align: center; }
+.event-earlier, .event-latest { display: flex; margin: 12px auto 0; }
+.event-latest { position: sticky; bottom: 16px; }
+.event-table { table-layout: fixed; }
+.event-table th:first-child { width: 200px; }
+.event-table th:nth-child(2) { width: 112px; }
 .event-table th:nth-child(3) { width: 17%; }
-.event-table td { color: var(--ink); }
-.event-table td:nth-child(3) code { color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
+.event-table th:last-child { width: 32px; }
+.event-table td { min-width: 0; color: var(--ink); }
+.event-table td:nth-child(3) code, .event-table .snowui-button-content {
+  display: block; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .event-table tbody tr { cursor: pointer; }
 .event-table button {
-  border: 0; padding: 0; background: none; color: var(--ink-80); text-align: left;
-  white-space: normal; overflow-wrap: anywhere; font-weight: 400;
+  min-width: 0; max-width: 100%; padding: 0; border: 0; background: none;
+  color: var(--ink-80); text-align: left; font-weight: 400;
 }
 .placeholder {
   display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
@@ -441,10 +458,15 @@ dd { overflow-wrap: anywhere; }
   .metrics > .snowui-card, .charts figure { padding: 16px; }
   .throughput { min-height: 261px; }
   .cluster-id { min-width: 116px; }
-  .toolbar { flex-wrap: wrap; }
+  .toolbar:not(.event-toolbar) { flex-wrap: wrap; }
   .search { flex: 1; min-width: 200px; }
   .search .snowui-input { width: 100%; }
   .metadata .wide { display: none; }
+}
+@media (max-width: 959px) {
+  .event-toolbar { flex-wrap: wrap; }
+  .event-toolbar .search-row { display: flex; align-items: center; gap: 12px; flex-basis: 100%; }
+  .event-toolbar .picker { flex: 1; }
 }
 @media (max-width: 900px) {
   .host, .sync, .metrics svg { display: none; }
@@ -494,6 +516,7 @@ dd { overflow-wrap: anywhere; }
   .search-row { flex-basis: 100%; display: flex; align-items: center; gap: 12px; }
   .search { min-width: 0; }
   .toolbar .picker, .toolbar .picker:has(#health) { width: auto; flex: 1 1 calc(50% - 4px); }
+  .event-toolbar [data-action=event-filters] { flex: 1 1 calc(50% - 4px); min-height: 36px; }
   .toolbar .link { padding-inline: 0; }
   .log-actions, .dialog-head, .log-info, .log-switch { padding-inline: 16px; }
   .detail-body { padding: 16px; }
@@ -522,7 +545,7 @@ dd { overflow-wrap: anywhere; }
   .process-table .health { grid-area: 1 / 2 / 3 / 3; padding: 0; }
   .process-table td:last-child { grid-area: 1 / 3 / 3 / 4; }
   .event-table tr { grid-template-columns: auto minmax(0,1fr) auto; gap: 4px 8px; }
-  .event-table td:nth-child(1) { grid-area: 1 / 3; text-align: right; white-space: normal; max-width: 132px; }
+  .event-table td:nth-child(1) { grid-area: 1 / 3; text-align: right; white-space: normal; text-wrap: balance; max-width: 132px; }
   .event-table td:nth-child(2) { grid-area: 1 / 1; text-align: left; }
   .event-table td:nth-child(3) { grid-area: 1 / 2; text-align: left; }
   .event-table td:nth-child(4) { grid-area: 2 / 1 / 3 / -1; }
@@ -541,6 +564,9 @@ dd { overflow-wrap: anywhere; }
   #source-remote .line { display: grid; grid-template-columns: minmax(0,1fr); }
 }
 @media (max-width: 400px) {
+  :lang(en) .event-toolbar #matches { position: static; margin-left: auto; }
+  .event-fields .snowui-input-date-editor { gap: 0; }
+  .event-fields .snowui-input-date-segment { padding-inline: 1px; }
   .page-title .actions > button svg { display: none; }
   .progress { padding-inline: 12px; }
   .metadata, .metadata > span { gap: 4px; }

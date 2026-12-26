@@ -192,21 +192,30 @@ impl Query {
 }
 
 impl Window {
+    fn token(&self) -> Result<String> {
+        Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))
+    }
+
     pub fn page(mut self, mut rows: Vec<(i64, Value)>) -> Result<Value> {
         let more = rows.len() > self.limit as usize;
+        // A live view can follow the first page while the reader pages back
+        // through the same snapshot. Only the last page marks a complete read.
+        let head = (more && self.before.is_none() && self.until_ms.is_none())
+            .then(|| self.token())
+            .transpose()?;
         self.before = if more {
             rows.pop();
             rows.last().map(|row| row.0)
         } else {
             None
         };
-        let token = || -> Result<String> { Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&self)?)) };
         Ok(json!({
             "deployment_id": self.deployment,
             "from_ms": self.from_ms, "until_ms":self.until_ms, "history_limited":self.history_limited,
             "events": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-            "next_cursor":more.then(token).transpose()?,
-            "checkpoint":(!more && self.until_ms.is_none()).then(token).transpose()?,
+            "next_cursor":more.then(|| self.token()).transpose()?,
+            "head_checkpoint":head,
+            "checkpoint":(!more && self.until_ms.is_none()).then(|| self.token()).transpose()?,
         }))
     }
 }

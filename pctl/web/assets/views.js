@@ -85,8 +85,8 @@ export function overview({clusters, unavailable = []}) {
     </section>`;
 }
 
-function refreshControls() {
-  return `<div class="actions refresh"><span class="sync">${t.refreshRate}</span>${button('refresh',t.refresh,'refresh','icon-only ghost')}</div>`;
+function refreshControls(live = true) {
+  return `<div class="actions refresh">${live ? `<span class="sync">${t.refreshRate}</span>` : ''}${button('refresh',t.refresh,'refresh','icon-only ghost')}</div>`;
 }
 
 function clusterTabs(tab, draft) {
@@ -100,11 +100,13 @@ function toolbar(c, events) {
   const filter = (id,label,options) => select(id,label,options,'','filter');
   const filters = events
     ? filter('level',t.filterLevel,[['',t.allLevels],...Object.entries(t.eventLevels)]) +
-      filter('object',t.filterInstance,[['',t.allInstances],...c.instances.map(({id}) => [id,id])])
+      filter('instance',t.filterInstance,[['',t.allInstances],...c.instances.map(({id}) => [id,id])]) +
+      filter('source',t.filterSource,[['',t.allSources],['pctl','pctl'],['yama',roleLabels.yama]]) +
+      button('event-filters',t.eventOptions,'filter','ghost')
     : filter('role',t.filterRole,[['',t.allRoles],...Object.entries(roleLabels)]) +
       filter('health',t.filterStatus,[['',t.allStates],['running',t.states.running],
         ['stopped',t.states.stopped],['error',t.states.unhealthy]]);
-  return `<div class="toolbar">
+  return `<div class="toolbar${events ? ' event-toolbar' : ''}">
     <div class="search-row"><label class="search">${icon('search')}${input({id:'query',type:'search',placeholder,'aria-label':placeholder})}</label>
       ${button('clear',t.clearFilters,null,'link')}</div>
     ${filters}
@@ -115,16 +117,44 @@ function toolbar(c, events) {
 function noMatch(events, total) {
   return `<div hidden id="no-match" class="placeholder">
     <i>${icon('search')}</i><h3>${events ? t.noEventMatches : t.noMatches}</h3>
-    <p>${t.resetHint((events ? t.eventCount : t.processCount)(total))}</p>
+    <p>${events ? t.eventSearchHint : t.resetHint(t.processCount(total))}</p>
     ${button('clear',events ? t.viewEvents : t.allProcesses)}
   </div>`;
 }
 
-function eventList(c, timeline) {
-  if (timeline.error) return `<div class="placeholder"><h3>${t.eventFailed}</h3>
-    <p>${esc(timeline.error)}</p>${button('refresh',t.retry)}</div>`;
-  if (!timeline.events?.length) return `<p class="placeholder">${timeline.events ? t.noEvents : t.loading}</p>`;
-  return toolbar(c,true) + eventTable(c.name,timeline.events) + noMatch(true,timeline.events.length);
+function eventList(c, timeline, filters) {
+  return toolbar(c,true) + `<div id="event-history">${eventResults(c,timeline,filters)}</div>`;
+}
+
+function eventResults(c, timeline, filters) {
+  const details = [
+    filters.kind && t.eventKind + ' ' + filters.kind,
+    filters.object && t.eventObject + ' ' + filters.object,
+    filters.since && t.receivedSince + ' ' + when(Date.parse(filters.since),'medium'),
+    filters.until && t.receivedUntil + ' ' + when(Date.parse(filters.until),'medium'),
+  ].filter(Boolean);
+  let html = details.length ? `<small class="event-criteria">${esc(details.join(' · '))}</small>` : '';
+  if (timeline.expired) return html + `<div class="placeholder" role="status">
+    <h3>${t.eventGap}</h3><p>${t.eventExpired}</p>${button('latest',t.queryAgain,'refresh')}</div>`;
+  const limit = timeline.history_limited && t.retainedFrom(when(timeline.from_ms,'medium'));
+  const timed = filters.since || filters.until;
+  if (limit && timed) html += `<p class="warning event-notice" role="status">${icon('info')}${limit}</p>`;
+  const error = timeline.error;
+  const retry = error ? `<div class="event-error" role="alert">
+    <b>${t.eventFailed}</b><span>${esc(error.message)}</span>${button(error.action || 'refresh',t.retry,null,'ghost')}</div>` : '';
+  if (error?.action !== 'earlier') html += retry;
+  const rows = timeline.events;
+  if (!rows) return html + (timeline.error ? '' : `<p class="placeholder">${t.loading}</p>`);
+  if (!rows.length && !Object.values(filters).some(Boolean) && !timeline.newer) {
+    return html + `<p class="placeholder">${t.noEvents}</p>`;
+  }
+  if (rows.length) html += eventTable(c.name,rows);
+  html += noMatch(true,rows.length);
+  if (error?.action === 'earlier') html += retry;
+  else if (timeline.next_cursor) html += button('earlier',t.earlierEvents,'down','ghost event-earlier');
+  if (limit && !timed) html += `<small class="event-boundary">${limit}</small>`;
+  if (timeline.newer && error?.action !== 'latest') html += button('latest',t.newEvents,'refresh','primary event-latest');
+  return html;
 }
 
 function externalMembers(members) {
@@ -186,14 +216,15 @@ function processes(c, draft) {
     ${draft ? '' : noMatch(false,c.total)}`;
 }
 
-export function detail(c, tab, timeline) {
+export function detail(c, tab, timeline, filters) {
   const draft = c.state === 'draft';
   const monitoring = tab === 'monitoring';
   const pkg = c.config.package;
   const canScale = c.installed && !c.busy && c.initialized &&
     (c.instances.filter(i => i.role === 'asura').length < 31 || c.instances.filter(i => i.role === 'oni').length < 64);
   const scale = canScale && tab === 'processes' ? button('scale',t.scale,'plus','primary',c.name) : '';
-  const results = monitoring ? snow('charts', {labels:t.sample}) : tab === 'events' ? eventList(c,timeline) : processes(c,draft);
+  const results = monitoring ? snow('charts', {labels:t.sample}) : tab === 'events' ? eventList(c,timeline,filters) : processes(c,draft);
+  const live = tab !== 'events' || !filters.until && !timeline.newer && !timeline.expired && !timeline.error;
   return `<div class="page-title cluster-head">
     <h1><span title="${esc(c.name)}">${esc(c.name)}</span>${badge(c.state)}</h1>
     <div class="metadata">
@@ -209,7 +240,7 @@ export function detail(c, tab, timeline) {
   ${progress(c)}
   <section class="panel instances">
     <div class="panel-head">${clusterTabs(tab,draft)}
-      ${monitoring ? '' : `<div class="actions">${refreshControls()}${scale}</div>`}
+      ${monitoring ? '' : `<div class="actions">${refreshControls(live)}${scale}</div>`}
     </div>
     <div role="tabpanel" id="results" aria-labelledby="${tab}-tab">${results}</div>
   </section>
