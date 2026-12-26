@@ -4,14 +4,15 @@
   import { icon } from './icons.js';
   import { narrow } from './layout.js';
 
-  let { host, id, label, items, value, kind } = $props();
+  let { host, id, label, items, value, kind, onselect } = $props();
   const filter = $derived(kind === 'filter');
   const language = $derived(kind === 'language');
+  const plain = $derived(language || kind === 'scope');
   const empty = $derived(items.find(([key]) => key === '')?.[1]);
   let trigger;
 
   onMount(() => {
-    trigger = host.querySelector('button[aria-haspopup="listbox"]');
+    trigger = host ? host.querySelector('button[aria-haspopup="listbox"]') : document.getElementById(id);
     trigger.classList.add('select');
     if (kind) trigger.classList.add(kind);
     if (filter) trigger.setAttribute('role','combobox');
@@ -28,6 +29,7 @@
     setSelection(value);
     trigger.dispatchEvent(new Event('input', {bubbles:true}));
     trigger.dispatchEvent(new Event('change', {bubbles:true}));
+    onselect?.(value);
   }
 
   function navigate(event) {
@@ -46,8 +48,8 @@
 </script>
 
 <Select id={id || undefined} ariaLabel={label} bind:value class="picker"
-  buttonTrigger={language || filter} buttonBare={false} placeholder={empty}
-  parts={{Button:{variant:language ? 'borderless' : 'outline',size:language || (filter && narrow.current) ? 'md' : 'sm'}}}
+  buttonTrigger={plain || filter} buttonBare={false} placeholder={empty}
+  parts={{Button:{variant:plain ? 'borderless' : 'outline',size:plain || (filter && narrow.current) ? 'md' : 'sm'}}}
   onchange={change} onkeydown={navigate}>
   {#snippet triggerContent({label})}
     {#if language}{@html icon('globe')}{/if}

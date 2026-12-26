@@ -24,10 +24,17 @@ import alert from '@snowui-design-system/resources/assets/icons/phosphor/regular
 import info from '@snowui-design-system/resources/assets/icons/phosphor/regular/info.svg';
 import clock from '@snowui-design-system/resources/assets/icons/phosphor/regular/clock-countdown.svg';
 import pause from '@snowui-design-system/resources/assets/icons/phosphor/regular/pause.svg';
+import overview from '@snowui-design-system/resources/assets/icons/phosphor/regular/squares-four.svg';
+import performance from '@snowui-design-system/resources/assets/icons/phosphor/regular/pulse.svg';
+import machines from '@snowui-design-system/resources/assets/icons/phosphor/regular/hard-drives.svg';
+import instances from '@snowui-design-system/resources/assets/icons/phosphor/regular/terminal-window.svg';
+import pools from '@snowui-design-system/resources/assets/icons/phosphor/regular/stack.svg';
+import menu from '@snowui-design-system/resources/assets/icons/phosphor/regular/list.svg';
 
 const icons = {
   globe, cluster, box, server, check, circle, stop, play, plus, upload, back, down, right,
-  external, close, edit, refresh, copy, more, search, filter, trash, alert, info, clock, pause
+  external, close, edit, refresh, copy, more, search, filter, trash, alert, info, clock, pause,
+  overview, performance, machines, instances, pools, menu
 };
 
 // Only package assets are emitted as markup. Labels are separate, escaped text.

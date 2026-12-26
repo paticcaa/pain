@@ -11,7 +11,9 @@ export function header(info, name) {
   if (name) items.push({label:name});
   return `<div class="topbar"><a class="brand" href="#/"><img src="/logo.svg" alt="" width="32" height="32"> Pain</a>
     ${snow('breadcrumb',{ariaLabel:t.management,items})}
-    <span class="spacer"></span>${links}
+    <span class="spacer"></span>
+    ${name ? '' : `<a class="demo-link" href="#/demo/east" aria-label="${t.dashboard.demo}" title="${t.dashboard.demo}">
+      ${icon('overview',20)}<span class="wide">${t.dashboard.demo}</span></a>`}${links}
     <span class="host">${icon('server')} ${esc(location.hostname)}</span>
     ${select('language',t.language,languages,locale,'language')}
     ${button('info',t.systemInfo,'info','ghost icon-only')}</div>`;
