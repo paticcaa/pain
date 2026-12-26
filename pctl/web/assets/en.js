@@ -62,6 +62,7 @@ export default {
   noEvents: 'No events yet',
   eventFailed: 'Cannot load events',
   eventSummary: {
+    timeout:'Member heartbeat timed out', recovered:'Member heartbeat recovered',
     flag:(name,persist,error) => (error ? 'Flag update failed' : persist ? 'Applied and saved' : 'Applied temporarily') + ' · ' + name,
     create:'Cluster configured', edit:'Configuration updated', copy:name => `Configuration copied from ${name}`,
     pool:'Pool created', poolFailed:'Pool creation failed',

@@ -232,13 +232,17 @@ pctl --json cluster show east
 
 [events]: ../images/rinne/cn/events.png
 
-Rinne 显示保留期内最新的 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。健康和心跳变化在查询集群状态时记录，两次查询之间的短暂变化可能无法捕获。
+Rinne 显示保留期内最新的 500 条事件，支持按关键词、级别和实例筛选。点击一行查看详情。查询集群状态时，pctl 记录进程健康变化。两次查询之间的短暂进程故障可能无法捕获。
 
 ### 节点事件采集
 
 运行 `pctl web start` 后，Rinne 在后台每秒主动拉取一次节点事件。关闭浏览器不影响采集。管理机和远程机器使用相同的 daemon 接口。纯远程部署无需在管理机启动 daemon，也无需从节点反向连接管理机。
 
-当前只拉取部署了 Yama 的机器。daemon 为 Yama 设置独立的本机 OTLP/HTTP 地址，关闭追踪也会设置。管控端已支持 `pain.member.offline` 和 `pain.member.online`，可用 `pctl --json cluster events dev --source yama` 查询。当前核心尚未发送这两类事件。查询集群状态时记录的变化仍归入 `pctl`。
+用 `pctl --json cluster events dev --source yama` 查询成员心跳变化。Yama 每次启动后以各成员的首次有效心跳为基线。Asura 或 Oni 心跳超时会产生一条 `pain.member.offline`（警告），恢复后产生一条 `pain.member.online`（完成）。即使无人查询集群状态，Yama 也会持续检测。正常心跳和单次 I/O 成败都不产生事件。
+
+Rinne 只拉取部署了 Yama 的机器。Yama 先写 `yama.log`，再由 OTel 后台线程通过 OTLP/HTTP 批量发送到同机 daemon 的回环地址。关闭追踪不影响发送。接收端不可用时可能丢失事件。可直接查看 Yama 实例目录中的日志，或在 daemon 恢复后运行 `pctl instance logs yama-1 --cluster dev`。每条事件的 `attributes` 包含角色、成员编号和地址。受管成员还可按 `--instance oni-1` 等实例名筛选。
+
+恢复事件携带处理该次心跳的 `trace_id` 和 `span_id`。启用追踪后，可用 `trace_id` 在 Jaeger 中找到对应的 `Heartbeat`，再用 `span_id` 核对。后台检查产生的超时事件没有关联的请求。
 
 `pctl web stop` 暂停拉取和定期清理。CLI 仍可直接查询管理库。每台机器上的 daemon 为所有部署合计保留最多 1024 条待取事件。队满后拒收新事件，daemon 重启会清空队列。Rinne 重启后会取走队列中仍保留的记录。排障时查看节点的 `daemon/stdout.log` 和管理机的 `web/stdout.log`。若 daemon 重启时原 OTLP 端口被占用，已运行的 Yama 在下次启动时获取新地址。
 

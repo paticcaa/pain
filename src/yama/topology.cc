@@ -3,6 +3,7 @@
 #include <butil/endpoint.h>
 #include <butil/time.h>
 #include <pain/base/plog.h>
+#include <pain/base/scope_exit.h>
 #include <pain/base/uuid.h>
 #include <rocksdb/db.h>
 #include <algorithm>
@@ -170,9 +171,10 @@ bool valid_catalog(const Catalog& catalog) {
 
 } // namespace
 
-Topology::Topology(std::chrono::milliseconds timeout, Now now) :
+Topology::Topology(std::chrono::milliseconds timeout, MemberEventSink emit, Now now) :
     _session_id(UUID::generate().str()),
     _timeout(timeout),
+    _emit(std::move(emit)),
     _now(std::move(now)) {}
 
 Topology::~Topology() = default;
@@ -268,7 +270,7 @@ Status Topology::register_node(const Node& node, Node* result) {
     if (!valid_node(node)) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid node role, endpoint or Oni configuration");
     }
-    std::lock_guard lock(_mutex);
+    std::unique_lock lock(_mutex);
     if (!node.host().empty() && std::ranges::any_of(_catalog.nodes(), [&](const Node& other) {
             return other.host() == node.host() && !same_location(other, node);
         })) {
@@ -291,6 +293,7 @@ Status Topology::register_node(const Node& node, Node* result) {
 
     Catalog next = _catalog;
     Node* member = nullptr;
+    Member* previous = nullptr;
     if (node.id() != 0) {
         auto it = std::ranges::find_if(*next.mutable_nodes(), [&](const Node& item) {
             return item.role() == node.role() && item.id() == node.id();
@@ -298,8 +301,8 @@ Status Topology::register_node(const Node& node, Node* result) {
         if (it == next.nodes().end()) {
             return Status(PAIN_ERR_NOT_FOUND, "Unknown member ID");
         }
-        const auto& old = _members.at(it->endpoint());
-        if (old.online(_now()) || !old.assignments.empty()) {
+        previous = &_members.at(it->endpoint());
+        if (previous->online(_now()) || !previous->assignments.empty()) {
             return Status(PAIN_ERR_FAILED_PRECONDITION, "Stop the member and move its Raft replicas before rebinding");
         }
         if (!same_location(*it, node)) {
@@ -328,15 +331,24 @@ Status Topology::register_node(const Node& node, Node* result) {
             return status;
         }
     }
+    // Rebinding can replace the old endpoint before the next timeout scan.
+    std::vector<MemberEvent> events;
+    if (previous != nullptr) {
+        previous->expire(_now(), events);
+    }
+    const bool timed_out = previous != nullptr && previous->last.timed_out;
     auto status = commit(std::move(next));
     if (status.ok()) {
-        const auto& assigned = _members.at(node.endpoint()).node;
+        auto& registered = _members.at(node.endpoint());
+        registered.last.timed_out = timed_out;
+        const auto& assigned = registered.node;
         PLOG_INFO(("desc", node.id() != 0 ? "rebound node" : "registered node")("role", Role_Name(assigned.role()))(
             "id", assigned.id())("endpoint", assigned.endpoint()));
         if (result != nullptr) {
             *result = assigned;
         }
     }
+    publish(lock, events);
     return status;
 }
 
@@ -371,9 +383,47 @@ Status Topology::add_disks_locked(uint32_t oni_id, const common::DiskList& disks
     return status;
 }
 
+void Topology::Member::expire(Clock::time_point now, std::vector<MemberEvent>& events) {
+    if (last.last_heartbeat_ms != 0 && !last.timed_out && !online(now)) {
+        last.timed_out = true;
+        events.push_back({node.role(), node.id(), node.endpoint(), false});
+    }
+}
+
+void Topology::publish(std::unique_lock<bthread::Mutex>& lock, const std::vector<MemberEvent>& events) {
+    if (events.empty() || !_emit) {
+        return;
+    }
+    // A recovery must not overtake its timeout. Waiting for the previous
+    // batch releases the topology lock, just like logging and enqueueing.
+    const auto batch = _issued_batches++;
+    _published.wait(lock, [this, batch] {
+        return _published_batches == batch;
+    });
+    lock.unlock();
+    SCOPE_EXIT {
+        lock.lock();
+        ++_published_batches;
+        _published.notify_all();
+    };
+    for (const auto& event : events) {
+        _emit(event);
+    }
+}
+
+void Topology::check_heartbeats() {
+    std::vector<MemberEvent> events;
+    std::unique_lock lock(_mutex);
+    const auto now = _now();
+    for (auto& [endpoint, member] : _members) {
+        member.expire(now, events);
+    }
+    publish(lock, events);
+}
+
 Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* response) {
     response->clear_assignments();
-    std::lock_guard lock(_mutex);
+    std::unique_lock lock(_mutex);
     if (request.cluster_id() != _catalog.cluster_id() || request.session_id() != _session_id) {
         return Status(PAIN_ERR_STALE, "Yama has restarted");
     }
@@ -419,9 +469,16 @@ Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* r
             *current.disks.Add() = disk;
         }
     }
-    current.expiration = _now() + _timeout;
+    const auto now = _now();
+    std::vector<MemberEvent> events;
+    member.expire(now, events);
+    if (member.last.timed_out) {
+        events.push_back({node.role(), node.id(), node.endpoint(), true});
+    }
+    current.expiration = now + _timeout;
     current.last_heartbeat_ms = butil::gettimeofday_ms();
     member.last = std::move(current);
+    publish(lock, events);
     if (!reported.empty()) {
         return Status(PAIN_ERR_NOT_FOUND,
                       fmt::format("Oni {} reported unregistered disks {}", node.id(), fmt::join(reported, ",")));

@@ -30,7 +30,7 @@ pctl --json cluster show dev
 ### 读取集群事件
 
 - 在管理机运行 `pctl --json cluster events dev --since 24h --level error --limit 100`。默认查询保留期内的记录，支持 `--since`、`--until`（Unix 毫秒，左闭右开），起点也可写 `30m`、`24h`、`7d`。`--level`、`--source`、`--instance`、`--kind`、`--object` 同时精确匹配。每页默认 100 条，最多 500 条。管理事件的来源是 `pctl`，操作结果可用 `--kind finish` 筛选。
-- 用 `--source yama` 查询经 daemon 接收的 `pain.member.offline` 和 `pain.member.online`。当前核心尚未发送这两类事件。`object` 中的成员编号与实例序号各自分配，优先使用返回的 `instance`，未受管成员可无此字段。
+- 用 `--source yama` 查心跳超时 `pain.member.offline` 和恢复 `pain.member.online`。Yama 每次启动后以成员的首次有效心跳为基线，后续变化无需查询集群状态即可记录。缺少事件时核对 `yama.log`，停止追踪不影响事件采集。`object` 中的成员编号与实例序号各自分配，优先使用返回的 `instance`，未受管成员可无此字段。
 - 关闭浏览器不影响 Rinne 后台拉取。停止 Rinne 会暂停拉取和定期清理，CLI 仍直接读库。检查管理机 `web status` 和部署 Yama 的节点 `daemon status`（含回环地址 `otlp_endpoint`），纯远程部署无需为此启动管理机 daemon。节点 `daemon/stdout.log` 和管理机 `web/stdout.log` 中有拒收与拉取失败记录。队满、超时或 daemon 重启都可能丢失事件。排障时避免手动调用会移除待取记录的 `drain`。
 - 检查退出码、版本和 `ok`。按 `(data.deployment_id, event.id)` 去重，保留字符串 ID。`data.events` 按事件号倒序排列，`received_ms` 是管理机接收时间，`time_ms` 是发生时间。`attributes` 保存事件特有字段。要查原因，按 `operation_id` 查操作详情，结合服务日志验证。
 - 若 `data.next_cursor` 非空，单独传入 `--cursor "$next_cursor"` 翻页，不要再传筛选或条数。处理完所有页后，保存末页的非空 `data.checkpoint`，下轮单独传入 `--after "$checkpoint"`。无命中也会推进。带 `--until` 的历史查询不生成检查点。每个部署和筛选组合独立保存进度。

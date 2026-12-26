@@ -939,9 +939,23 @@ async function verify(page) {
     assert(await button('查看详情').evaluate(el => el === document.activeElement));
     assert.equal(await panelTop(),draftTop);
     await page.locator('#query').fill('oni-1');
+    const events = '**/clusters/dev/events?limit=500';
+    await page.route(events,async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const member = {source:'yama',instance:'oni-1',object:'oni:1',time_ms:Date.now(),
+        attributes:{role:'oni',node_id:1,endpoint:'127.0.0.1:8101'}};
+      json.data.events.unshift({...member,id:'9002',kind:'pain.member.online',level:'success'},
+                               {...member,id:'9001',kind:'pain.member.offline',level:'warning'});
+      await route.fulfill({response,json});
+    });
     await page.getByRole('tab',{name:'事件'}).click();
     await page.locator('.event-table').waitFor();
     await page.locator('.event-table').getByText('已创建 Pool').waitFor();
+    await button('成员心跳超时').click();
+    await page.locator('#drawer').getByText('oni:1').waitFor();
+    await page.keyboard.press('Escape');
+    await button('成员心跳已恢复').waitFor();
     if (workers.length) {
       await button('远程 pctl-daemon 已升级').click();
       await page.locator('#drawer').getByText(/backups\/upgrade-/).waitFor();
@@ -951,6 +965,11 @@ async function verify(page) {
     await shot('events');
     await checkMobile();
     await shot('mobile-events');
+    await language('en');
+    await button('Member heartbeat timed out').waitFor();
+    await button('Member heartbeat recovered').waitFor();
+    await language('zh-CN');
+    await page.unroute(events);
     await page.setViewportSize({width:1440,height:960});
     await choose(page.locator('#level'),'success');
     await choose(page.locator('#object'),'asura-1');
@@ -962,7 +981,6 @@ async function verify(page) {
     assert(await event.evaluate(el => el === document.activeElement));
     await page.locator('#events-tab').press('ArrowLeft');
     assert.equal(await page.locator('#query').inputValue(),'oni-1');
-    const events = '**/clusters/dev/events?limit=500';
     // Switching tabs draws the cached timeline before fetching it again.
     await Promise.all([
       page.waitForResponse(events),

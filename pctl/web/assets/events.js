@@ -101,7 +101,8 @@ function description(event) {
     case 'copy': return labels.copy(fields.source);
     case 'flag': return labels.flag(fields.flag,fields.persist,event.error);
     case 'health': return labels.health(t.states[fields.health]);
-    case 'heartbeat': return fields.online ? t.online : t.offline;
+    case 'pain.member.offline': return labels.timeout;
+    case 'pain.member.online': return labels.recovered;
     case 'agent_upgrade': return event.error ? t.upgradeFailed : t.upgradeComplete;
     case 'pool': return event.error ? labels.poolFailed : labels.pool;
     case 'create': case 'edit': return labels[event.kind];
