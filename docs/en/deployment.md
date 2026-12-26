@@ -23,7 +23,7 @@ pctl web start --listen 127.0.0.1:8080
 Pain Console  http://127.0.0.1:8080
 ```
 
-Open the printed URL on this host. **Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
+Open the printed URL on this host. The dashboard shows read-only **Sample data**. Select a machine to inspect its metrics and instances. Open **Cluster management** (`#/`) in the navigation menu to manage real clusters. **Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
 
 ### 1. Add the local machine
 

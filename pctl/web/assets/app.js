@@ -1,4 +1,5 @@
-import { errorSummary, impactMessage, setLocale, t } from './i18n.js';
+import { errorSummary, impactMessage, languages, locale, setLocale, t } from './i18n.js';
+import { mountDashboard } from './snow.js';
 import { $, button, copyText, dialogs, esc, request, toast } from './ui.js';
 import { detail, header, overview } from './views.js';
 import { configure } from './deployment.js';
@@ -11,7 +12,7 @@ import { setValue } from './select.js';
 const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
-let info, current, list, revision = 0, timer, previous;
+let info, current, list, revision = 0, timer, previous, dashboard;
 const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',instance:'',source:''}});
 let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
 
@@ -91,11 +92,13 @@ function schedule() {
 
 async function refresh(action = '') {
   clearTimeout(timer);
+  if (dashboard) return;
   const token = ++revision;
   const name = selected();
   try {
     if (!info) {
       info = await request('/version');
+      if (token !== revision) return;
       drawHeader();
     }
     // Paging and filtering only query the event store, even on a large cluster.
@@ -289,6 +292,41 @@ main.addEventListener('input', event => {
     applyFilters();
   }
 });
+// Sample routes have their own data and never poll the management API.
+// Keep #/ and #/<cluster> reserved for the live console.
+function openPage() {
+  if (!location.hash || location.hash.startsWith('#/demo/')) {
+    if (!dashboard) {
+      ++revision;
+      clearTimeout(timer);
+      current = previous = null;
+      $('#header').hidden = true;
+      $('#header').replaceChildren();
+      main.replaceChildren();
+      main.classList.add('dashboard');
+      main.setAttribute('aria-busy','false');
+      dashboard = mountDashboard(main, {
+        language:locale, languages,
+        catalog(value) {
+          if (value) setLocale(value);
+          return t;
+        }
+      });
+    }
+    dashboard.show(location.hash);
+    return;
+  }
+  if (dashboard) {
+    dashboard.close();
+    dashboard = null;
+    main.classList.remove('dashboard');
+    $('#header').hidden = false;
+  }
+  drawHeader();
+  if (!previous) main.textContent = t.loading;
+  refresh();
+}
+
 window.addEventListener('hashchange', () => {
   closeDrawer();
   for (const form of [...document.querySelectorAll('.forms form')].reverse()) dialogs.close(form);
@@ -296,10 +334,7 @@ window.addEventListener('hashchange', () => {
   timeline = {};
   filters = emptyFilters();
   window.scrollTo(0,0);
-  drawHeader();
-  refresh();
+  openPage();
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-drawHeader();
-main.textContent = t.loading;
-refresh();
+openPage();
