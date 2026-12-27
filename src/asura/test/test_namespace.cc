@@ -72,10 +72,10 @@ TEST_F(TestNamespace, TransactionIsolation) {
     auto txn = _store->begin_txn();
     Namespace ns(*txn, kKey);
     ASSERT_TRUE(create(ns, "/a/b").ok());
-    EXPECT_FALSE(ns.empty());
-    EXPECT_TRUE(Namespace(*_store, kKey).empty());
+    EXPECT_FALSE(Namespace::empty(*txn));
+    EXPECT_TRUE(Namespace::empty(*_store));
     ASSERT_TRUE(txn->rollback().ok());
-    EXPECT_TRUE(Namespace(*_store, kKey).empty());
+    EXPECT_TRUE(Namespace::empty(*_store));
 }
 
 TEST_F(TestNamespace, RemoveOnlyExactPath) {
@@ -89,7 +89,7 @@ TEST_F(TestNamespace, RemoveOnlyExactPath) {
     EXPECT_TRUE(ns.lookup("/a/b", &result).ok());
     ASSERT_TRUE(ns.remove("/a/b").status.ok());
     ASSERT_TRUE(txn->commit().ok());
-    EXPECT_TRUE(Namespace(*_store, kKey).empty());
+    EXPECT_TRUE(Namespace::empty(*_store));
 }
 
 TEST_F(TestNamespace, PrefixScanUsesLexicographicOrder) {

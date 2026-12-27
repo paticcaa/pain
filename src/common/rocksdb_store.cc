@@ -257,7 +257,7 @@ Status RocksdbStore::hset(std::string_view key, std::string_view field, std::str
     return Status::OK();
 }
 
-Status RocksdbStore::hget(std::string_view key, std::string_view field, std::string* value) {
+Status RocksdbStore::hget(std::string_view key, std::string_view field, std::string* value) const {
     rocksdb::Status status = _db->Get(_read_options, make_key(key, field), value);
     if (!status.ok()) {
         // A miss is expected for existence checks such as first registration.
@@ -280,7 +280,7 @@ Status RocksdbStore::hdel(std::string_view key, std::string_view field) {
     return Status::OK();
 }
 
-Status RocksdbStore::hlen(std::string_view key, size_t* len) {
+Status RocksdbStore::hlen(std::string_view key, size_t* len) const {
     auto it = hgetall(key);
     size_t size = 0;
     while (it->valid()) {
@@ -291,11 +291,11 @@ Status RocksdbStore::hlen(std::string_view key, size_t* len) {
     return Status::OK();
 }
 
-std::shared_ptr<Store::Iterator> RocksdbStore::hgetall(std::string_view key, std::string_view field_prefix) {
+std::shared_ptr<Store::Iterator> RocksdbStore::hgetall(std::string_view key, std::string_view field_prefix) const {
     return std::make_shared<RocksdbIterator>(_db->NewIterator(_read_options), make_key(key, {}), field_prefix);
 }
 
-bool RocksdbStore::hexists(std::string_view key, std::string_view field) {
+bool RocksdbStore::hexists(std::string_view key, std::string_view field) const {
     std::string value;
     auto status = hget(key, field, &value);
     return status.ok();

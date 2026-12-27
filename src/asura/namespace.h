@@ -13,12 +13,13 @@ class Namespace {
 public:
     Namespace(common::Store& store, common::PartitionKey partition) : _store(store), _partition(partition) {}
 
-    Status last_sequence(uint64_t* sequence) const;
+    static Status last_sequence(const common::Store& store, common::PartitionKey partition, uint64_t* sequence);
+    static bool empty(const common::Store& store);
+
     common::ApplyResult create(std::string_view path, proto::FileInfo* info);
     Status lookup(std::string_view path, proto::FileInfo* info) const;
     common::ApplyResult remove(std::string_view path);
     Status list(std::string_view path, google::protobuf::RepeatedPtrField<proto::DirEntry>* entries) const;
-    bool empty() const;
 
 private:
     Status find(std::string_view path, proto::DirEntry* entry) const;

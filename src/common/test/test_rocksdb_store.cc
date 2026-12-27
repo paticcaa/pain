@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <future>
 #include <map>
+#include <string_view>
 #include <tuple>
 #include <vector>
 #include <fmt/format.h>
@@ -947,25 +948,33 @@ TEST_F(TestRocksdbStore, begin_txn_isolation) {
     status = txn->hset("isolation_test", "field", "modified");
     ASSERT_TRUE(status.ok()) << status.error_str();
 
-    // 验证事务中看到修改后的值
-    std::string value;
-    status = txn->hget("isolation_test", "field", &value);
-    ASSERT_TRUE(status.ok()) << status.error_str();
-    ASSERT_EQ(value, "modified");
+    const auto check_read = [](const Store& source, std::string_view expected) {
+        std::string value;
+        ASSERT_TRUE(source.hget("isolation_test", "field", &value).ok());
+        EXPECT_EQ(value, expected);
+        EXPECT_TRUE(source.hexists("isolation_test", "field"));
+        size_t count = 0;
+        ASSERT_TRUE(source.hlen("isolation_test", &count).ok());
+        EXPECT_EQ(count, 1);
 
-    // 验证主存储中仍然是原始值
-    status = store->hget("isolation_test", "field", &value);
-    ASSERT_TRUE(status.ok()) << status.error_str();
-    ASSERT_EQ(value, "initial");
+        auto it = source.hgetall("isolation_test");
+        const Store::Iterator& entry = *it;
+        ASSERT_TRUE(entry.valid());
+        EXPECT_FALSE(entry.key().empty());
+        EXPECT_EQ(entry.field(), "field");
+        EXPECT_EQ(entry.value(), expected);
+        it->next();
+        EXPECT_FALSE(entry.valid());
+        EXPECT_TRUE(entry.status().ok());
+    };
+    check_read(*txn, "modified");
+    check_read(*store, "initial");
 
     // 提交事务
     status = txn->commit();
     ASSERT_TRUE(status.ok()) << status.error_str();
 
-    // 验证主存储中现在是修改后的值
-    status = store->hget("isolation_test", "field", &value);
-    ASSERT_TRUE(status.ok()) << status.error_str();
-    ASSERT_EQ(value, "modified");
+    check_read(*store, "modified");
 
     txn.reset();
 

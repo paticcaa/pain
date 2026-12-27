@@ -1,6 +1,6 @@
 add_target(yama_core
     FILES *.cc|main.cc
-    LINKS pain::base pain::proto RocksDB::rocksdb
+    LINKS pain::base pain::store pain::rsm pain::server_proto
         opentelemetry-cpp::logs opentelemetry-cpp::otlp_http_log_record_exporter
 )
 

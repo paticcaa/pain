@@ -4,9 +4,13 @@
 #include <pain/base/spdlog_sink.h>
 
 DEFINE_string(pain_asura_test_log_level, "debug", "Log level");
+DECLARE_int32(pain_asura_raft_snapshot_interval_s);
 
 int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
+    // Tests request snapshots explicitly. braft randomizes the first periodic
+    // save, which can race the request and return EBUSY.
+    FLAGS_pain_asura_raft_snapshot_interval_s = 0;
     gflags::ParseCommandLineFlags(&argc, &argv, false);
 
     pain::LoggerOptions logger_options = {
