@@ -157,7 +157,7 @@ function description(event) {
     case 'health': return labels.health(t.states[fields.health]);
     case 'pain.member.offline': return labels.timeout;
     case 'pain.member.online': return labels.recovered;
-    case 'agent_upgrade': return event.error ? t.upgradeFailed : t.upgradeComplete;
+    case 'agent_upgrade': return event.error ? t.failed.upgrade : t.completed.upgrade;
     case 'pool': return event.error ? labels.poolFailed : labels.pool;
     case 'create': case 'edit': return labels[event.kind];
     default: return event.kind;

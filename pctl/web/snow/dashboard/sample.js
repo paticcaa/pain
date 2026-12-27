@@ -1,13 +1,4 @@
-// Only counters without a telemetry source are simulated. Never synthesize
-// machine identities, membership, process state or management targets.
-export function sampleHost(ip) {
-  const n = Number(ip.split('.').at(-1));
-  return {
-    cpu:20 + n*13%56, memory:40 + n*19%48, io:120 + n*17%256,
-    network:80 + n*23%256, read:70 + n*11%50, rx:32 + n*7%40
-  };
-}
-
+// Cluster performance and storage capacity still have no telemetry source.
 function usage(total, trend) {
   const used = trend.at(-1);
   return {total, trend, used, free:total-used, percent:100*used/total};
@@ -33,7 +24,7 @@ export function growth({trend,used}, days) {
 }
 
 // Fixed samples keep charts stable on navigation and end at the same snapshot as the counters.
-export function series(value, hours, seed, steady = false) {
+export function series(value, hours, seed) {
   return Array.from({length:49}, (_,i) => {
     if (i === 48) return value;
     const u = i/48;
@@ -41,6 +32,6 @@ export function series(value, hours, seed, steady = false) {
     const load = hours === 1 ? .46+.15*u+.28*Math.exp(-((i-18)**2)/34)+.38/(1+Math.exp((34-i)/2))
       : hours === 24 ? .66+.24*Math.sin(u*8+seed*.35)+.22*Math.cos(u*4)+.42*Math.exp(-((i-46)**2)/8)
       : .65+.17*Math.cos(u*14*Math.PI-.5)+.08*Math.cos(u*6)+.12*u;
-    return value * (steady ? .94+.06*u+wave*.16 : Math.max(.06,load+wave));
+    return value * Math.max(.06,load+wave);
   });
 }

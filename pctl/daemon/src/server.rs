@@ -1,4 +1,5 @@
 //! Every daemon serves the same node API, including on the console host.
+use crate::metrics::Metrics;
 use axum::{
     Json, Router,
     body::Body,
@@ -14,13 +15,16 @@ use pctl_control::{
     events::otlp,
     host,
     http::{self, Reply, fail, invalid},
-    model::validate_name,
+    model::{now_ms, validate_name},
     node::{self, Operation},
     service::{self, Identity, Service},
     store::Store,
 };
 use serde_json::Value;
-use std::{net::SocketAddrV4, sync::Arc};
+use std::{
+    net::SocketAddrV4,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::Semaphore;
 
 struct Server {
@@ -28,6 +32,7 @@ struct Server {
     listen: SocketAddrV4,
     id: Identity,
     receiver: Arc<otlp::Receiver>,
+    metrics: Arc<Mutex<Metrics>>,
     build: String,
     clients: Arc<Semaphore>,
     uploads: Semaphore,
@@ -85,10 +90,27 @@ async fn call(app: Arc<Server>, key: String, op: Operation) -> Reply {
     }
 }
 
-async fn drain(State(app): State<Arc<Server>>) -> Reply {
-    let mut data = serde_json::to_value(&app.id).expect("serializable identity");
-    data["events"] = app.receiver.drain();
+fn report(id: &Identity, key: &str, value: Value) -> Reply {
+    let mut data = serde_json::to_value(id).expect("serializable identity");
+    data[key] = value;
     http::reply(command::envelope(Ok(data)))
+}
+
+async fn drain(State(app): State<Arc<Server>>) -> Reply {
+    report(&app.id, "events", app.receiver.drain())
+}
+
+async fn metrics(State(app): State<Arc<Server>>, Path(scope): Path<String>) -> Reply {
+    let history = match scope.as_str() {
+        "current" => false,
+        "history" => true,
+        _ => return invalid(),
+    };
+    report(
+        &app.id,
+        "metrics",
+        app.metrics.lock().unwrap().snapshot(now_ms(), history),
+    )
 }
 
 async fn action(
@@ -137,6 +159,7 @@ pub fn serve(store: Store) -> Result<()> {
         listen: settings.listen,
         id: id.clone(),
         receiver: receiver.clone(),
+        metrics: Metrics::start()?,
         build,
         clients: Arc::new(Semaphore::new(12)),
         uploads: Semaphore::new(1),
@@ -145,6 +168,7 @@ pub fn serve(store: Store) -> Result<()> {
         .route("/api/v1/nodes/:key/action", post(action))
         .route("/api/v1/nodes/:key/core", post(install))
         .route("/api/v1/nodes/events/drain", post(drain))
+        .route("/api/v1/nodes/metrics/:scope", post(metrics))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), check))

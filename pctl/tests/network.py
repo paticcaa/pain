@@ -147,6 +147,17 @@ class PrivateNetwork(unittest.TestCase):
         self.assertEqual(member_events(1), lost)
         pctl("instance", "start", "asura-1", "--cluster", "remote")
         self.assertEqual(member_events(2), lost + [("asura-1", "pain.member.online")])
+        # Poll both daemons over the bridge for a full sampling interval. Either
+        # worker may have been idle before the first request.
+        for _ in range(40):
+            metrics = request("/remote/metrics")
+            self.assertEqual(set(metrics), {extra_id, remote_id})
+            if all(m and m["rx"] and m["tx"] for m in metrics.values()):
+                break
+            time.sleep(.2)
+        for sample in metrics.values():
+            self.assertGreater(sample["rx"], 0)
+            self.assertGreater(sample["tx"], 0)
         self.assertEqual(pctl("cluster", "stop", "remote", "--confirm", "remote")["active"], 0)
         request("/remote/delete", {"confirm": "remote"})
         self.assertFalse(pctl("daemon", "status")["running"])

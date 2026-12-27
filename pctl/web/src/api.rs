@@ -7,15 +7,16 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use pctl_control::{
+    agent,
     command::envelope,
     error::{Error, Result},
     events,
     flags::RoleFlags,
     http::{Reply, fail, invalid, receive, reply},
     lifecycle::{self, Action},
-    machine_list, management,
+    machine, machine_list, management,
     model::{Layout, MachineSpec, Settings, validate_name},
-    package, runtime,
+    node, package, runtime,
     store::Store,
     template,
 };
@@ -154,6 +155,54 @@ pub async fn show(State(app): State<Console>, Path(name): Path<String>) -> Reply
     }
     app.call(move |store| lifecycle::view(store, &store.get(&name)?, true))
         .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineQuery {
+    machine_id: Option<String>,
+}
+
+pub async fn metrics(
+    State(app): State<Console>,
+    Path(name): Path<String>,
+    Query(query): Query<MachineQuery>,
+) -> Reply {
+    app.call(move |store| node::metrics(store, &name, query.machine_id.as_deref()))
+        .await
+}
+
+pub async fn daemon_upgrades(
+    State(app): State<Console>,
+    Path(name): Path<String>,
+    Query(query): Query<MachineQuery>,
+) -> Reply {
+    app.call(move |store| agent::upgrades(store, &name, query.machine_id.as_deref()))
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrade {
+    machine_ids: Vec<String>,
+    confirm: Option<String>,
+}
+
+pub async fn upgrade_daemons(
+    State(app): State<Console>,
+    Path(name): Path<String>,
+    Json(upgrade): Json<Upgrade>,
+) -> Reply {
+    app.call(move |store| {
+        let machines = machine::upgrade(
+            store,
+            &name,
+            &upgrade.machine_ids,
+            upgrade.confirm.as_deref(),
+        )?;
+        Ok(json!({"machines": machines}))
+    })
+    .await
 }
 
 pub async fn events(

@@ -1,4 +1,5 @@
 //! The only management executable installed on a remote machine.
+mod metrics;
 mod server;
 
 use clap::{Parser, Subcommand};
