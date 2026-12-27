@@ -180,7 +180,7 @@ async function verify(page) {
       await page.setViewportSize({width,height:844});
       await settle();
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('body, .dash-header, .dash-content, .dash-panel, .kpi, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .machine-options, #machine-list, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body, .operation-row, .progress, .progress .actions')].filter(el =>
+        [...document.querySelectorAll('body, .dash-header, .dash-content, .dash-panel, .kpi, .pools, .pool-row, .topbar, .metrics > .snowui-card, .charts figure, .toolbar, .table-wrap, .cluster-id, td .actions, .role-tabs, .machine, .machine-options, #machine-list, .snowui-dialog[data-open=true] .dialog-body, .snowui-dialog[data-open=true] .dialog-foot, .log-panel, .detail-body, .operation-row, .progress, .progress .actions')].filter(el =>
           !(innerWidth > 740 && el.matches('.table-wrap')) &&
           el.scrollWidth > el.clientWidth).map(el => el.className || el.tagName));
       assert.deepEqual(overflow, [], `Overflow at ${width}px: ${overflow}`);
@@ -188,6 +188,7 @@ async function verify(page) {
       assert(rows.every(h => h === (width <= 740 ? 64 : 40)), `Process rows at ${width}px: ${rows}`);
     }
   };
+  const menu = section => page.locator('#dash-nav a[href$="/' + section + '"]');
   const modal = page.locator('#modal');
   const roleTab = role => modal.locator('#tab-' + role);
   const roleCounts = () => modal.locator('.role-tabs .count span').allTextContents();
@@ -542,7 +543,6 @@ async function verify(page) {
   async function dashboard(cluster) {
     const cards = page.locator('.kpi');
     const machines = cluster.config.machines.map(m => m.host);
-    const menu = section => page.locator('#dash-nav a[href$="/' + section + '"]');
     const picker = page.locator('#machine-picker');
     const back = page.locator('.dash-back');
     await cards.first().waitFor();
@@ -1091,7 +1091,27 @@ async function verify(page) {
     await modal.locator('textarea').fill('/m');
     await modal.getByText('2 partitions · 6 replicas').waitFor();
     await shot('pool-create-en');
+    const createPool = '**/api/v1/clusters/dev/pools';
+    await page.route(createPool,route => route.fulfill({status:409,
+      json:{api_version:2,ok:false,error:{code:'conflict',message:'Invalid <key>'}}}),{times:1});
+    await button('Create pool',modal).click();
+    assert(await modal.locator('[name=name]:invalid').isVisible());
+    await modal.locator('[name=name]').fill('archive');
+    await modal.locator('[name=replicas]').fill('2');
+    await button('Create pool',modal).click();
+    await modal.waitFor({state:'hidden'});
+    const poolError = page.locator('.pools [role=alert]');
+    await poolError.getByText(/archive.*Invalid <key>/).waitFor();
+    assert.equal(await page.locator('.pools .pool-row').count(),0);
+    await shot('pool-error-en');
+    await button('Edit and retry',poolError).click();
+    assert.equal(await modal.locator('[name=name]').inputValue(),'archive');
+    assert.equal(await modal.locator('[name=replicas]').inputValue(),'2');
+    assert.equal(await modal.locator('textarea:visible').inputValue(),'/m');
+    await modal.getByText('2 partitions · 4 replicas').waitFor();
     await button('Cancel',modal).click();
+    await button('Close',poolError).click();
+    await poolError.waitFor({state:'hidden'});
     await language('zh-CN');
     await status('运行中');
     assert.equal(await page.locator('tr[data-key]').count(),5);
@@ -1127,8 +1147,53 @@ async function verify(page) {
     await modal.locator('input[name=name]').fill('streams');
     await modal.getByText('12 个分片 · 36 个副本').waitFor();
     await shot('pool-create');
-    await button('创建 Pool', modal).click();
-    await page.locator('.pool-row').getByText('已就绪').waitFor({timeout:90000});
+    // Hold the real POST open while the list transitions from no snapshot to partial elections.
+    const clusterPath = '**/api/v1/clusters/dev';
+    let pendingPool;
+    await page.route(createPool,route => { pendingPool = route; });
+    const pools = page.locator('.pools');
+    const streams = pools.locator('.pool-row').filter({hasText:'streams'});
+    const checkPoolColumns = async () => {
+      const columns = await pools.locator('.pool-row').evaluateAll(rows => rows.map(row =>
+        ['b','.badge','.muted','button'].map(s => row.querySelector(s).getBoundingClientRect().left)));
+      assert.deepEqual(columns[0],columns[1]);
+    };
+    try {
+      await button('创建 Pool',modal).press('Enter');
+      await modal.waitFor({state:'hidden'});
+      await streams.getByText('创建中').waitFor();
+      assert.equal(await pools.getByRole('button').count(),0);
+      const partial = ['other','streams'].map(name => ({name,ready:false,replica_count:3,
+        partitions:Array.from({length:12},(_,i) => ({leader:i < 7 ? 'asura-1' : ''}))}));
+      await page.route(clusterPath,route => route.fulfill({
+        json:{api_version:2,ok:true,data:{...deployed,busy:true,pools:partial}}
+      }));
+      await menu('pools').click();
+      await streams.getByText('7/12 个分片已就绪').waitFor();
+      await streams.getByText('创建中').waitFor();
+      assert.deepEqual(await pools.locator('.pool-row b').allTextContents(),['streams','other']);
+      assert.equal(await pools.getByText('未就绪').count(),1);
+      await checkPoolColumns();
+      await shot('pool-creating');
+      await checkMobile();
+      await language('en');
+      await streams.getByText('7 of 12 partitions ready').waitFor();
+      await checkPoolColumns();
+      await shot('pool-creating-mobile-en');
+      await language('zh-CN');
+      await page.setViewportSize({width:1360,height:900});
+      await page.unroute(clusterPath);
+      await menu('instances').click();
+      await page.locator('#processes-tab').waitFor();
+      await pools.getByText('other').waitFor({state:'hidden'});
+      await streams.getByText('创建中').waitFor();
+    } finally {
+      await pendingPool?.continue();
+      await page.unroute(createPool);
+    }
+    await streams.getByText('已就绪',{exact:true}).waitFor({timeout:90000});
+    await button('创建 Pool',pools).waitFor();
+    assert.equal(await streams.count(),1);
     await button('查看分片').click();
     await modal.getByText('12 个分片，每片 3 副本').waitFor();
     assert.equal(await modal.locator('dt').count(),12);
@@ -1166,7 +1231,6 @@ async function verify(page) {
     await button('查看全部进程').click();
     assert.equal(await selected(health),'');
     // A live PID with a missing heartbeat must stay visible under the error filter.
-    const clusterPath = '**/api/v1/clusters/dev';
     await page.route(clusterPath,async route => {
       const response = await route.fetch();
       const json = await response.json();

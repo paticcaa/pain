@@ -12,6 +12,7 @@ import { setValue } from './select.js';
 const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
+const poolRequests = new Map();
 let info, current, list, inventory, revision = 0, timer, previous, dashboard;
 const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',instance:'',source:''}});
 let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
@@ -68,14 +69,15 @@ function applyFilters() {
 
 function drawDashboard() {
   const {page,item} = route();
-  const cluster = current;
+  const poolRequest = poolRequests.get(current.config.deployment_id);
+  const cluster = poolRequest && !poolRequest.error ? {...current,busy:true} : current;
   const hosts = machines(cluster);
   const machine = page === 'machines' && hosts.find(h => h.id === item);
   let content = '';
-  if (['instances','events','monitoring'].includes(page)) content = detail(cluster,tab,timeline,filters.events);
+  if (['instances','events','monitoring'].includes(page)) content = detail(cluster,tab,timeline,filters.events,poolRequest);
   if (page === 'overview') content = clusterHeading(cluster) +
     (cluster.deployment && cluster.deployment.status !== 'succeeded' ? progress(cluster) : '');
-  if (page === 'pools') content = clusterHeading(cluster) + pools(cluster);
+  if (page === 'pools') content = clusterHeading(cluster) + pools(cluster,poolRequest);
   if (machine) content = processTable(cluster,machine.rows,true);
   const view = {
     cluster, page, item, hosts, machine, inventory, messages:t, language:locale,
@@ -216,6 +218,28 @@ async function save(path, data, name = data.name) {
   await refresh();
 }
 
+// The POST waits for leader elections. Keep the request across snapshot refreshes and page changes.
+async function submitPool(cluster, data) {
+  const {name,config} = cluster;
+  const key = config.deployment_id;
+  pending.add(name);
+  poolRequests.set(key,{data});
+  try {
+    draw();
+    schedule();
+    const pool = await request(base + '/' + name + '/pools',data);
+    poolRequests.delete(key);
+    toast(`${name} · ${t.poolReady(pool.name)}`);
+  } catch (error) {
+    poolRequests.set(key,{data,error:error.message});
+    if (selected() === name && $('.pools',main)) draw();
+    else toast(`${name} / ${data.name} · ${error.message}`,true);
+  } finally {
+    pending.delete(name);
+    if (selected() === name) await refresh();
+  }
+}
+
 async function operate(path, body, name, action, id) {
   if (pending.has(name)) throw new Error(t.busy);
   pending.add(name);
@@ -310,11 +334,18 @@ async function handleAction(el, {action, name, id}) {
   if (action === 'args') return instanceInfo(current.instances.find(row => row.id === id));
   if (action === 'logs') return showLogs(el,name,current.instances.find(row => row.id === id));
   const path = base + '/' + name;
-  if (action === 'new-pool') return createPool(current, async data => {
-    const result = await request(path + '/pools', data);
-    toast(t.poolReady(result.name));
-    await refresh();
-  });
+  if (action === 'new-pool' || action === 'retry-pool') {
+    const cluster = current;
+    const draft = action === 'retry-pool' ? poolRequests.get(cluster.config.deployment_id)?.data : undefined;
+    return createPool(cluster, data => {
+      if (pending.has(name)) throw new Error(t.busy);
+      void submitPool(cluster,data);
+    }, draft);
+  }
+  if (action === 'dismiss-pool') {
+    poolRequests.delete(current.config.deployment_id);
+    return draw();
+  }
   if (action === 'pool-info') return poolInfo(await request(path + '/pools/' + id));
   if (action === 'edit') {
     const cluster = await request(path);

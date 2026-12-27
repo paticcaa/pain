@@ -227,9 +227,16 @@ td code, td .snowui-link { font: inherit; }
 .footnote { margin-top: 16px; gap: 8px; }
 
 /* Forms and transient panels */
+.pools { display: grid; grid-template-columns: 22% minmax(max-content, 14%) minmax(0, 1fr) max-content; column-gap: 16px; }
+.pools > * { grid-column: 1 / -1; }
+.pools .pool-row { display: grid; grid-template-columns: subgrid; }
+.pools .badge { justify-self: start; }
 .pools p { font-size: 14px; padding: 16px; background: var(--light); border-radius: 12px; }
+.pools .alert { align-items: center; flex-wrap: wrap; }
+.pools .alert > span { flex: 1 1 240px; }
 .pool-row { display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--line); padding: 8px 12px; font-size: 14px; flex-wrap: wrap; }
 .pool-row b { overflow-wrap: anywhere; }
+.pool-row[role=status] .muted { color: var(--ink-80); }
 .pool-row button { margin-left: auto; }
 .partition-list dt { padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .partition-list dd span { display: block; }
@@ -495,8 +502,11 @@ dd { overflow-wrap: anywhere; }
   .capacity { gap: clamp(16px, 100% - 252px, 36px); }
   .panel + .panel { margin-top: 16px; }
   .panel-head { min-height: 44px; margin-bottom: 8px; }
+  .pools { grid-template-columns: minmax(0, 1fr) max-content; column-gap: 8px; }
   .pool-row { padding: 12px 16px; gap: 8px; }
-  .pool-row .muted { width: 100%; order: 1; }
+  .pools .pool-row { row-gap: 4px; align-items: baseline; }
+  .pools .badge { margin-inline-start: 12px; }
+  .pools .muted { text-wrap: balance; }
   .progress { height: 104px; grid-template-rows: 44px 20px; gap: 4px 8px; padding: 0 16px; }
   .progress > div { gap: 0 8px; flex-wrap: wrap; }
   .progress .actions { grid-row: 1; flex-wrap: nowrap; gap: 4px; }
