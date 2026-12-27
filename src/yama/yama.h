@@ -17,6 +17,7 @@ public:
         TxnContainer(std::move(store), kOpVersion),
         _catalog(cluster_id) {}
 
+    Status read_catalog(Catalog* catalog) const;
     common::ApplyResult process(int32_t version,
                                 const proto::yama::store::UpdateCatalogRequest* request,
                                 proto::yama::store::UpdateCatalogResponse* response,

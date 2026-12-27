@@ -165,7 +165,7 @@ the default [core version](src/pain-core.json).
 
 ## Deployment
 
-Use matching pctl and core packages (management API 7). Upgrade the servers,
+Use matching pctl and core packages (management API 8). Upgrade the servers,
 sad and SDK clients together. Older servers report errors in a response header
 that newer clients ignore, which can turn failures into apparent successes.
 See [SDK error handling](docs/en/sdk/index.md#error-handling) for retry rules.
@@ -288,6 +288,10 @@ Reinstalling does not change a cluster's pinned binaries.
 
 ### Pools and expansion
 
+Use `pctl cluster create ha --yamas 3` for a three-replica Yama group.
+Choose 1 (default), 3 or 5 replicas before deployment. For host fault tolerance,
+[place the replicas on separate machines](docs/en/deployment.md#deploy-three-yama-replicas).
+
 Before starting Asura and Oni, pctl registers their roles and listen addresses
 with Yama. Both types of server send heartbeats directly to Yama.
 Deployment finishes after their first heartbeats and cluster initialization.
@@ -308,8 +312,8 @@ delete clusters. Use a trusted network or specify `--listen 127.0.0.1:8080`
 for local use. Set the service IP in the machine list separately. Stopping an
 Oni instance loses its in-memory data.
 
-**Yama recovers the same cluster and pools on restart.** Keep the Yama
-`data/` directory, Asura data, the management database and `catalog-id.json`.
+**Yama recovers the same cluster and pools on restart.** Keep each Yama
+replica’s `data/` directory, Asura data, the management database and `catalog-id.json`.
 Wait for heartbeats and leaders before opening streams. Each pctl home allocates
 its own cluster numbers. Deployments that exchange object IDs must coordinate
 their numbers. See the [deployment guide](docs/en/deployment.md) and the

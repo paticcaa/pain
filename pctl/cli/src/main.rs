@@ -224,6 +224,9 @@ enum TemplateCommand {
 
 #[derive(Args)]
 struct Options {
+    /// Number of Yama replicas (1, 3 or 5). Fixed after deployment.
+    #[arg(long)]
+    yamas: Option<usize>,
     /// Export OTLP traces to the local Jaeger collector.
     #[arg(long)]
     tracing: Option<bool>,
@@ -251,7 +254,7 @@ impl Options {
                 .transpose()?,
             flags: self.flags.as_deref().map(flags::parse).transpose()?,
             package: self.package,
-            layout: self.layout.parse()?,
+            layout: self.layout.parse(self.yamas)?,
         })
     }
 }
@@ -276,7 +279,7 @@ struct LayoutOptions {
 }
 
 impl LayoutOptions {
-    fn parse(self) -> Result<Layout> {
+    fn parse(self, yamas: Option<usize>) -> Result<Layout> {
         let mut placements = BTreeMap::new();
         let mut ports = BTreeMap::new();
         for spec in self.placements {
@@ -301,6 +304,7 @@ impl LayoutOptions {
         Layout::resolve(
             &MachineSpec::parse_list(&self.machines)?,
             placements,
+            yamas,
             self.asuras,
             self.onis,
             ports,
@@ -405,7 +409,7 @@ fn cluster(store: &Store, command: ClusterCommand) -> Result<Value> {
             name,
             layout,
             confirm,
-        } => lifecycle::scale(store, &name, layout.parse()?, confirm.as_deref()),
+        } => lifecycle::scale(store, &name, layout.parse(None)?, confirm.as_deref()),
         Start { name, confirm } => {
             lifecycle::run(store, &name, Action::Start, None, confirm.as_deref())
         }
@@ -579,6 +583,11 @@ fn human(data: &Value) {
             field(data, "state"),
             field(data, "endpoint")
         );
+        if let Some(leader) = data["yama_leader"].as_str()
+            && data["endpoint"] != leader
+        {
+            println!("Yama leader: {leader}");
+        }
         println!(
             "{:<18} {:<23} {:<9} {:<12} {:<10} HEARTBEAT   REPLICAS   LEADERS",
             "INSTANCE", "ADDRESS", "PID", "HEALTH", "UPTIME"

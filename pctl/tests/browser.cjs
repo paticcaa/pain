@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:7}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:8}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -435,7 +435,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:7}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:8}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
@@ -822,26 +822,22 @@ async function verify(page) {
     }
     await modal.locator('#roles-step').waitFor();
     assert.equal(await modal.locator('[role=tabpanel]:visible').count(),1);
-    const radios = modal.locator('#role-yama .snowui-radio');
-    async function checkYama(index) {
-      const states = await radios.evaluateAll(items => items.map(item => [
-        item.dataset.checked === 'true', item.querySelector('input').checked,
-        !!item.closest('.assignment').querySelector('[name=yama-1]')
-      ]));
-      assert.deepEqual(states,[0,1].map(i => [i === index,i === index,i === index]));
-    }
-    await checkYama(0);
-    await radios.nth(1).click();
-    await checkYama(1);
-    const yamaPort = modal.locator('[name=yama-1]');
+    const yamaHosts = modal.locator('[name=yama-hosts]');
+    assert(await yamaHosts.first().isChecked());
+    await yamaHosts.nth(1).check();
+    assert.deepEqual(await roleCounts(),['2','3','2']);
+    await roleTab('oni').click();
+    await button('保存配置',modal).click();
+    await modal.getByText(/请选择 1、3 或 5 个 Yama/).waitFor();
+    const yamaPort = modal.locator('[name=yama-2]');
     await yamaPort.fill('28433');
-    await radios.nth(1).click();
-    await radios.nth(1).locator('input').press('Space');
-    await checkYama(1);
+    await modal.locator('[name=yama-count-1]').fill('2');
+    assert.deepEqual(await roleCounts(),['3','3','2']);
     assert.equal(await yamaPort.inputValue(),'28433');
     assert(await yamaPort.evaluate(el => el.scrollWidth === el.clientWidth));
-    await radios.nth(1).locator('input').press('ArrowUp');
-    await checkYama(0);
+    assert(await modal.locator('[name=yama-3]').isVisible());
+    await modal.locator('.dialog-body').evaluate(el => el.scrollTop = 0);
+    await shot('yama-replicas');
     await roleTab('yama').press('ArrowRight');
     assert.equal(await roleTab('asura').getAttribute('aria-selected'),'true');
     assert(await modal.locator('#role-yama').isHidden());
@@ -887,7 +883,7 @@ async function verify(page) {
     await snapshot.fill('45');
     await modal.locator('[data-flag=pain_asura_raft_snapshot_interval_s] [data-action=reset-flag]').click();
     assert.equal(await snapshot.inputValue(),'60');
-    assert.deepEqual(await roleCounts(),['1','3','2']);
+    assert.deepEqual(await roleCounts(),['3','3','2']);
     await shot('roles');
     await checkMobile();
     await shot('mobile-roles');
@@ -986,7 +982,7 @@ async function verify(page) {
     await shot('role-override');
     await roleTab('oni').click();
     await modal.locator('input[name="oni-hosts"][value="0"]').uncheck();
-    assert.deepEqual(await roleCounts(),['1','3','1']);
+    assert.deepEqual(await roleCounts(),['3','3','1']);
     // Loopback workers share the developer's port space.
     if (workers.length) {
       for (const role of ['yama','asura','oni']) {
@@ -1001,6 +997,11 @@ async function verify(page) {
     await status('待部署');
     const draft = await clusters('/dev');
     assert.equal(draft.active,0);
+    assert.equal(draft.endpoint,'list://' + draft.instances.slice(0,3).map(i => i.endpoint).join(','));
+    assert.deepEqual(draft.instances.slice(0,3).map(i => i.machine),[0,1,1]);
+    await checkMobile();
+    await shot('mobile-yama-draft');
+    await page.setViewportSize({width:1440,height:960});
     assert.equal(await row('asura-2').locator('td').count(),3);
     assert.equal(await height('.process-table tbody tr'),40);
     await button('启动参数', row('asura-2')).click();
@@ -1010,6 +1011,10 @@ async function verify(page) {
     await option('编辑配置').click();
     assert.equal(await selected(modal.locator('#package')),selectedPackage);
     await button('准备机器并继续',modal).click();
+    await roleTab('yama').click();
+    assert.equal(await modal.locator('[name=yama-count-1]').inputValue(),'2');
+    await yamaHosts.nth(1).uncheck();
+    assert.deepEqual(await roleCounts(),['1','3','1']);
     await roleTab('asura').click();
     assert.equal(await snapshot.inputValue(),'60');
     assert.equal(await selected(roleField('asura','pain_asura_log_level')),'info');

@@ -7,7 +7,7 @@ import { machineList } from './machines.js';
 import { roleFlags } from './flags.js';
 
 const roles = Object.keys(roleLabels);
-const limits = {yama:1, asura:31, oni:64};
+const limits = {yama:5, asura:31, oni:64};
 const counts = items => Object.fromEntries(roles.map(role => [role,items.filter(i => i.role === role).length]));
 const blanks = n => Array.from({length:n}, () => ({port:''}));
 
@@ -169,12 +169,11 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
         const n = m.slots[role].length;
         const old = existing.filter(row => row.machine === i && row.role === role).length;
         const max = limits[role] - base[role];
-        const isYama = role === 'yama';
         return `<div class="assignment" data-index="${i}">
-          ${snow(isYama?'radio':'checkbox', {class:'check',name:role+'-hosts',value:String(i),
+          ${snow('checkbox', {class:'check',name:role+'-hosts',value:String(i),
             checked:Boolean(n),disabled:!max,text:m.host,hint:scale?t.currentCount(old):''})}
-          ${isYama ? '' : `<fieldset class="quantity" ${n ? '' : 'disabled'}><label>${scale?t.addCount:t.quantity}
-            ${input({type:'number', min:1, max, value:n || 1,name:role+'-count-'+i, required:true})}</label></fieldset>`}
+          <fieldset class="quantity" ${n ? '' : 'disabled'}><label>${scale?t.addCount:t.quantity}
+            ${input({type:'number', min:1, max, value:n || 1,name:role+'-count-'+i, required:true})}</label></fieldset>
           <div class="port-fields"></div>
         </div>`;
       }).join('')}</div>${scale ? '' : '<div class="role-flags"></div>'}</section>`).join('');
@@ -186,28 +185,17 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
         const check = $('.check input',row);
         const amount = $('.quantity input',row);
         function update() {
-          if (role === 'yama') {
-            // A native radio only emits change on the new choice. Keep the
-            // separately mounted SnowUI indicators in sync with the group.
-            for (const radio of group.querySelectorAll('[name=yama-hosts]')) {
-              radio.closest('rinne-ui').control.setChecked(radio === check);
-            }
-            if (machines[index].slots.yama.length) return;
-            for (const m of machines) m.slots.yama = [];
-            machines[index].slots.yama = blanks(1);
-          } else {
-            amount.closest('fieldset').disabled = !check.checked;
-            if (check.checked && !amount.validity.valid) return;
-            const size = check.checked ? Number(amount.value) : 0;
-            const slots = machines[index].slots[role];
-            slots.splice(size);
-            slots.push(...blanks(size - slots.length));
-          }
+          amount.closest('fieldset').disabled = !check.checked;
+          if (check.checked && !amount.validity.valid) return;
+          const size = check.checked ? Number(amount.value) : 0;
+          const slots = machines[index].slots[role];
+          slots.splice(size);
+          slots.push(...blanks(size - slots.length));
           custom?.();
           ports();
         }
         check.onchange = update;
-        if (amount) amount.oninput = update;
+        amount.oninput = update;
       }
     }
     ports();
@@ -221,8 +209,10 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
       reveal(bad);
       return bad.reportValidity();
     }
-    if (totals.yama !== 1 || totals.asura < 1 || totals.asura > 31 || totals.oni < 1 || totals.oni > 64) {
-      show(editable.find(role => !totals[role] || totals[role] > limits[role]));
+    const invalid = editable.find(role => role === 'yama' ? ![1,3,5].includes(totals.yama)
+      : !totals[role] || totals[role] > limits[role]);
+    if (invalid) {
+      show(invalid);
       throw new Error(t.invalidRoles);
     }
     if (scale && !assignments.length) throw new Error(t.noGrowth);
@@ -248,6 +238,7 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
       machines:machines.map(({host,pctl_port}) => ({host,pctl_port})),
       asuras:totals.asura, onis:totals.oni, placements:{}, ports:{}
     };
+    if (!scale) data.yamas = totals.yama;
     for (const {id,host,field} of assignments) {
       const port = Number(field.value);
       const key = host + ':' + port;

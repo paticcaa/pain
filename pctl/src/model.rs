@@ -284,8 +284,27 @@ impl Cluster {
         SocketAddrV4::new(self.machines[instance.machine].machine.host, instance.port)
     }
 
-    pub fn yama(&self) -> SocketAddrV4 {
-        self.endpoint(&self.instances[0])
+    pub fn yamas(&self) -> &[Instance] {
+        // validate() enforces role order and contiguous instance numbers.
+        let end = self.instances.partition_point(|i| i.role == Role::Yama);
+        &self.instances[..end]
+    }
+
+    pub fn yama_peers(&self) -> String {
+        self.yamas()
+            .iter()
+            .map(|i| self.endpoint(i).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn yama_address(&self) -> String {
+        let peers = self.yama_peers();
+        if self.yamas().len() == 1 {
+            peers
+        } else {
+            format!("list://{peers}")
+        }
     }
 
     pub fn instance(&self, id: &str) -> Result<&Instance> {
@@ -352,9 +371,9 @@ impl Cluster {
 }
 
 pub fn validate_counts(yamas: usize, asuras: usize, onis: usize) -> Result<()> {
-    if yamas != 1 || !(1..=31).contains(&asuras) || !(1..=64).contains(&onis) {
+    if !matches!(yamas, 1 | 3 | 5) || !(1..=31).contains(&asuras) || !(1..=64).contains(&onis) {
         return Err(Error::Invalid(
-            "Expected 1 Yama, 1–31 Asura and 1–64 Oni instances".into(),
+            "Expected 1, 3 or 5 Yama, 1–31 Asura and 1–64 Oni instances".into(),
         ));
     }
     Ok(())
@@ -373,6 +392,7 @@ pub struct Settings {
 pub struct Layout {
     pub machines: Vec<Machine>,
     pub placements: BTreeMap<String, Ipv4Addr>,
+    pub yamas: Option<usize>,
     pub asuras: Option<usize>,
     pub onis: Option<usize>,
     /// A partial map. Unspecified ports are preserved on edit or allocated automatically.
@@ -384,6 +404,7 @@ impl Layout {
     pub fn resolve(
         specs: &[MachineSpec],
         placements: BTreeMap<String, String>,
+        yamas: Option<usize>,
         asuras: Option<usize>,
         onis: Option<usize>,
         ports: BTreeMap<String, u16>,
@@ -408,6 +429,7 @@ impl Layout {
         Ok(Self {
             machines,
             placements,
+            yamas,
             asuras,
             onis,
             ports,

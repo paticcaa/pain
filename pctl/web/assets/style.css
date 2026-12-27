@@ -146,7 +146,8 @@ td code, td .snowui-link { font: inherit; }
 
 /* Single-choice controls and action menus */
 .picker { min-width: 0; }
-.package-name code, .cluster-head h1 > span:first-child {
+.discovery { display: block; max-width: 24ch; }
+.discovery, .metadata code, .cluster-head h1 > span:first-child {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 /* Cluster activity */
@@ -156,7 +157,7 @@ td code, td .snowui-link { font: inherit; }
 .metadata { gap: 0; white-space: nowrap; }
 .metadata > span { gap: 8px; }
 .metadata > span + span { padding-left: 16px; margin-left: 16px; border-left: 1px solid var(--line); }
-.metadata .package-name { min-width: 0; }
+.metadata > span:first-child, .metadata .package-name { min-width: 0; }
 .progress {
   display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: 20px 20px; gap: 4px 16px;
   align-content: center; align-items: center; height: 80px; padding: 0 24px; background: var(--light); border-radius: 16px;
@@ -682,6 +683,7 @@ main.dashboard {
   display: flex; flex-direction: column; gap: 16px; min-width: 0;
 }
 .dash-content > .dash-line:has(> h1) + small { margin-top: -8px; }
+.dash-content > .dash-line:has(> h1) > small { overflow-wrap: anywhere; }
 .dash-content :is(h2, strong, b) { font-weight: 600; }
 .dash-content h2 { font-size: 16px; line-height: 24px; gap: 8px; }
 .dash-content a:hover, .dashboard .linked-row:hover :is(a,button) { color: var(--chart-blue); }

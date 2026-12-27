@@ -24,7 +24,17 @@ common::OpFactory* Yama::op_factory() {
 }
 
 Status Yama::validate_state(const common::Store& store) const {
-    return _catalog.validate(store);
+    Catalog catalog;
+    return _catalog.read(store, &catalog);
+}
+
+Status Yama::read_catalog(Catalog* catalog) const {
+    auto status = _catalog.read(committed_store(), catalog);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND) {
+        *catalog = _catalog.initial_catalog();
+        return Status::OK();
+    }
+    return status;
 }
 
 common::ApplyResult Yama::process(int32_t version,

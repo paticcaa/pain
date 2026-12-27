@@ -26,6 +26,14 @@ pub enum Impact {
         "停止或重启 {cluster} 的 {instance} 会暂时中断 Pool 路由查询。重启后需等待成员心跳和分片 Leader 就绪。"
     )]
     StopYama { cluster: String, instance: String },
+    #[error(
+        "停止或重启 {cluster} 的 {instance} 时，如果它是 Leader，重新选主期间 Pool 路由查询可能暂时中断。"
+    )]
+    StopYamaReplica { cluster: String, instance: String },
+    #[error(
+        "停止或重启 {cluster} 的 {instance} 后，无法确认 Yama 仍有多数派，Pool 路由查询和元数据更新可能中断。"
+    )]
+    LoseYamaQuorum { cluster: String, instance: String },
     #[error("停止或重启 {cluster} 的 {instance} 会丢失该进程中的全部内存数据。")]
     StopOni { cluster: String, instance: String },
     #[error("无法从 Yama 确认 {cluster} 的分片多数派，停止 {instance} 可能影响可用性。")]
@@ -110,6 +118,7 @@ impl Error {
             Ok(
                 PainErrAlreadyExists
                 | PainErrUnavailable
+                | PainErrNotLeader
                 | PainErrFailedPrecondition
                 | PainErrResourceExhausted
                 | PainErrStale,

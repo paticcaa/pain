@@ -38,6 +38,8 @@ Branch on `status.error_code()` and log `status.error_str()` for diagnostics. Ze
 | The 60-second wait for pool readiness expires with `PAIN_ERR_TIMEOUT` (20012) | Placement has succeeded. Check readiness later with `open_pool`. |
 | One RPC times out, for example with `brpc::ERPCTIMEDOUT` (1008) | The operation may have taken effect. Check the result before repeating a write. |
 
+With multiple Yama addresses, the SDK tries another replica when a follower rejects the request before execution. If leadership changes during a write or the RPC times out, check the result before retrying.
+
 When Asura rejects a request before execution because the leader changed, the SDK refreshes the route and retries a limited number of times. It returns other business errors directly. An application cannot infer that a retry is safe from `PAIN_ERR_STALE` alone. A pool replacement during the readiness wait also returns this code.
 
 After a file call completes, check `pain::Controller::Failed()`. On failure, read `error_code()` and `ErrorText()`. Use the response and its attachment only on success. Before reusing the controller, call `Reset()` to clear the result and attachments and restore default settings.

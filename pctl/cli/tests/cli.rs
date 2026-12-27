@@ -142,6 +142,10 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
     for (arg, value) in [
         ("--machine", "0.0.0.0"),
         ("--machine", "192.0.2.1"),
+        ("--yamas", "0"),
+        ("--yamas", "2"),
+        ("--yamas", "4"),
+        ("--yamas", "6"),
         ("--asuras", "0"),
         ("--onis", "65"),
         ("--port", "asura-4=8010"),
@@ -178,6 +182,48 @@ fn invalid_input_returns_structured_errors_without_creating_clusters() {
             .len(),
         0
     );
+}
+
+#[test]
+fn yama_replicas_share_one_peer_list_and_copy_with_fresh_ports() {
+    let cat = Catalog::new();
+    let draft = cat.ok(&[
+        "cluster",
+        "create",
+        "dev",
+        "--machine",
+        &cat.host,
+        "--yamas",
+        "3",
+        "--port",
+        "yama-2=9123",
+    ]);
+    assert!(draft["yama_leader"].is_null());
+    assert_eq!(draft["instances"][1]["port"], 9123);
+    let edited = cat.ok(&["cluster", "edit", "dev", "--yamas", "5"]);
+    let copy = cat.ok(&["cluster", "copy", "dev", "copy"]);
+    for (config, count) in [(&draft, 3), (&edited, 5), (&copy, 5)] {
+        let instances = config["instances"].as_array().unwrap();
+        let peers = instances[..count]
+            .iter()
+            .map(|i| i["endpoint"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(config["endpoint"], format!("list://{peers}"));
+        for (index, row) in instances.iter().enumerate() {
+            let flag = if index < count {
+                assert_eq!(row["id"], format!("yama-{}", index + 1));
+                format!("--pain_yama_raft_peers={peers}")
+            } else {
+                format!("--pain_common_cluster_yama_address=list://{peers}")
+            };
+            assert!(row["args"].as_array().unwrap().contains(&json!(flag)));
+        }
+    }
+    assert_ne!(edited["endpoint"], copy["endpoint"]);
+    assert_eq!(edited["instances"][1]["port"], 9123);
+    let single = cat.ok(&["cluster", "edit", "dev", "--yamas", "1"]);
+    assert_eq!(single["endpoint"], draft["instances"][0]["endpoint"]);
 }
 
 #[test]

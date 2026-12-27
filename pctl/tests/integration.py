@@ -122,16 +122,25 @@ class InstalledManager(unittest.TestCase):
         self.assertEqual(result["state"], "running")
         self.assertTrue(result["initialized"])
         self.assertTrue(result["cluster_id"])
-        self.assertIsNone(result["instances"][0]["membership"])
         self.assertEqual(result["cluster_id"], result["config"]["cluster_id"])
-        yama = result["instances"][0]
-        self.assertIn(f"--pain_yama_cluster_id={result['cluster_id']}", yama["args"])
-        self.assertTrue((Path(yama["directory"]) / "data" / "CURRENT").is_file())
+        peers = [i["endpoint"] for i in result["instances"] if i["role"] == "yama"]
+        self.assertIn(result["yama_leader"], peers)
+        self.assertEqual(result["endpoint"], peers[0] if len(peers) == 1 else "list://" + ",".join(peers))
+        self.assertEqual((Path(result["directory"]) / "yama.servers").read_text().splitlines(), peers)
         for node in result["instances"]:
             module = node["role"]
             self.assertIn(f"--pain_{module}_listen_address={node['endpoint']}", node["args"])
             self.assertIn(f"--pain_{module}_log_level=info", node["args"])
-        for node in result["instances"][1:]:
+            if module == "yama":
+                self.assertIsNone(node["membership"])
+                self.assertIn(f"--pain_yama_cluster_id={result['cluster_id']}", node["args"])
+                if len(peers) > 1:
+                    self.assertIn("--pain_yama_raft_peers=" + ",".join(peers), node["args"])
+                replica = Path(node["directory"]) / "data" / f"yama-{result['cluster_id']}"
+                self.assertTrue((replica / "db" / "CURRENT").is_file())
+                self.assertTrue((replica / "log" / "log_meta").is_file())
+                continue
+            self.assertIn(f"--pain_common_cluster_yama_address={result['endpoint']}", node["args"])
             member = node["membership"]
             self.assertTrue(member["online"])
             self.assertGreater(member["node"]["id"], 0)
@@ -349,7 +358,7 @@ class ManagementPackage(InstalledManager):
         daemon = self.call("daemon", "status")
         self.call("daemon", "stop")
         # Pin without a core and replace the daemon with a slow responder.
-        self.sql("UPDATE clusters SET phase='pinned', pinned_version='test', management_api=7")
+        self.sql("UPDATE clusters SET phase='pinned', pinned_version='test', management_api=8")
         event = dict(name="dev", deployment_id=config["deployment_id"], cluster_id=config["cluster_id"],
                      role="oni", endpoint="127.0.0.1:8102", online=True, time_ms=1000)
         calls = []
@@ -1094,7 +1103,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=7, extra=None, skip=None):
+        def archive(*, api=8, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -1121,7 +1130,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=6), 409)
+        self.post(upload, archive(api=7), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -1800,6 +1809,93 @@ class LocalClusters(InstalledManager):
         self.assertEqual(sorted(m["replica_count"] for m in current["external_members"]), [0, 2, 2])
         self.assertIsNone(current["instances"][1]["stop_warning"])
 
+    def test_five_yamas_with_two_followers_down(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--yamas", "5", "--asuras", "1")
+        dev = self.deploy("dev")
+        followers = [i["id"] for i in dev["instances"] if i["role"] == "yama"
+                     and i["endpoint"] != dev["yama_leader"]]
+        for replica in followers[:2]:
+            partial = self.call("instance", "stop", replica, "--cluster", "dev", "--confirm", replica)
+            self.assertEqual(partial["yama_leader"], dev["yama_leader"])
+        # A quorum can still commit placement and serve the same discovery file.
+        self.call("pool", "create", "ha", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
+        self.sdk(dev, "ha", "/hello")
+        warning = self.call("instance", "stop", followers[2], "--cluster", "dev", error="confirmation_required")
+        self.assertEqual(warning["impact"]["kind"], "lose_yama_quorum")
+
+    def test_yama_failover(self):
+        manager = self.ssh_home(with_core=True)
+        _, east, addr2 = self.start_agent("127.0.0.2", manager)
+        _, _, addr3 = self.start_agent("127.0.0.3", manager)
+        self.addCleanup(self.shutdown)
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--machine", addr2,
+                  "--machine", addr3, "--yamas", "3", "--asuras", "1")
+        dev = self.deploy("dev")
+        peers = dev["instances"][:3]
+        self.assertEqual([i["machine"] for i in peers], [0, 1, 2])
+        leader = next(i for i in peers if i["endpoint"] == dev["yama_leader"])
+        session = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"]
+        pool = self.call("pool", "create", "ha", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
+        self.sdk(dev, "ha", "/hello")
+
+        # An agent accepts events only from the Yama replica assigned to it.
+        receiver = east("status")["otlp_endpoint"]
+        record = otlp.record(dev["instances"][3]["endpoint"])
+        otlp.send(receiver, otlp.batch(dev["config"], record, instance="yama-1"), rejected=1)
+        otlp.send(receiver, otlp.batch(dev["config"], record, instance="yama-2"))
+
+        self.assertEqual(leader["stop_impact"]["kind"], "stop_yama_replica")
+        self.call("instance", "stop", leader["id"], "--cluster", "dev", "--confirm", leader["id"])
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            current = self.call("cluster", "show", "dev")
+            if (current["yama_leader"] and current["pools"][0]["ready"]
+                    and all(i["membership"]["online"] for i in current["instances"][3:])):
+                break
+            time.sleep(.2)
+        else:
+            self.fail(f"No new leader and heartbeats: {current}")
+        self.assertNotEqual(current["yama_leader"], dev["yama_leader"])
+        self.assertEqual(current["endpoint"], dev["endpoint"])
+        refreshed = self.sad("yama", "get-cluster", "--host", dev["endpoint"])
+        self.assertEqual(refreshed["header"]["remote_side"], current["yama_leader"])
+        self.assertNotEqual(refreshed["session_id"], session)
+        self.assertEqual(self.call("pool", "show", "ha", "--cluster", "dev")["id"], pool["id"])
+        self.sdk(dev, "ha", "/hello", create=False)
+        # Mutations and new members must also find the new leader.
+        self.post("/clusters/dev/scale", {"yamas": 1, "onis": 2}, 400)
+        expanded = self.call("cluster", "scale", "dev", "--onis", "2")
+        self.assertEqual(expanded["endpoint"], dev["endpoint"])
+        self.assertTrue(expanded["instances"][-1]["membership"]["online"])
+        another = next(i["id"] for i in peers if i["id"] != leader["id"])
+        warning = self.call("instance", "stop", another, "--cluster", "dev", error="confirmation_required")
+        self.assertEqual(warning["impact"]["kind"], "lose_yama_quorum")
+        restored = self.call("instance", "start", leader["id"], "--cluster", "dev")
+        self.assertEqual(restored["state"], "running")
+        for old, new in zip(dev["instances"], restored["instances"]):
+            if old["id"] != leader["id"]:
+                self.assertEqual(old["pid"], new["pid"])
+
+        self.call("cluster", "stop", "dev", "--confirm", "dev")
+        # A process reusing a stopped Yama port must not receive management traffic.
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", peers[0]["port"]))
+            other.listen()
+            self.call("pool", "show", "ha", "--cluster", "dev", error="conflict")
+            other.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                other.accept()
+        alone = self.call("instance", "start", "yama-2", "--cluster", "dev")
+        self.assertEqual(alone["running"], 1)
+        self.assertIsNone(alone["yama_leader"])
+        self.call("pool", "show", "ha", "--cluster", "dev", error="conflict")
+        restarted = self.call("cluster", "start", "dev")
+        self.assertEqual(restarted["state"], "running")
+        self.assertEqual(restarted["cluster_id"], dev["cluster_id"])
+        self.assertEqual(restarted["pools"][0]["id"], pool["id"])
+        self.sdk(restarted, "ha", "/hello", create=False)
+
     def test_restart_requires_the_original_catalog(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
@@ -2120,7 +2216,7 @@ class LocalClusters(InstalledManager):
         addr = self.start_console()
         self.assertEqual((self.root / "pctl.sqlite3").exists(), not url_file)
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 7)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 8)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--tracing", "true")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")

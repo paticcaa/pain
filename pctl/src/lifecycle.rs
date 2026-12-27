@@ -50,7 +50,7 @@ pub(crate) fn local_status(entry: &Entry, instance: &Instance) -> Status {
         Ok(Some(task)) => {
             result.pid = Some(task.pid);
             result.uptime_seconds = Some(task.uptime);
-            if process::healthy(result.endpoint) {
+            if process::probe(result.endpoint, core::health_path(instance.role)) {
                 result.health = Health::Running;
             } else {
                 result.health = Health::Unhealthy;
@@ -175,7 +175,8 @@ pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
         );
     }
     let mut data = json!({
-        "name": config.name, "endpoint": config.yama(),
+        "name": config.name, "endpoint": config.yama_address(),
+        "yama_leader": topology.map(|t| t.header.remote_side),
         "created_at": config.created_at, "state": state, "busy": busy,
         "running": running, "active": active, "total": states.len(),
         "installed": installed, "editable": entry.phase == Phase::Draft && !entry.bin().exists() && !busy,
@@ -236,6 +237,14 @@ pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
 pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
     let dir = entry.work(i);
     let binary = entry.bin().join(i.role.binary());
+    let wait = || {
+        process::wait_healthy(
+            &dir,
+            &binary,
+            entry.config.endpoint(i),
+            core::health_path(i.role),
+        )
+    };
     if process::inspect(&dir, &binary)?.is_none() {
         if !available(*entry.config.endpoint(i).ip(), i.port) {
             return Err(Error::Conflict(format!(
@@ -268,7 +277,7 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
         let path = dir.join("stdout.log");
         let offset = path.symlink_metadata().map_or(0, |meta| meta.len());
         return process::spawn(&dir, &mut command)
-            .and_then(|_| process::wait_healthy(&dir, &binary, entry.config.endpoint(i)))
+            .and_then(|_| wait())
             .map_err(|error| {
                 match process::tail_from(
                     &path,
@@ -284,7 +293,7 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
                 }
             });
     }
-    process::wait_healthy(&dir, &binary, entry.config.endpoint(i))
+    wait()
 }
 
 pub(crate) fn stop_local(entry: &Entry, i: &Instance) -> Result<()> {
@@ -294,6 +303,20 @@ pub(crate) fn stop_local(entry: &Entry, i: &Instance) -> Result<()> {
 fn add_warning(data: &mut Value, impact: Option<Impact>) {
     data["stop_warning"] = json!(impact.as_ref().map(ToString::to_string));
     data["stop_impact"] = json!(impact);
+}
+
+// Process health estimates quorum for startup and stop warnings. Only the
+// elected leader can confirm that the group is serving requests.
+fn has_yama_quorum(entry: &Entry, states: &[Status], stopping: Option<&Instance>) -> bool {
+    let running = states
+        .iter()
+        .filter(|s| {
+            s.instance.role == Role::Yama
+                && s.health == Health::Running
+                && stopping.is_none_or(|i| i.id != s.instance.id)
+        })
+        .count();
+    running > entry.config.yamas().len() / 2
 }
 
 // Clients can preview the impact. Always evaluate it again under the cluster
@@ -357,7 +380,11 @@ fn stop_warning(
                 affected,
             })
         }
-        Role::Yama => Some(Impact::StopYama { cluster, instance }),
+        Role::Yama if config.yamas().len() == 1 => Some(Impact::StopYama { cluster, instance }),
+        Role::Yama if has_yama_quorum(entry, states, Some(i)) => {
+            Some(Impact::StopYamaReplica { cluster, instance })
+        }
+        Role::Yama => Some(Impact::LoseYamaQuorum { cluster, instance }),
     }
 }
 
@@ -464,16 +491,24 @@ impl Operation<'_> {
 
     fn start_instances(&mut self, target: Option<&Instance>) -> Result<()> {
         let entry = self.entry;
-        let yama = &entry.config.instances[0];
-        let members = &entry.config.instances[1..];
+        let yamas = entry.config.yamas();
         if let Some(i) = target.filter(|i| i.role != Role::Yama) {
             let member = std::slice::from_ref(i);
             self.start_members(member, member)?;
         } else {
-            self.transition(yama, true)?;
+            for yama in target.map_or(yamas, std::slice::from_ref) {
+                self.transition(yama, true)?;
+            }
+            // Allow a stopped group to recover one replica at a time.
+            if target.is_some() && !has_yama_quorum(entry, &statuses(entry, yamas), None) {
+                return Ok(());
+            }
             self.step("publish", None, || core::publish(entry))?;
-            // Registration is idempotent, including recovery after partial deployment.
-            self.start_members(members, if target.is_some() { &[] } else { members })?;
+            if target.is_none() {
+                // Registration is idempotent, including recovery after partial deployment.
+                let members = &entry.config.instances[yamas.len()..];
+                self.start_members(members, members)?;
+            }
         }
         let all_active = self.step("heartbeats", None, || {
             let states = statuses(entry, &entry.config.instances);
@@ -493,6 +528,12 @@ impl Operation<'_> {
     }
 }
 
+fn serving_yama(status: &Status) -> bool {
+    status.instance.role == Role::Yama
+        && status.health == Health::Running
+        && process::healthy(status.endpoint)
+}
+
 // A daemon may have completed its last command even if the caller vanished.
 // A missing snapshot is repairable by distribution. An unreachable daemon or
 // a live Yama belonging to another cluster must stop the retry.
@@ -505,7 +546,7 @@ fn recheck(entry: &Entry) -> Result<()> {
                     status.instance.id
                 )));
             }
-            if status.instance.role == Role::Yama && status.health == Health::Running {
+            if serving_yama(&status) {
                 core::topology(entry)?;
             }
         }
@@ -670,10 +711,17 @@ fn perform(
 }
 
 pub fn require_yama(entry: &Entry) -> Result<()> {
-    if entry.phase != Phase::Installed
-        || statuses(entry, &entry.config.instances[..1])[0].health != Health::Running
-    {
+    if entry.phase != Phase::Installed {
         return Err(Error::Conflict("Deploy and start the cluster first".into()));
+    }
+    // A stopped instance's address might now belong to an unrelated process.
+    if !statuses(entry, entry.config.yamas())
+        .iter()
+        .any(serving_yama)
+    {
+        return Err(Error::Conflict(
+            "No managed Yama leader is available. Check the replicas and quorum".into(),
+        ));
     }
     Ok(())
 }

@@ -174,10 +174,10 @@ impl Receiver {
             return None;
         }
         let config = Entry::read(nodes.join(key)).ok()?.config;
+        let id = text(attrs, "service.instance.id")?;
         (config.deployment_id == key
             && config.cluster_id == number(attrs, "pain.cluster.id")?
-            && config.instances[0].id == text(attrs, "service.instance.id")?
-            && relay::assigned(&config, &self.machine))
+            && relay::assigned(&config, &self.machine).any(|yama| yama == id))
         .then_some(config)
     }
 
