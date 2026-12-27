@@ -1,15 +1,18 @@
 <script>
-  import { Tab } from '@snowui-design-system/components';
+  import { Tab, Tag } from '@snowui-design-system/components';
   import { icon } from '../icons.js';
   import { series } from './sample.js';
+  import Meter from './Meter.svelte';
   import Period from './Period.svelte';
   import Trend from './Trend.svelte';
 
-  let { t, cluster, base, metrics, measure, period = $bindable() } = $props();
+  let { t, sample, base, metrics, measure, period = $bindable() } = $props();
   let index = $state(48);
+  let sort = $state('throughput');
+  const nodes = $derived([...sample.nodes].sort((a,b) => b[sort] - a[sort]));
   const url = $derived(base + '/performance/');
   const tracks = $derived(metrics.map((key,i) => {
-    const [r,w] = cluster[key];
+    const [r,w] = sample[key];
     const read = series(r,+period,2*i+1);
     const write = series(w,+period,2*i+2);
     const latency = key === 'latency';
@@ -44,7 +47,7 @@
   <Tab variant="underline" size="md" aria-label={t.performance} itemRole="tab" selectionFollowsFocus value={measure}
     items={metrics.map(value => ({value,label:t[value]}))} onChange={value => location.hash = url + value}/>
   <section class="dash-panel">
-    <div class="dash-line"><h2>{t[measure]}</h2><Period {t} bind:period/></div>
+    <div class="dash-line"><h2>{t[measure]}<Tag class="sample-label">{t.sample.label}</Tag></h2><Period {t} bind:period/></div>
     <div class="trend-legend">
       <span>{t.sample.read} {read}</span><span>{t.sample.write} {write}</span>
       <small>{tick(index,true)} · {track.unit}</small>
@@ -56,10 +59,39 @@
       {@render axis()}
     </div>
   </section>
+  <section>
+    <h2>{t.byHost}<Tag class="sample-label">{t.sample.label}</Tag></h2>
+    <table class="dash-table load-table" aria-label={t.byHost}>
+      <thead><tr>
+        <th>{t.machine}</th>
+        {#each ['iops','throughput'] as key}
+          <th aria-sort={sort === key ? 'descending' : undefined}>
+            <button type="button" onclick={() => sort = key}>{t[key]}{sort === key ? ' ↓' : ''}</button>
+            {#if key === 'throughput'} MiB/s{/if}
+          </th>
+        {/each}
+        <th></th>
+      </tr></thead>
+      <tbody>
+        {#each nodes as node (node.id)}
+          <tr class="linked-row">
+            <td><a href={base + '/machines/' + node.id}>{node.id}</a><small>{node.oni}</small></td>
+            {#each ['iops','throughput'] as key}
+              <td>
+                {#if key === sort}<Meter percent={100*node[key]/nodes[0][key]}/>{/if}
+                {node[key].toLocaleString('en-US')}
+              </td>
+            {/each}
+            <td>{@html icon('right',12)}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
 {:else}
   <section class="dash-panel performance-panel">
     <div class="dash-line">
-      <h2><a href={url + 'throughput'}>{t.clusterPerformance} {@html icon('right',12)}</a></h2>
+      <h2><a href={url + 'throughput'}>{t.clusterPerformance} {@html icon('right',12)}</a><Tag class="sample-label">{t.sample.label}</Tag></h2>
       <Period {t} bind:period/>
     </div>
     <div class="tracks">

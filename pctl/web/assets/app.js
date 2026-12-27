@@ -1,27 +1,43 @@
 import { errorSummary, impactMessage, languages, locale, setLocale, t } from './i18n.js';
 import { mountDashboard } from './snow.js';
 import { $, button, copyText, dialogs, esc, request, toast } from './ui.js';
-import { detail, header, overview } from './views.js';
+import { clusterHeading, detail, header, machines, monitoringLinks, overview, pools, processTable } from './views.js';
 import { configure } from './deployment.js';
 import { runtimeFlags } from './flags.js';
 import { requestOperation, confirmAction, copyCluster, createPool, eventFilters, poolInfo, instanceInfo, systemInfo } from './forms.js';
-import { readTimeline } from './events.js';
+import { progress, readTimeline } from './events.js';
 import { closeDrawer, showDetails, showLogs, updateDrawer } from './logs.js';
 import { setValue } from './select.js';
 
 const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
-let info, current, list, revision = 0, timer, previous, dashboard;
+let info, current, list, inventory, revision = 0, timer, previous, dashboard;
 const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',instance:'',source:''}});
 let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
 
+function route() {
+  const [,name,page = 'overview',item] = location.hash.split('/');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name || '')) return {};
+  if (!['overview','performance','capacity','machines','instances','events','monitoring','pools','all'].includes(page)) return {};
+  return {name,page,item};
+}
+
 function selected() {
-  const name = location.hash.slice(2);
-  return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name) ? name : '';
+  return route().name;
+}
+
+function closeDashboard() {
+  if (!dashboard) return;
+  dashboard.close();
+  dashboard = null;
+  main.classList.remove('dashboard');
+  $('#header').hidden = false;
+  drawHeader();
 }
 
 function drawHeader() {
+  if (dashboard) return;
   const name = selected();
   $('#header').innerHTML = header(info, name);
   document.title = (name || t.management) + ' · Pain';
@@ -50,19 +66,57 @@ function applyFilters() {
   if (empty) empty.hidden = matches > 0;
 }
 
-function draw() {
+function drawDashboard() {
+  const {page,item} = route();
+  const cluster = current;
+  const hosts = machines(cluster);
+  const machine = page === 'machines' && hosts.find(h => h.id === item);
+  let content = '';
+  if (['instances','events','monitoring'].includes(page)) content = detail(cluster,tab,timeline,filters.events);
+  if (page === 'overview') content = clusterHeading(cluster) +
+    (cluster.deployment && cluster.deployment.status !== 'succeeded' ? progress(cluster) : '');
+  if (page === 'pools') content = clusterHeading(cluster) + pools(cluster);
+  if (machine) content = processTable(cluster,machine.rows,true);
+  const view = {
+    cluster, page, item, hosts, machine, inventory, messages:t, language:locale,
+    names:[...new Set([...list.clusters.filter(c => c.installed).map(c => c.name),cluster.name])]
+  };
+  if (dashboard) dashboard.show(view);
+  else {
+    $('#header').hidden = true;
+    $('#header').replaceChildren();
+    main.replaceChildren();
+    main.classList.add('dashboard');
+    dashboard = mountDashboard(main,{initial:view,languages});
+  }
+  // Mount the delegated controls only after Svelte has finished rendering the shell.
+  const tools = $('#dash-tools');
+  if (tools.lang !== locale) {
+    tools.lang = locale;
+    tools.innerHTML = monitoringLinks(info) + button('info',t.systemInfo,'info','ghost icon-only');
+  }
+  const panel = $('#cluster-panel');
+  if (panel && (!panel.childElementCount || previous !== content)) panel.innerHTML = content;
+  return content;
+}
+
+function draw(force = false) {
   if (current?.state === 'scaling' && $('#modal .scale-plan')) dialogs.close($('#modal'));
   if (current) updateDrawer(current);
-  if (main.inert || main.querySelector('button[aria-expanded=true]')) return;
-  const content = current ? detail(current,tab,timeline,filters.events) : overview(list);
+  if (main.inert || (!force && main.querySelector('button[aria-expanded=true]'))) return;
+  const content = current?.installed ? null : current ? detail(current,tab,timeline,filters.events) : overview(list);
   displayedEvents = timeline.events || [];
-  if (previous !== content) {
+  if (current?.installed || previous !== content) {
     const active = document.activeElement;
     const focus = main.contains(active) ? active : null;
     const range = focus?.id === 'query' ? [focus.selectionStart,focus.selectionEnd] : null;
     const tableScroll = $('.table-wrap')?.scrollLeft || 0;
-    main.innerHTML = content;
-    previous = content;
+    if (current?.installed) previous = drawDashboard();
+    else {
+      closeDashboard();
+      main.innerHTML = content;
+      previous = content;
+    }
     if ($('.table-wrap')) $('.table-wrap').scrollLeft = tableScroll;
     if ($('#query')) {
       for (const [key,value] of Object.entries(filters[tab])) {
@@ -71,9 +125,9 @@ function draw() {
       }
       applyFilters();
     }
-    if (focus) {
+    if (focus && !focus.isConnected) {
       const {action,name,id} = focus.dataset;
-      const next = focus.id ? $('#' + focus.id) : action && main.querySelector(
+      const next = focus.id ? document.getElementById(focus.id) : action && main.querySelector(
         `button[data-action="${action}"]${name ? `[data-name="${name}"]` : ''}${id ? `[data-id="${id}"]` : ''}`);
       next?.focus({preventScroll:true});
       if (range) next?.setSelectionRange(...range);
@@ -92,18 +146,29 @@ function schedule() {
 
 async function refresh(action = '') {
   clearTimeout(timer);
-  if (dashboard) return;
   const token = ++revision;
-  const name = selected();
+  const {name,page} = route();
   try {
     if (!info) {
       info = await request('/version');
       if (token !== revision) return;
       drawHeader();
     }
+    if (!name || !list || page === 'all' || action === 'refresh') {
+      const catalog = await request(base);
+      if (token !== revision) return;
+      list = catalog;
+      if (!name && location.hash !== '#/') {
+        if (list.clusters.length === 1 && !list.unavailable?.length) {
+          location.replace('#/' + list.clusters[0].name);
+          return;
+        }
+        history.replaceState(null,'','#/');
+      }
+    }
     // Paging and filtering only query the event store, even on a large cluster.
     const eventsOnly = (action === 'earlier' || action === 'latest') && !timeline.expired && current?.name === name;
-    const data = eventsOnly ? current : await request(name ? base + '/' + name : base);
+    const data = !name ? null : eventsOnly ? current : await request(base + '/' + name);
     if (token !== revision) return;
     if (name && tab === 'events') {
       // A timeline error must not disable cluster management or the process tab.
@@ -112,8 +177,18 @@ async function refresh(action = '') {
       if (token !== revision) return;
       timeline = history;
     }
-    current = name ? data : null;
-    if (!name) list = data;
+    if (page === 'all') {
+      const snapshots = await Promise.all(list.clusters.filter(c => c.installed).map(async c => {
+        if (c.name === name) return data;
+        try { return await request(base + '/' + c.name); }
+        catch (error) { return {name:c.name,error:error.message}; }
+      }));
+      if (token !== revision) return;
+      inventory = [...snapshots,...(list.unavailable || [])].map(c => ({
+        name:c.name, hosts:c.config && machines(c)
+      }));
+    }
+    current = data;
     draw();
     if (action === 'refresh' && (tab !== 'events' || !timeline.error && !timeline.expired)) toast(t.refreshed);
   } catch (error) {
@@ -122,7 +197,8 @@ async function refresh(action = '') {
       toast(t.missingCluster,true);
       location.hash = '#/';
     } else {
-      previous = null;
+      closeDashboard();
+      current = previous = null;
       main.setAttribute('aria-busy','false');
       main.innerHTML = `<section class="panel empty"><h2>${t.loadFailed}</h2>
         <p>${esc(error.message)}</p>${button('refresh',t.retry)}</section>`;
@@ -264,13 +340,13 @@ for (const root of [main,$('#header')]) {
 main.addEventListener('command', event => {
   handleAction($('button',event.target),event.detail).catch(e => toast(errorSummary(e),true));
 });
-$('#header').addEventListener('change', event => {
+document.addEventListener('change', event => {
   if (event.target.id !== 'language') return;
   setLocale(event.target.value);
   $('#toast').hidden = true;
   drawHeader();
   $('#language').focus({preventScroll:true});
-  if (previous) draw();
+  if (dashboard || previous) draw(true);
   else {
     main.textContent = t.loading;
     refresh();
@@ -278,6 +354,7 @@ $('#header').addEventListener('change', event => {
 });
 main.addEventListener('tabchange', event => {
   tab = event.detail;
+  if (dashboard) history.replaceState(null,'','#/' + current.name + '/' + (tab === 'processes' ? 'instances' : tab));
   draw();
   $('#' + tab + '-tab').focus({preventScroll:true});
   refresh();
@@ -292,45 +369,24 @@ main.addEventListener('input', event => {
     applyFilters();
   }
 });
-// Sample routes have their own data and never poll the management API.
-// Keep #/ and #/<cluster> reserved for the live console.
 function openPage() {
-  if (!location.hash || location.hash.startsWith('#/demo/')) {
-    if (!dashboard) {
-      ++revision;
-      clearTimeout(timer);
-      current = previous = null;
-      $('#header').hidden = true;
-      $('#header').replaceChildren();
-      main.replaceChildren();
-      main.classList.add('dashboard');
-      main.setAttribute('aria-busy','false');
-      dashboard = mountDashboard(main, {
-        language:locale, languages,
-        catalog(value) {
-          if (value) setLocale(value);
-          return t;
-        }
-      });
-    }
-    dashboard.show(location.hash);
-    return;
+  const {name,page} = route();
+  tab = page === 'events' || page === 'monitoring' ? page : 'processes';
+  inventory = null;
+  if (name && current?.name === name && dashboard) draw(true);
+  else {
+    current = previous = null;
+    closeDashboard();
+    drawHeader();
+    main.textContent = t.loading;
+    main.setAttribute('aria-busy','true');
   }
-  if (dashboard) {
-    dashboard.close();
-    dashboard = null;
-    main.classList.remove('dashboard');
-    $('#header').hidden = false;
-  }
-  drawHeader();
-  if (!previous) main.textContent = t.loading;
   refresh();
 }
 
 window.addEventListener('hashchange', () => {
   closeDrawer();
   for (const form of [...document.querySelectorAll('.forms form')].reverse()) dialogs.close(form);
-  tab = 'processes';
   timeline = {};
   filters = emptyFilters();
   window.scrollTo(0,0);

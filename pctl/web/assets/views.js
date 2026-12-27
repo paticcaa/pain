@@ -3,17 +3,19 @@ import { badge, button, esc, icon, input, lastHeartbeat, memberStatus, processSt
 import { select } from './select.js';
 import { eventTable, progress } from './events.js';
 
-export function header(info, name) {
-  const links = info?.monitoring ? [['Jaeger',16686], ['Prometheus',9090]].map(([label, port]) =>
+export function monitoringLinks(info) {
+  return info?.monitoring ? [['Jaeger',16686], ['Prometheus',9090]].map(([label, port]) =>
     snow('link',{class:'external',text:label,variant:'external',target:'_blank',rel:'noopener',href:`http://${location.hostname}:${port}`})
   ).join('') : '';
+}
+
+export function header(info, name) {
   const items = [{label:t.management,href:'#/'}];
   if (name) items.push({label:name});
   return `<div class="topbar"><a class="brand" href="#/"><img src="/logo.svg" alt="" width="32" height="32"> Pain</a>
     ${snow('breadcrumb',{ariaLabel:t.management,items})}
     <span class="spacer"></span>
-    ${name ? '' : `<a class="demo-link" href="#/demo/east" aria-label="${t.dashboard.demo}" title="${t.dashboard.demo}">
-      ${icon('overview',20)}<span class="wide">${t.dashboard.demo}</span></a>`}${links}
+    ${monitoringLinks(info)}
     <span class="host">${icon('server')} ${esc(location.hostname)}</span>
     ${select('language',t.language,languages,locale,'language')}
     ${button('info',t.systemInfo,'info','ghost icon-only')}</div>`;
@@ -169,8 +171,8 @@ function externalMembers(members) {
   </section>`;
 }
 
-function pools(c) {
-  if (!c.initialized || !c.pools) return '';
+export function pools(c) {
+  if (!c.initialized || !c.pools) return `<p class="muted">${t.dashboard.poolsUnavailable}</p>`;
   return `<section class="panel pools">
     <div class="panel-head"><h2>${t.pools} ${snow('tag',{text:c.pools.length})}</h2>
       ${c.busy ? '' : button('new-pool',t.createPool,'plus','primary',c.name)}</div>
@@ -196,37 +198,62 @@ function processMenu(c, row) {
   return menu(extra,c.name,row.id);
 }
 
-function instance(c, row, draft) {
-  const {state,chip} = processStatus(row);
+function instance(c, row, draft, onMachine) {
+  const endpoint = `<code>${esc(row.endpoint)}</code>`;
+  const target = c.installed && !onMachine
+    ? `<a class="machine-link" href="#/${c.name}/machines/${c.config.machines[row.machine].host}">${endpoint}</a>` : endpoint;
+  const runtime = onMachine && row.pid ? `<small class="mobile-runtime">PID ${row.pid} · ${duration(row.uptime_seconds)}</small>` : '';
+  const member = row.membership;
+  const heartbeat = member ? memberStatus(member) + ' · ' + lastHeartbeat(member)
+    : onMachine && row.role !== 'yama' ? t.membership + ' · ' + t.states.unknown : '';
+  const status = [row.error,heartbeat].filter(Boolean).join(' · ');
+  const note = onMachine && status ? `<small>${esc(status)}</small>` : '';
+  const {state,chip} = onMachine ? {state:row.health,chip:badge(row.transition || row.health)} : processStatus(row);
   const name = snow('button', {text:row.id, type:'button', class:'instance', size:'sm', variant:'borderless',
     bare:true, title:draft ? t.arguments : t.logs, 'data-action':draft ? 'args' : 'logs', 'data-name':c.name, 'data-id':row.id});
   return `<tr data-role="${row.role}" data-state="${state}" data-key="${esc(row.id)} ${esc(row.endpoint)}">
-    <td>${name}</td><td title="${esc(row.endpoint)}"><code>${esc(row.endpoint)}</code></td>
+    <td>${name}</td><td title="${esc(row.endpoint)}">${target}${runtime}${note}</td>
     ${draft ? '' : `<td class="wide">${row.pid || '—'}</td>
-      <td class="health" title="${esc(row.error || memberStatus(row.membership))}">${chip}</td>
+      <td class="health" title="${esc(status)}">${chip}</td>
       <td class="wide">${duration(row.uptime_seconds)}</td>`}
     <td><div class="actions">${draft ? button('args',t.arguments,'right','ghost icon-only',c.name,row.id) : processMenu(c,row)}</div></td>
   </tr>`;
 }
 
-function processes(c, draft) {
-  return `${draft ? '' : toolbar(c,false)}
-    <div class="table-wrap"><table class="process-table"><thead><tr><th>${t.instanceName}</th>
-      <th>${t.listenAddress}</th>${draft ? '' : `<th>PID</th><th>${t.status}</th><th>${t.uptime}</th>`}
-      <th aria-label="${t.actions}"></th></tr></thead>
-      <tbody>${c.instances.map(row => instance(c,row,draft)).join('')}</tbody></table></div>
-    ${draft ? '' : noMatch(false,c.total)}`;
+export function machines(c) {
+  return c.config.machines.map(({host,machine_id,pctl_port},index) => {
+    const rows = c.instances.filter(i => i.machine === index);
+    return {
+      id:host, machine_id, port:pctl_port, rows,
+      roles:[...new Set(rows.map(i => roleLabels[i.role]))].join(' · '),
+      oni:rows.filter(i => i.role === 'oni').map(i => i.id).join(', '),
+      running:rows.filter(i => i.health === 'running').length,
+      unknown:rows.filter(i => i.health === 'unknown').length,
+      members:rows.filter(i => i.role !== 'yama').map(i => i.membership)
+    };
+  });
 }
 
-export function detail(c, tab, timeline, filters) {
+export function processTable(c, rows, onMachine = false) {
   const draft = c.state === 'draft';
-  const monitoring = tab === 'monitoring';
-  const pkg = c.config.package;
-  const canScale = c.installed && !c.busy && c.initialized &&
+  if (!rows.length) return `<p class="muted">${t.dashboard.noRoles}</p>`;
+  return `<div class="table-wrap"><table class="process-table"><thead><tr><th>${t.instanceName}</th>
+      <th>${t.listenAddress}</th>${draft ? '' : `<th>PID</th><th>${t.status}</th><th>${t.uptime}</th>`}
+      <th aria-label="${t.actions}"></th></tr></thead>
+      <tbody>${rows.map(row => instance(c,row,draft,onMachine)).join('')}</tbody></table></div>`;
+}
+
+function processes(c, draft) {
+  return draft ? processTable(c,c.instances) : toolbar(c,false) + processTable(c,c.instances) + noMatch(false,c.total);
+}
+
+function canScale(c) {
+  return c.installed && !c.busy && c.initialized &&
     (c.instances.filter(i => i.role === 'asura').length < 31 || c.instances.filter(i => i.role === 'oni').length < 64);
-  const scale = canScale && tab === 'processes' ? button('scale',t.scale,'plus','primary',c.name) : '';
-  const results = monitoring ? snow('charts', {labels:t.sample}) : tab === 'events' ? eventList(c,timeline,filters) : processes(c,draft);
-  const live = tab !== 'events' || !filters.until && !timeline.newer && !timeline.expired && !timeline.error;
+}
+
+export function clusterHeading(c) {
+  const pkg = c.config.package;
   return `<div class="page-title cluster-head">
     <h1><span title="${esc(c.name)}">${esc(c.name)}</span>${badge(c.state)}</h1>
     <div class="metadata">
@@ -237,8 +264,18 @@ export function detail(c, tab, timeline, filters) {
       <span>${t.machineCount(c.config.machines.length)}</span>
       ${c.cluster_id ? `<span class="wide" title="${esc(c.cluster_id)}">${c.initialized ? t.initialized : t.waiting}</span>` : ''}
     </div>
-    <div class="actions">${controls(c,true,canScale)}</div>
+    <div class="actions">${controls(c,true,canScale(c))}</div>
   </div>
+  ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}`;
+}
+
+export function detail(c, tab, timeline, filters) {
+  const draft = c.state === 'draft';
+  const monitoring = tab === 'monitoring';
+  const scale = canScale(c) && tab === 'processes' ? button('scale',t.scale,'plus','primary',c.name) : '';
+  const results = monitoring ? snow('charts', {labels:t.sample}) : tab === 'events' ? eventList(c,timeline,filters) : processes(c,draft);
+  const live = tab !== 'events' || !filters.until && !timeline.newer && !timeline.expired && !timeline.error;
+  return `${clusterHeading(c)}
   ${progress(c)}
   <section class="panel instances">
     <div class="panel-head">${clusterTabs(tab,draft)}
@@ -246,8 +283,7 @@ export function detail(c, tab, timeline, filters) {
     </div>
     <div role="tabpanel" id="results" aria-labelledby="${tab}-tab">${results}</div>
   </section>
-  ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}
   ${externalMembers(c.external_members)}
-  ${pools(c)}
+  ${c.initialized && c.pools ? pools(c) : ''}
   <div class="footnote">${icon('info') }${t.dataWarning}</div>`;
 }

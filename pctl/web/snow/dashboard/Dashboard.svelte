@@ -1,19 +1,18 @@
 <script>
   import { tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { Button, Chip, Tag } from '@snowui-design-system/components';
+  import { Button } from '@snowui-design-system/components';
   import { icon } from '../icons.js';
   import Picker from '../Picker.svelte';
-  import { clusters, growth, machines } from './sample.js';
+  import { sampleMetrics } from './sample.js';
   import Performance from './Performance.svelte';
   import Capacity from './Capacity.svelte';
   import Hosts from './Hosts.svelte';
-  import Resources from './Resources.svelte';
   import Metric from './Metric.svelte';
-  import Meter from './Meter.svelte';
 
-  let { language, languages, catalog } = $props();
-  let messages = $state.raw(catalog());
+  let { initial, languages } = $props();
+  let view = $state.raw(initial);
+  const {cluster, page, item, machine, hosts, messages} = $derived(view);
   const t = $derived({...messages, ...messages.dashboard});
   const groups = [
     ['monitoring',['overview','performance','events']],
@@ -23,44 +22,29 @@
   const glyphs = {events:'clock', capacity:'server', all:'cluster'};
   const metrics = ['throughput','iops','latency'];
   const compact = new MediaQuery('(max-width: 960px)');
-  let path = $state(location.hash);
   let menu = $state(false);
   let period = $state('1');
   let days = $state('7');
-  let sort = $state('throughput');
+  const base = $derived('#/' + cluster.name);
+  const section = $derived(page === 'monitoring' ? 'instances' : page);
+  const measure = $derived(metrics.includes(item) ? item : 'throughput');
+  const members = $derived(hosts.flatMap(h => h.members));
+  const unknown = $derived(hosts.reduce((n,h) => n + h.unknown,0));
+  const sample = $derived(sampleMetrics(hosts));
 
-  export function show(hash) {
-    path = hash;
-    menu = false;
+  export function show(next) {
+    if (next.page !== page || next.item !== item) menu = false;
+    view = next;
   }
-
-  const parts = $derived(path.split('/'));
-  const cluster = $derived(clusters.find(c => c.name === parts[2]) ?? clusters[0]);
-  const base = $derived('#/demo/' + cluster.name);
-  const page = $derived(groups.some(([,pages]) => pages.includes(parts[3])) ? parts[3] : 'overview');
-  const measure = $derived(metrics.includes(parts[4]) ? parts[4] : 'throughput');
-  const source = $derived(base + '/' + page + (page === 'performance' ? '/' + measure : ''));
-  const hosts = $derived(page === 'all' ? machines : cluster.machines);
-  const machine = $derived(hosts.find(h => h.id === parts.at(-1)));
-  const section = $derived(machine && page !== 'all' ? 'machines' : page);
-  const active = $derived([...cluster.nodes].sort((a,b) => (b[sort] ?? -1) - (a[sort] ?? -1)));
-  const reports = $derived(active.filter(node => node.throughput != null).length);
-  const health = $derived([
-    ['partitions', 12, 12, 'pools'],
-    ['activeReplicas', 12*cluster.replicas, 12*cluster.replicas, 'pools'],
-    ['heartbeats', cluster.members, cluster.members, 'instances'],
-    ['connections', cluster.machines.filter(h => !h.disconnected).length, cluster.machines.length, 'machines'],
-    ['running', cluster.running, cluster.instances.length, 'instances']
-  ]);
 
   async function toggleMenu() {
     menu = !menu;
     await tick();
-    document.querySelector(menu ? '#dash-nav [aria-current]' : '#nav-toggle').focus();
+    document.querySelector(menu ? '#dash-nav [aria-current]' : '#nav-toggle')?.focus();
   }
 </script>
 
-<svelte:head><title>{machine?.id ?? t[section]} · {cluster.name} · Pain</title></svelte:head>
+<svelte:head><title>{page === 'overview' ? '' : (machine?.id ?? t[section]) + ' · '}{cluster.name} · Pain</title></svelte:head>
 <svelte:window onkeydown={e => { if (menu && compact.current && e.key === 'Escape') toggleMenu(); }}/>
 
 <div class="dash-header">
@@ -68,17 +52,14 @@
     aria-expanded={menu} aria-controls="dash-nav" onclick={toggleMenu}>
     {@html icon(menu ? 'close' : 'menu',20)}
   </Button>
-  <a class="brand" href={base}><img src="/logo.svg" alt="" width="28" height="28"> Pain</a>
+  <a class="brand" href="#/"><img src="/logo.svg" alt="" width="28" height="28"> Pain</a>
   <small>{t.clusterName}</small>
-  {#key cluster.name}
-    <Picker id="cluster-picker" kind="scope" label={t.switchCluster} value={cluster.name}
-      items={clusters.map(c => [c.name,c.name])} onselect={name => location.hash = '#/demo/' + name}/>
-  {/key}
-  <svelte:element this={page === 'overview' && !machine ? 'h1' : 'span'} class="section-name">{t[section]}</svelte:element>
-  <Tag class="sample-label">{t.sample.label}</Tag>
-  <span class="spacer"></span><small>{t.asOf}</small>
-  <Picker id="language" kind="language" label={t.language} value={language} items={languages}
-    onselect={value => messages = catalog(value)}/>
+  <Picker id="cluster-picker" kind="scope" label={t.switchCluster} value={cluster.name}
+    items={view.names.map(name => [name,name])} onselect={name => location.hash = '#/' + name}/>
+  <span class="section-name">{t[section]}</span>
+  <span class="spacer"></span>
+  <Picker id="language" kind="language" label={t.language} value={view.language} items={languages}/>
+  <div id="dash-tools" class="actions"></div>
 </div>
 <div class="dash-body">
   {#if menu && compact.current}
@@ -96,93 +77,43 @@
     <a href="#/" class="management-link">{@html icon('external',20)}{t.management}</a>
   </nav>
   <div class="dash-content" inert={menu && compact.current}>
-    {#if machine || page === 'machines' || page === 'all'}
-      {#key machine?.id}
-        <Hosts {t} {base} {cluster} {page} {hosts} {machine} {source} bind:period/>
-      {/key}
-    {:else if page === 'overview'}
+    {#if page === 'overview'}
+      <div class="summary-head" id="cluster-panel"></div>
       <div class="kpi-grid">
-        <Metric href={base + '/capacity'} label={t.freeSpace} value={cluster.storage.free.toFixed(1)}
-          unit="TiB" hint={t.periods[24] + ' ' + growth(cluster.storage,1,true) + ' TiB'}/>
-        {#each metrics as key}
-          {@const [read,write] = cluster[key]}
-          {@const latency = key === 'latency'}
-          <Metric href={base + '/performance/' + key} label={latency ? t.writeLatency : t[key]}
-            value={latency ? write : (read+write).toLocaleString('en-US')}
-            unit={latency ? 'ms' : key === 'iops' ? t.perSecond : 'MiB/s'}
-            hint={latency ? t.readP99 + ' ' + read + ' ms' : t.readWrite(read.toLocaleString('en-US'),write.toLocaleString('en-US'))}/>
-        {/each}
+        <Metric href={base + '/machines'} label={t.machines} value={hosts.length}
+          hint={t.assigned(hosts.filter(h => h.rows.length).length)}/>
+        <Metric href={base + '/instances'} label={t.running} value={cluster.running} unit={'/ ' + cluster.total}
+          hint={unknown ? t.unknownCount(unknown) : t.instances}/>
+        <Metric href={base + '/instances'} label={t.heartbeats}
+          value={members.some(m => !m) ? '—' : members.filter(m => m.online).length}
+          unit={'/ ' + members.length} hint="Asura · Oni"/>
+        <Metric href={base + '/pools'} label={t.readyPools} value={cluster.pools?.filter(p => p.ready).length ?? '—'}
+          unit={cluster.pools?.length ? '/ ' + cluster.pools.length : ''}
+          hint={cluster.pools ? cluster.pools.length ? t.pools : t.noPools : t.states.unknown}/>
       </div>
-      {#if cluster.disconnected}
-        <a class="dash-alert" href={source + '/' + cluster.disconnected.id}>
-          <strong>{@html icon('alert')} {cluster.disconnected.id} {t.lost}</strong>
-          <span>{t.alert}</span><b>{t.viewMachine} {@html icon('right',12)}</b>
-        </a>
-      {:else}
-        <a class="dash-clear" href={base + '/events'}><Chip class="badge success">{t.noAlerts}</Chip>{t.viewEvents} {@html icon('right',12)}</a>
+      <Hosts {t} {base} {view} bind:period/>
+      {#if sample.storage}
+        <div class="overview-grid">
+          <Performance {t} {sample} {base} {metrics} bind:period/>
+          <Capacity {t} {sample} {base}/>
+        </div>
       {/if}
-      <div class="overview-grid">
-        <Performance {t} {cluster} {base} {metrics} bind:period/>
-        <Capacity {t} {cluster} {base} {source}/>
-        {@render activeMachines()}
-        <section class="dash-panel cluster-health">
-          <a class="dash-line" href={base + '/pools'}><h2>{t.health}</h2><small>{t.readyPools} {@html icon('right',12)}</small></a>
-          {#each health as [label,count,total,route]}
-            <a class="health-row" href={base + '/' + route}>
-              {t[label]}<Chip class={'badge ' + (count === total ? 'success' : 'warning')}>{count} / {total}</Chip>
-              {@html icon('right',12)}
-            </a>
-          {/each}
-        </section>
-      </div>
-    {:else}
+    {:else if page === 'machines' || page === 'all'}
+      {#key machine?.id}
+        <Hosts {t} {base} {view} bind:period/>
+      {/key}
+    {:else if page === 'capacity' || page === 'performance'}
       <a class="dash-back" href={base}>{@html icon('back')} {t.back(cluster.name + ' · ' + t.overview)}</a>
       <div class="dash-line"><h1>{t[page]}</h1><small>{cluster.endpoint}</small></div>
-      {#if page === 'capacity'}
-        <Capacity {t} {cluster} {base} {source} full bind:days/>
-      {:else if page === 'performance'}
-        <Performance {t} {cluster} {base} {metrics} bind:period {measure}/>
-        {@render activeMachines()}
+      {#if !sample.storage}
+        <small>{t.noOni}</small>
+      {:else if page === 'capacity'}
+        <Capacity {t} {sample} {base} full bind:days/>
       {:else}
-        <Resources {t} {cluster} {source} tab={page}/>
+        <Performance {t} {sample} {base} {metrics} bind:period {measure}/>
       {/if}
+    {:else}
+      <div class="management-content" id="cluster-panel"></div>
     {/if}
   </div>
 </div>
-
-{#snippet activeMachines()}
-  <section class="dash-panel active-machines">
-    <div class="dash-line">
-      <h2><a href={base + '/machines'}>{t.active} {@html icon('right',12)}</a></h2>
-      <small>{cluster.name} · 10:30 · {t.reports(reports,active.length)}</small>
-    </div>
-    <table aria-label={t.active}>
-      <thead><tr>
-        <th>{t.machine}</th>
-        {#each ['iops','throughput'] as key}
-          <th aria-sort={sort === key ? 'descending' : undefined}>
-            <button type="button" onclick={() => sort = key}>{t[key]}{sort === key ? ' ↓' : ''}</button>
-            {#if key === 'throughput'}<span> MiB/s</span>{/if}
-          </th>
-        {/each}
-        <th></th>
-      </tr></thead>
-      <tbody>
-        {#each active as node (node.id)}
-          <tr class="linked-row">
-            <td><a href={source + '/' + node.id}>{node.id}</a><small>{node.roles}</small></td>
-            {#each ['iops','throughput'] as key}
-              <td>
-                {#if node[key] == null}—{:else}
-                  {#if key === sort}<Meter percent={100*node[key]/active[0][key]}/>{/if}
-                  {node[key].toLocaleString('en-US')}
-                {/if}
-              </td>
-            {/each}
-            <td>{@html icon('right',12)}</td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  </section>
-{/snippet}
