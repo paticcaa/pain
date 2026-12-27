@@ -229,6 +229,7 @@ pub struct Form {
     tracing: Option<bool>,
     template_flags: Option<RoleFlags>,
     flags: Option<RoleFlags>,
+    yamas: Option<usize>,
     asuras: Option<usize>,
     onis: Option<usize>,
     ports: BTreeMap<String, u16>,
@@ -245,6 +246,7 @@ impl Form {
             layout: Layout::resolve(
                 &self.machines,
                 self.placements,
+                self.yamas,
                 self.asuras,
                 self.onis,
                 self.ports,
@@ -465,7 +467,7 @@ fn role_flags_keep_template_values_separate_and_allow_resetting_overrides() {
 fn layout_keeps_machine_order_and_explicit_auto_ports() {
     let form: Form = serde_json::from_value(json!({
         "machines":[{"host":"10.0.0.3"},{"host":"10.0.0.1","pctl_port":8080}],
-        "placements":{"asura-4":"10.0.0.1"}, "asuras":4,
+        "placements":{"asura-4":"10.0.0.1"}, "yamas":3, "asuras":4,
         "ports":{"asura-4":0}, "package":"default",
     }))
     .unwrap();
@@ -475,6 +477,7 @@ fn layout_keeps_machine_order_and_explicit_auto_ports() {
     assert_eq!(layout.machines[0].host.to_string(), "10.0.0.3");
     assert_eq!(layout.machines[1].pctl_port, Some(8080));
     assert_eq!(layout.machines[1].host, layout.placements["asura-4"]);
+    assert_eq!(layout.yamas, Some(3));
     assert_eq!(layout.asuras, Some(4));
     assert_eq!(layout.ports["asura-4"], 0);
     assert!(

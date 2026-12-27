@@ -6,16 +6,12 @@
 #include <chrono>
 #include <functional>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <vector>
 #include "common/cluster/range.h"
 #include "common/disk.h"
+#include "yama/catalog_store.h"
 #include "yama/events.h"
-
-namespace rocksdb {
-class DB;
-}
 
 namespace pain::yama {
 
@@ -23,10 +19,14 @@ class Topology {
 public:
     using Clock = std::chrono::steady_clock;
     using Now = std::function<Clock::time_point()>;
-    explicit Topology(std::chrono::milliseconds timeout, MemberEventSink emit = {}, Now now = Clock::now);
-    ~Topology();
+    using Commit = std::function<Status(const proto::yama::store::UpdateCatalogRequest&)>;
 
-    Status open(const std::string& directory, uint32_t cluster_id, bool create_if_missing = false);
+    Topology(Catalog catalog,
+             Commit commit,
+             std::chrono::milliseconds timeout,
+             MemberEventSink emit = {},
+             Now now = Clock::now);
+
     Status register_node(const proto::yama::Node& node, proto::yama::Node* result = nullptr);
     Status add_disk(const proto::yama::AddDiskRequest& request, proto::yama::Node* result);
     Status heartbeat(const proto::yama::HeartbeatRequest& request, proto::yama::HeartbeatResponse* response);
@@ -56,9 +56,9 @@ private:
     };
 
     void publish(std::unique_lock<bthread::Mutex>& lock, const std::vector<MemberEvent>& events);
+    Status commit(const proto::yama::store::UpdateCatalogRequest& update);
     Status add_disks_locked(uint32_t oni_id, const common::DiskList& disks, proto::yama::Node* result);
-    Status commit(proto::yama::Catalog next);
-    void install(proto::yama::Catalog next);
+    void install_pool(proto::yama::Pool pool);
     void describe_pool(const proto::yama::Pool& plan, Clock::time_point now, proto::yama::Pool* result) const;
 
     const std::string _session_id;
@@ -69,10 +69,11 @@ private:
     bthread::ConditionVariable _published;
     uint64_t _issued_batches = 0;
     uint64_t _published_batches = 0;
-    std::unique_ptr<rocksdb::DB> _db;
-    proto::yama::Catalog _catalog;
-    // Derived indexes point into _catalog. Liveness is never persisted.
-    std::map<std::string, const proto::yama::Pool*> _pools;
+    // Only this session plans changes. The state machine writes to the store
+    // independently, so waiting for commit never needs this mutex on apply.
+    Commit _replicate;
+    proto::yama::store::ClusterMeta _meta;
+    std::map<std::string, proto::yama::Pool> _pools;
     std::map<std::string, Member> _members;
 };
 

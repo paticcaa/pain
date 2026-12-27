@@ -93,7 +93,7 @@ fn contract(url_file: Option<PathBuf>) {
 
     let release = Release {
         version: "1.0.0".into(),
-        management_api: 7,
+        management_api: 8,
     };
     let package = Package {
         id: "a".repeat(64),

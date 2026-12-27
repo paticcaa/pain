@@ -1,4 +1,4 @@
-"""Exercise three pctl machines and a host SDK without publishing host ports."""
+"""Exercise pctl machines and a host SDK without publishing host ports."""
 import ipaddress
 import json
 import os
@@ -151,17 +151,20 @@ class PrivateNetwork(unittest.TestCase):
         request("/remote/delete", {"confirm": "remote"})
         self.assertFalse(pctl("daemon", "status")["running"])
 
-        machines = [{"host": host}, remote]
-        draft = request("", {"name": "dev", "machines": machines,
+        third, _ = remote_machine()
+        machines = [{"host": host}, remote, third]
+        draft = request("", {"name": "dev", "machines": machines, "yamas": 3,
                              "placements": {"asura-3": remote["host"], "oni-1": remote["host"]},
                              "template_flags": {"asura": {"pain_asura_log_level": "warn"}}})
         self.assertEqual(draft["config"]["machines"][0]["host"], host)
-        self.assertEqual(len({host, remote["host"], extra["host"]}), 3)
+        self.assertEqual(len({host, remote["host"], third["host"], extra["host"]}), 4)
         deployed = request("/dev/deploy", {})
         self.addCleanup(pctl, "cluster", "stop", "dev", "--confirm", "dev")
-        self.assertEqual(deployed["running"], 5)
+        self.assertEqual(deployed["running"], 7)
         self.assertEqual(request("/dev")["state"], "running")
-        self.assertEqual(deployed["endpoint"].split(":")[0], host)
+        peers = [i for i in deployed["instances"] if i["role"] == "yama"]
+        self.assertEqual([i["endpoint"].split(":")[0] for i in peers], [m["host"] for m in machines])
+        self.assertEqual(deployed["endpoint"], "list://" + ",".join(i["endpoint"] for i in peers))
         self.assertTrue(deployed["initialized"])
         self.assertEqual(deployed["pools"], [])
         self.assertEqual(deployed["instances"][-1]["endpoint"].split(":")[0], remote["host"])
@@ -176,7 +179,7 @@ class PrivateNetwork(unittest.TestCase):
         self.assertTrue(any(p.startswith(remote["host"] + ":") for p in pool["partitions"][0]["peers"]))
         expanded = request("/dev/scale", {"asuras": 4, "onis": 2, "machines": machines + [extra],
                                           "placements": {"asura-4": extra["host"], "oni-2": extra["host"]}})
-        self.assertEqual(expanded["running"], 7)
+        self.assertEqual(expanded["running"], 9)
         self.assertEqual(expanded["cluster_id"], deployed["cluster_id"])
         self.assertEqual(expanded["pools"][0]["id"], pool["id"])
         current = {i["id"]: i for i in expanded["instances"]}
@@ -187,6 +190,17 @@ class PrivateNetwork(unittest.TestCase):
             self.assertTrue(current[name]["membership"]["online"])
         for old in deployed["instances"]:
             self.assertEqual(current[old["id"]]["pid"], old["pid"])
+        # The SDK on the host keeps the original discovery URI across elections.
+        leader = next(i["id"] for i in peers if i["endpoint"] == expanded["yama_leader"])
+        pctl("instance", "stop", leader, "--cluster", "dev", "--confirm", leader)
+        for _ in range(60):
+            recovered = request("/dev")
+            if recovered["yama_leader"] and recovered["pools"][0]["ready"]:
+                break
+            time.sleep(.25)
+        else:
+            self.fail(f"Pool did not recover after stopping {leader}: {recovered}")
+        self.assertNotEqual(recovered["yama_leader"], expanded["yama_leader"])
         with tempfile.TemporaryDirectory() as tmp:
             client = subprocess.run([Path(os.environ["PAIN_DEMO"]),
                                      "--pain_demo_filesystem", deployed["endpoint"],

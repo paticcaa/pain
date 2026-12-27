@@ -19,4 +19,6 @@ enum ErrorCode {
     PAIN_ERR_STALE = 20011;
     PAIN_ERR_TIMEOUT = 20012;
     PAIN_ERR_IO_ERROR = 20013;
+    // The replica rejected the request before executing it.
+    PAIN_ERR_NOT_LEADER = 20014;
 }

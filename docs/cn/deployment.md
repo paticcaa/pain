@@ -82,7 +82,7 @@ Web 和 daemon 各自保存设置、PID 和启动日志。若运行中丢失 PID
 
 控制台、daemon 和核心进程独立运行。切换控制台地址前先执行 `pctl web stop`。已有集群继续运行，远程机器的归属保持不变。
 
-**数据保留**　Yama 将集群号、成员编号、初始化状态、Pool 分片方案和编号分配进度保存在实例的 `data/` 目录。重启后等待新心跳与选主，再按原路径访问文件。已部署集群缺少目录时会拒绝启动，请恢复原目录及配套的 Asura 数据。单机目录损坏仍会影响服务，Yama 当前没有多副本容灾。
+**数据保留**　保留每个 Yama 副本的整个 `data/yama-<cluster_id>/` 目录，其中包含 RocksDB 数据、Raft 日志、选举元数据和快照。目录缺失时请恢复原目录及配套的 Asura 数据。旧版单条记录的 RocksDB 目录不能直接用于新版本。重启后等待新心跳与选主，再按原路径访问文件。
 
 Oni 默认使用 `memory://`，停止或重启会丢失内存数据。选择 `local://data` 时，Oni 重启会校验副本所属的集群、Oni 编号和完整 ChunkID，按已封存状态恢复副本。删除集群会清除配置、可执行文件、日志和数据。
 
@@ -100,7 +100,7 @@ scripts/package_core.sh
 (cd output && sha256sum --check pain-core-linux-x86_64.tar.gz.sha256)
 ```
 
-支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 7`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
+支持 `.tar.gz` 和 `.tgz`，压缩后不超过 1 GiB，解压后不超过 3 GiB。`pain-core.json`、`yama`、`asura`、`oni` 和 `sad` 须在同一目录，四个程序须保留可执行权限。管理端检查文件、路径和 `management_api = 8`，按压缩包的 SHA-256 去重。导入只保存文件，部署时才执行。管理端可以只安装 pctl。
 
 | 导入来源 | 读取方式 |
 | --- | --- |
@@ -246,7 +246,7 @@ Rinne 首次显示最新的 50 条事件。级别、实例和来源筛选覆盖�
 
 运行 `pctl web start` 后，Rinne 在后台每秒主动拉取一次节点事件。关闭浏览器不影响采集。管理机和远程机器使用相同的 daemon 接口。纯远程部署无需在管理机启动 daemon，也无需从节点反向连接管理机。
 
-用 `pctl --json cluster events dev --source yama` 查询成员心跳变化。Yama 每次启动后以各成员的首次有效心跳为基线。Asura 或 Oni 心跳超时会产生一条 `pain.member.offline`（警告），恢复后产生一条 `pain.member.online`（完成）。即使无人查询集群状态，Yama 也会持续检测。正常心跳和单次 I/O 成败都不产生事件。
+用 `pctl --json cluster events dev --source yama` 查询成员心跳变化。Yama 每次当选 Leader 后以各成员的首次有效心跳为基线。Asura 或 Oni 心跳超时会产生一条 `pain.member.offline`（警告），恢复后产生一条 `pain.member.online`（完成）。即使无人查询集群状态，Yama 也会持续检测。正常心跳和单次 I/O 成败都不产生事件。
 
 Rinne 只拉取部署了 Yama 的机器。Yama 先写 `yama.log`，再由 OTel 后台线程通过 OTLP/HTTP 批量发送到同机 daemon 的回环地址。关闭追踪不影响发送。接收端不可用时可能丢失事件。可直接查看 Yama 实例目录中的日志，或在 daemon 恢复后运行 `pctl instance logs yama-1 --cluster dev`。每条事件的 `attributes` 包含角色、成员编号和地址。受管成员还可按 `--instance oni-1` 等实例名筛选。
 
@@ -418,13 +418,33 @@ Cluster 1   initialized=true   pools=1
 | 操作 | 规则 |
 | --- | --- |
 | 创建、编辑 | 名称为 1 至 48 个 ASCII 字母、数字、下划线或短横线，以字母或数字开头。只能编辑尚未安装核心程序的配置。 |
-| 高级配置 | `--machine` 指定本机地址或远程机器及其 pctl 端口，可重复使用。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
+| 高级配置 | `--machine` 指定本机地址或远程机器及其 pctl 端口，可重复使用。`--yamas` 可选 1、3 或 5，默认为 1。`--asuras` 为 1 到 31，默认三副本 Pool 需要至少 3 个在线 Asura。`--onis` 为 1 到 64。`--tracing true` 启用本机 OTLP 追踪。 |
 | 端口 | 自动分配从 Yama 8201、Asura 8001、Oni 8101 开始。可重复传入 `--port asura-1=8501`。指定 0 可重新自动分配。已保存的草稿和已停止的集群也预留端口。其他应用仍可占用端口，因此部署前会重新检查。 |
 | 复制 | `pctl cluster copy dev test` 生成待部署配置，保留机器、角色分配、模板参数、角色覆盖值、部署包选择和追踪选项，重新分配端口。新集群不会继承源集群的实例覆盖值、数据、日志或核心副本。 |
-| 部署和恢复 | `cluster deploy` 可重复执行。只要原 Yama 仍在运行，重启 Asura 后就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 从原目录恢复成员、盘号和 Pool，重新收集心跳。程序不会自动重启异常退出的进程。 |
+| 部署和恢复 | `cluster deploy` 可重复执行。Yama 选出 Leader 后，重启的 Asura 就能按原方案恢复分片。`cluster start` 启动已部署的实例。Yama 从原目录恢复成员、盘号和 Pool，重新收集心跳。程序不会自动重启异常退出的进程。 |
 | 日志 | `--source service` 是默认服务日志，`--source stdout` 包含启动时的标准输出和错误。默认读取 200 行，最多 2000 行或 512 KiB。 |
 
 </details>
+
+### 用 pctl 部署三个 Yama 副本
+
+在 Rinne 的 **Yama** 页签勾选机器并填写每台的数量。集群可以有 1、3 或 5 个 Yama，默认 1 个。三副本需要至少两个副本互通，五副本需要至少三个。要容忍整机故障，请把各副本放在不同机器上。Yama 副本数与 Pool 的 Asura 副本数相互独立。
+
+下面的命令将三个 Yama 分别放在三台机器上。每台机器还运行一个 Asura，第一台同时运行一个 Oni。
+
+```bash
+pctl cluster create ha --yamas 3 \
+    --machine 10.0.0.11 --machine 10.0.0.12:8080 --machine 10.0.0.13:8080 \
+    --place asura-2=10.0.0.12 --place asura-3=10.0.0.13
+pctl cluster deploy ha
+pctl --json cluster show ha
+```
+
+CLI 按机器顺序轮流放置新建的 Yama。可用 `--place yama-2=10.0.0.12` 和 `--port yama-2=9202` 指定地址和端口。本机测试可省略所有 `--machine` 和 `--place`。部署后 Yama 成员固定，`cluster scale` 只能增加 Asura 和 Oni。
+
+pctl 先启动所有 Yama，等选出 Leader 后再注册其他节点。`data.endpoint` 是客户端使用的固定地址，多副本时为 `list://IP:端口,IP:端口,...`。`data.yama_leader` 是本次查询成功的 Leader 地址，无法查询时为 `null`。切主期间可能短暂无法查询路由。新 Leader 收齐心跳后，检查 `pools[].ready` 确认恢复。
+
+单独重启副本可用 `pctl instance restart yama-2 --cluster ha`。先查看多数派风险，再按提示确认。逐台恢复时，少数派可先启动进程，选出 Leader 后才提供服务。
 
 ### 复制集群配置
 
@@ -514,7 +534,7 @@ pctl cluster delete test --confirm test
 
 ## SDK 与 sad
 
-使用匹配的 pctl 和核心包（管理 API 7）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
+使用匹配的 pctl 和核心包（管理 API 8）。Yama、Asura、Oni、sad 和 SDK 客户端需要同步切换。旧服务端将错误写入响应体，新客户端只检查 RPC Controller，混用可能把失败当成成功。
 
 `sad` 的 JSON 用 `header.status` 返回错误编号，用 `header.message` 提供诊断信息。pctl 根据编号判断错误类别。转发核心调用失败时，`pctl --json` 在 `error.status` 中保留原始编号，`error.code` 表示管理端错误类别。重试条件见 [SDK 概览](sdk/index.md)。
 
@@ -526,13 +546,28 @@ pctl cluster delete test --confirm test
 
 Pain 定义的 gflags 统一使用 `pain_<模块名>_<参数名>`。手动启动脚本也需更新，旧参数名不再接受。例如 Asura 使用 `--pain_asura_listen_address`、`--pain_asura_log_level` 和 `--pain_asura_idle_timeout_s`。Asura 和 Oni 共用的心跳参数以 `--pain_common_cluster_` 开头。第三方库参数保留原名。`pctl --json cluster show dev` 的 `data.instances[].args` 显示下次启动参数，包括实例重启覆盖值。查询实时值用 `instance flags`。
 
-管理端将 Yama 地址写入集群目录的 `yama.servers`，供客户端发现 Yama。所有 daemon 通过 `--pain_common_cluster_yama_address` 把 Yama 的 IP 和端口传给 Asura 和 Oni。Asura、Oni 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 Yama 地址发布为独立服务，向 Asura 和 Oni 传入 `--pain_common_cluster_yama_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
+管理端把全部 Yama 地址逐行写入集群目录的 `yama.servers`。所有 daemon 通过 `--pain_common_cluster_yama_address` 把 `data.endpoint` 传给 Asura 和 Oni。Asura、Oni 和 SDK 支持直接传入 `IP:端口` 或 brpc 服务发现 URI，例如 `file:///absolute/path/yama.servers`。若已有 Consul，可由部署环境将 Yama 地址发布为独立服务，向 Asura 和 Oni 传入 `--pain_common_cluster_yama_address=consul://pain-dev-yama`，向 SDK 传入相同 URI。按需通过 `--consul_agent_addr=http://127.0.0.1:8500` 指定代理。pctl 的本地部署不依赖 Consul，也不代为注册外部服务。
 
 手动向 Yama 注册的节点会出现在控制台的“外部成员”和 `pctl --json cluster show dev` 的 `data.external_members` 中。外部 Asura 和受管 Asura 参与相同的分片放置和多数派计算。由 pctl 部署在远程机器的进程也属于受管实例。集群停机时需要单独停止外部进程。
 
 `sad yama register-node` 首次注册只需角色和监听地址。`--role` 接受 `asura` 和 `oni`，与 `sad` 和 `pctl --json` 返回的 `node.role` 一致。Asura 和 Oni 各自从 1 开始编号。同一地址只能注册一种角色，相同角色重复注册沿用原编号。外部节点换地址时，确认旧实例已离线，在 `sad yama register-node` 中用 `--id` 指定原编号，用 `--machine`、`--rack`、`--region` 和 `--zone` 保留原有的主机及位置标签。仍有 Raft 副本分配的 Asura 不能直接换址。Asura 和 Oni 通过服务发现找到 Yama 后先查询注册记录，角色和地址匹配后才开始发送心跳。当前没有节点凭据和管理员鉴权，请将服务端口限制在可信网络内。
 
-Asura 和 Oni 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 Yama 发送心跳。Yama 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 Yama 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。Yama 重启后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
+Asura 和 Oni 首次心跳通过后，`/health` 才会返回成功。之后节点默认每 1000 毫秒直接向 Yama 发送心跳。Yama 默认在 5000 毫秒未收到有效心跳后将成员视为离线，保留成员资格。节点参数 `--pain_common_cluster_heartbeat_interval_ms` 和 Yama 参数 `--pain_yama_heartbeat_timeout_ms` 可调整周期与超时。Yama 重启或切主后保留 `cluster_id` 和已注册的外部节点，更新 `session_id`。节点会重新查询成员身份，用新会话上报心跳。
+
+### 手动部署三个 Yama 副本
+
+Yama 使用 braft 选主和复制数据。默认只有本机一个副本。手动部署多个副本时，使用同一个非零集群号和同一份固定的 `--pain_yama_raft_peers` 列表。每个副本的监听地址都要列入其中。Raft 与业务 RPC 共用端口。
+
+本机验证时，在三个独立的工作目录分别运行下列命令，把 `port` 依次设为 `9201`、`9202` 和 `9203`。仅在首次部署空目录时传入 `--pain_yama_create_if_missing`。重启时沿用原地址、配置和目录。
+
+```bash
+port=9201
+yama --pain_yama_cluster_id=1 --pain_yama_create_if_missing \
+    --pain_yama_listen_address="127.0.0.1:$port" \
+    --pain_yama_raft_peers=127.0.0.1:9201,127.0.0.1:9202,127.0.0.1:9203
+```
+
+用 `curl -i http://127.0.0.1:9201/health` 逐个检查。只有完成恢复且持有有效租约的 Leader 返回 HTTP 200，其余副本返回 503。`/health?replica=1` 仅检查副本进程是否响应。查询集群可运行 `sad yama get-cluster --host list://127.0.0.1:9201,127.0.0.1:9202,127.0.0.1:9203`。使用 Consul 时，为各副本配置这个 HTTP 健康检查，只向客户端发布检查通过的地址。切主期间请求可能暂时失败，发现新 Leader 后可用相同角色和地址重试注册。
 
 ### 手动管理独立实例
 
@@ -546,7 +581,7 @@ mkdir -p yama
     --pain_yama_listen_address=127.0.0.1:8201 --pain_base_tracer_otlp_http_exporter_enable=false)
 ```
 
-等 Yama 开始监听后，在第二个终端注册一个 Asura 和一个 Oni，再启动这两个节点。
+等 Yama 的 `/health` 返回 HTTP 200 后，在第二个终端注册一个 Asura 和一个 Oni，再启动这两个节点。
 
 ```bash
 yama_address=127.0.0.1:8201
@@ -640,7 +675,7 @@ retention_days = 7
 
 可按名称单独构建，例如 `./z.py build pctl pctl-daemon` 或 `./z.py build rinne`。`./z.py build` 和 `./z.py test` 默认使用 `debug+asan`，也可传 `--preset debug` 或 `--preset relwithdbg`。运行 `./z.py test --preset cov` 可在 `build/cov/` 下单独生成覆盖率报告。`./z.py install` 的核心使用 `relwithdbg`，管理包使用 Cargo 的 release 模式。管控程序逐个原子替换，安装时可用 `DESTDIR` 指定安装根目录，文件放在其 `bin/` 下。
 
-`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 7` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
+`pctl version` 显示管理端默认安装的核心版本。用 `pctl package list` 查看导入的包。首次部署时，pctl 校验核心包的 `management_api = 8` 和四个可执行文件，再把副本安装到集群的 `bin/`。`pctl cluster show dev` 显示该集群锁定的版本。重新安装管理包或核心包不会替换已有集群的副本。当前没有就地升级数据或滚动升级功能。
 
 节点配置快照使用 schema 5。先在独立的空管理目录和未登记的机器上测试新版本。请保留旧部署、数据和配套程序。
 
@@ -683,7 +718,7 @@ $PCTL_HOME/
 {"api_version":2,"ok":true,"data":{"clusters":[],"unavailable":[]}}
 ```
 
-`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。Yama 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
+`cluster list` 把无法读取的配置列在 `unavailable` 中，其他集群仍可管理。`pctl --json cluster show dev` 提供 `state`、`busy`、`endpoint`、`yama_leader`、`cluster_id`、`initialized`、`pools`、`topology_error`、`instances` 和 `deployment`。`instances[].membership` 显示节点注册与心跳状态，`pools[].partitions` 显示各个 Raft 组。Yama 不可查询时，成员状态和 Pool 信息为 `null`。进程状态区分 `running`、`stopped`、`unhealthy`、`exited` 和 `unknown`。`transition` 表示进行中的启动或停止。
 
 `GET /api/v1/clusters/dev/instances/asura-1/flags` 返回 `pid` 和 `flags`。每项包含参数名、可选值、当前值 `value`、下次启动值 `startup`、角色值 `role_value` 和在线修改能力 `reloadable`。向同一路径 POST 时，提交 `name`、`value`、布尔值 `persist`、读取时的 `pid` 和原值 `expected`。进程或原值变化时返回 HTTP 409，请重新读取后核对。
 
@@ -716,7 +751,7 @@ pctl cluster deploy traced
 
 <!-- repository-only -->
 
-在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址运行两个真实集群。`test_pctl_network` 使用独立 Docker 网桥和三个 Ubuntu 24.04 容器，两台远端只挂载 `pctl-daemon`，验证部署、扩容、SDK 访问、读取日志和停服，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
+在仓库根目录按需运行以下验证。真实进程测试使用临时目录，顺序执行，避免端口冲突。`test_pctl_integration` 在回环地址验证多集群部署以及三副本和五副本 Yama 的故障恢复。`test_pctl_network` 使用独立 Docker 网桥和四个 Ubuntu 24.04 容器，三台远端只挂载 `pctl-daemon`，验证跨主机部署、扩容、Yama 切主后的 SDK 访问、读取日志和停服，无需发布宿主机端口。`test_pctl_monitoring` 会临时占用回环端口 4318、16686 和 9090，需安装 Docker Compose。
 
 ```bash
 ./z.py lint pctl  # 需要本机 Rust 1.89+、Cargo、rustfmt 和 Clippy

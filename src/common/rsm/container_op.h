@@ -57,7 +57,7 @@ public:
         return _type;
     }
 
-    void apply() override {
+    void apply(int64_t expected_term) override {
         SPAN("common", span);
         PLOG_DEBUG(("desc", "apply op")("type", _type)("version", _version));
         if (need_apply(_type)) {
@@ -67,7 +67,7 @@ public:
             pain::common::encode(_version, self, &buf);
             task.data = &buf;
             task.done = new OpClosure(self, span);
-            task.expected_term = -1;
+            task.expected_term = expected_term;
             _rsm->apply(task);
         } else {
             on_finish(on_apply(0).status);

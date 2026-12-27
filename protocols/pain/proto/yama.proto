@@ -103,19 +103,6 @@ message GetClusterResponse {
     repeated Pool pools = 5;
 }
 
-// Only committed assignments belong in the catalog. Observations expire
-// with the process that collected them.
-message Catalog {
-    uint32 cluster_id = 1;
-    uint32 version = 2;
-    bool initialized = 3;
-    uint32 last_asura_id = 4;
-    uint32 last_oni_id = 5;
-    uint32 last_pool_id = 6;
-    repeated Node nodes = 7;
-    repeated Pool pools = 8;
-}
-
 message CreatePoolRequest {
     string name = 1;
     optional uint32 replica_count = 2;

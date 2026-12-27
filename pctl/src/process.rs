@@ -312,6 +312,10 @@ fn health_response(input: impl Read) -> std::io::Result<bool> {
 }
 
 pub fn healthy(addr: SocketAddrV4) -> bool {
+    probe(addr, "/health")
+}
+
+pub fn probe(addr: SocketAddrV4, path: &str) -> bool {
     let probe = || -> std::io::Result<bool> {
         let timeout = Duration::from_millis(400);
         let mut stream = TcpStream::connect_timeout(&addr.into(), timeout)?;
@@ -319,14 +323,14 @@ pub fn healthy(addr: SocketAddrV4) -> bool {
         stream.set_write_timeout(Some(timeout))?;
         write!(
             stream,
-            "GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
         )?;
         health_response(stream)
     };
     probe().unwrap_or(false)
 }
 
-pub fn wait_healthy(dir: &Path, binary: &Path, addr: SocketAddrV4) -> Result<()> {
+pub fn wait_healthy(dir: &Path, binary: &Path, addr: SocketAddrV4, path: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if inspect(dir, binary)?.is_none() {
@@ -336,7 +340,7 @@ pub fn wait_healthy(dir: &Path, binary: &Path, addr: SocketAddrV4) -> Result<()>
                 dir.display()
             )));
         }
-        if healthy(addr) {
+        if probe(addr, path) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));

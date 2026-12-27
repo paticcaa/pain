@@ -45,6 +45,7 @@ UpdateCatalogRequest initial_catalog() {
     part->set_cluster_id(kClusterId);
     part->set_pool_id(1);
     part->set_id(1);
+    part->set_group("1-1-1");
     part->add_peers(request.nodes(0).endpoint());
     return request;
 }
@@ -174,6 +175,29 @@ protected:
     boost::intrusive_ptr<Yama> _yama;
 };
 
+TEST_F(YamaTest, RejectsAPlanFromAnEarlierLeaderTerm) {
+    brpc::Server server;
+    auto rsm = start_replica(&server, _dir.path(), _store);
+    ASSERT_NE(rsm, nullptr);
+    SCOPE_EXIT {
+        rsm->shutdown();
+        rsm->join();
+    };
+    ASSERT_TRUE(rsm->is_leader());
+    braft::NodeStatus leader;
+    rsm->_node->get_status(&leader);
+    auto request = initial_catalog();
+    UpdateCatalogResponse response;
+    auto submit = [&](int64_t term) {
+        return common::bridge<Yama>(kUpdateCatalog, Yama::kOpVersion, rsm, request, &response, term).get();
+    };
+    EXPECT_FALSE(submit(leader.term - 1).ok());
+    EXPECT_FALSE(_store->hexists("catalog", "meta"));
+    EXPECT_FALSE(_store->hexists("meta", "applied_index"));
+    ASSERT_TRUE(submit(leader.term).ok());
+    EXPECT_EQ(read("catalog", "meta"), request.meta().SerializeAsString());
+}
+
 TEST_F(YamaTest, UpdatesOnlyChangedRecordsAndReplaysOnce) {
     auto initial = initial_catalog();
     ASSERT_TRUE(apply(initial, 1).status.ok());
@@ -266,6 +290,23 @@ TEST_F(YamaTest, DamagedCatalogCannotBecomeAnEmptyReplica) {
     auto initial = initial_catalog();
     ASSERT_TRUE(apply(initial, 1).status.ok());
     EXPECT_EQ(Yama(_store, kClusterId + 1).load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
+    ASSERT_TRUE(_store->hset("catalog", "meta", "truncated").ok());
+    EXPECT_FALSE(_yama->load().ok());
+    auto meta = initial.meta();
+    meta.set_version(2);
+    ASSERT_TRUE(_store->hset("catalog", "meta", meta.SerializeAsString()).ok());
+    EXPECT_EQ(_yama->load().error_code(), PAIN_ERR_UNIMPLEMENTED);
+    meta = initial.meta();
+    meta.set_last_oni_id(0);
+    ASSERT_TRUE(_store->hset("catalog", "meta", meta.SerializeAsString()).ok());
+    EXPECT_FALSE(_yama->load().ok());
+    ASSERT_TRUE(_store->hset("catalog", "meta", initial.meta().SerializeAsString()).ok());
+    auto pool = initial.pools(0);
+    pool.mutable_partitions(0)->set_peers(0, initial.nodes(1).endpoint());
+    ASSERT_TRUE(_store->hset("catalog", "pool/1", pool.SerializeAsString()).ok());
+    EXPECT_FALSE(_yama->load().ok());
+    ASSERT_TRUE(_store->hset("catalog", "pool/1", initial.pools(0).SerializeAsString()).ok());
+    ASSERT_TRUE(_yama->load().ok());
     ASSERT_TRUE(_store->hset("catalog", "node/oni/1", initial.nodes(0).SerializeAsString()).ok());
     EXPECT_FALSE(_yama->load().ok());
     ASSERT_TRUE(_store->hset("catalog", "node/oni/1", initial.nodes(1).SerializeAsString()).ok());

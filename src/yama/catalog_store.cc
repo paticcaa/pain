@@ -1,7 +1,11 @@
 #include "yama/catalog_store.h"
 
+#include <butil/endpoint.h>
+#include <algorithm>
 #include <format>
 #include <set>
+#include "common/cluster/range.h"
+#include "common/disk.h"
 
 namespace pain::yama {
 namespace {
@@ -42,10 +46,49 @@ std::string record_field(const ClusterMeta& meta, const Pool& pool) {
     return std::format("pool/{}", pool.id());
 }
 
-template <typename Record>
-bool valid_record(const ClusterMeta& meta, std::string_view field, std::string_view value) {
-    Record record;
-    return record.ParseFromString(value) && record_field(meta, record) == field;
+// record_field already checked each record's identity and allocation bounds.
+// Recovery also needs the references between those records to be consistent.
+bool valid_catalog(const Catalog& catalog) {
+    std::set<std::string> endpoints;
+    std::set<std::string> servers;
+    for (const auto& node : catalog.nodes) {
+        if (!valid_node(node) || !std::ranges::all_of(node.disks(), common::valid_disk) ||
+            !endpoints.insert(node.endpoint()).second) {
+            return false;
+        }
+        if (node.role() == ROLE_ASURA) {
+            servers.insert(node.endpoint());
+        }
+    }
+    std::set<std::string> names;
+    for (const auto& pool : catalog.pools) {
+        if (!catalog.meta.initialized() || !valid_pool_name(pool.name()) || !names.insert(pool.name()).second ||
+            pool.replica_count() == 0 || pool.partitions().empty()) {
+            return false;
+        }
+        std::set<uint32_t> partitions;
+        std::string_view start;
+        for (int i = 0; i < pool.partitions_size(); ++i) {
+            const auto& part = pool.partitions(i);
+            const auto key = common::partition_key(part);
+            if (!key.valid() || key.group() != part.group() || !partitions.insert(part.id()).second ||
+                !common::valid_partition_range(part) || part.start_key() != start ||
+                static_cast<uint32_t>(part.peers_size()) != pool.replica_count()) {
+                return false;
+            }
+            std::set<std::string> peers;
+            for (const auto& peer : part.peers()) {
+                if (!servers.contains(peer) || !peers.insert(peer).second) {
+                    return false;
+                }
+            }
+            start = part.end_key();
+            if (start.empty() != (i + 1 == pool.partitions_size())) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 Status put(common::Store& store, std::string_view field, const google::protobuf::MessageLite& record) {
@@ -56,6 +99,29 @@ Status put(common::Store& store, std::string_view field, const google::protobuf:
     return store.hset(kCatalog, field, value);
 }
 } // namespace
+
+constexpr size_t kMaxNameLength = 48;
+
+bool valid_pool_name(const std::string& name) {
+    constexpr std::string_view kAlphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return !name.empty() && name.size() <= kMaxNameLength && kAlphabet.contains(name.front()) &&
+           std::ranges::all_of(name, [=](char c) {
+               return kAlphabet.contains(c) || c == '_' || c == '-';
+           });
+}
+
+bool valid_node(const Node& node) {
+    if (node.role() == ROLE_ASURA && (!node.host().empty() || !node.disks().empty())) {
+        return false;
+    }
+    if (node.host().empty() && (!node.rack().empty() || !node.region().empty() || !node.zone().empty())) {
+        return false;
+    }
+    butil::EndPoint endpoint;
+    return (node.role() == ROLE_ASURA || node.role() == ROLE_ONI) &&
+           butil::str2endpoint(node.endpoint().c_str(), &endpoint) == 0 && endpoint.port > 0 &&
+           endpoint.ip != butil::IP_ANY && node.endpoint() == butil::endpoint2str(endpoint).c_str();
+}
 
 Status CatalogStore::read_meta(const common::Store& store, ClusterMeta* meta) const {
     if (_cluster_id == 0) {
@@ -85,22 +151,40 @@ Status CatalogStore::read_meta(const common::Store& store, ClusterMeta* meta) co
     return Status::OK();
 }
 
-Status CatalogStore::validate(const common::Store& store) const {
-    ClusterMeta meta;
-    auto status = read_meta(store, &meta);
+Catalog CatalogStore::initial_catalog() const {
+    Catalog state;
+    state.meta.set_cluster_id(_cluster_id);
+    state.meta.set_version(kCatalogVersion);
+    return state;
+}
+
+Status CatalogStore::read(const common::Store& store, Catalog* catalog) const {
+    Catalog state;
+    auto status = read_meta(store, &state.meta);
     if (!status.ok()) {
         return status;
     }
     auto it = store.hgetall(kCatalog);
     for (; it->valid(); it->next()) {
         auto field = it->field();
-        if (field == kMeta || (field.starts_with("node/") && valid_record<Node>(meta, field, it->value())) ||
-            (field.starts_with("pool/") && valid_record<Pool>(meta, field, it->value()))) {
+        auto decode = [&](auto& record) {
+            return record.ParseFromString(it->value()) && record_field(state.meta, record) == field;
+        };
+        if (field == kMeta || (field.starts_with("node/") && decode(state.nodes.emplace_back())) ||
+            (field.starts_with("pool/") && decode(state.pools.emplace_back()))) {
             continue;
         }
         return Status(PAIN_ERR_INTERNAL, std::format("Invalid Yama catalog field '{}'", field));
     }
-    return it->status();
+    status = it->status();
+    if (!status.ok()) {
+        return status;
+    }
+    if (!valid_catalog(state)) {
+        return Status(PAIN_ERR_INTERNAL, "Invalid Yama catalog");
+    }
+    *catalog = std::move(state);
+    return Status::OK();
 }
 
 Status CatalogStore::update(common::Store& store, const UpdateCatalogRequest& update) const {

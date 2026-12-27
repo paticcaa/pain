@@ -80,7 +80,7 @@ export function overview({clusters, unavailable = []}) {
           ${snow('link',{class:'cluster-name',href:'#/'+c.name,text:c.name,title:c.name})}</div></td>
         <td>${badge(c.state)}</td>
         <td><span class="number">${c.running} <em>/ ${c.total}</em></span></td>
-        <td><code>${esc(c.endpoint)}</code></td><td class="muted" data-label="${t.created}">${when(c.created_at * 1000)}</td>
+        <td><code class="discovery" title="${esc(c.endpoint)}">${esc(c.endpoint)}</code></td><td class="muted" data-label="${t.created}">${when(c.created_at * 1000)}</td>
         <td><div class="actions">
           ${snow('link',{href:'#/'+c.name,text:c.installed ? t.console : c.busy ? t.viewProgress : t.viewConfig})}
           ${controls(c)}
@@ -221,6 +221,8 @@ function instance(c, row, draft, onMachine) {
   const target = c.installed && !onMachine
     ? `<a class="machine-link" href="#/${c.name}/machines/${c.config.machines[row.machine].host}">${endpoint}</a>` : endpoint;
   const runtime = onMachine && row.pid ? `<small class="mobile-runtime">PID ${row.pid} · ${duration(row.uptime_seconds)}</small>` : '';
+  const leader = row.role === 'yama' && row.endpoint === c.yama_leader && c.endpoint !== c.yama_leader
+    ? '<small> · Leader</small>' : '';
   const member = row.membership;
   const heartbeat = member ? memberStatus(member) + ' · ' + lastHeartbeat(member)
     : onMachine && row.role !== 'yama' ? t.membership + ' · ' + t.states.unknown : '';
@@ -230,7 +232,7 @@ function instance(c, row, draft, onMachine) {
   const name = snow('button', {text:row.id, type:'button', class:'instance', size:'sm', variant:'borderless',
     bare:true, title:draft ? t.arguments : t.logs, 'data-action':draft ? 'args' : 'logs', 'data-name':c.name, 'data-id':row.id});
   return `<tr data-role="${row.role}" data-state="${state}" data-key="${esc(row.id)} ${esc(row.endpoint)}">
-    <td>${name}</td><td title="${esc(row.endpoint)}">${target}${runtime}${note}</td>
+    <td>${name}${leader}</td><td title="${esc(row.endpoint)}">${target}${runtime}${note}</td>
     ${draft ? '' : `<td class="wide">${row.pid || '—'}</td>
       <td class="health" title="${esc(status)}">${chip}</td>
       <td class="wide">${duration(row.uptime_seconds)}</td>`}
@@ -275,7 +277,7 @@ export function clusterHeading(c) {
   return `<div class="page-title cluster-head">
     <h1><span title="${esc(c.name)}">${esc(c.name)}</span>${badge(c.state)}</h1>
     <div class="metadata">
-      <span>${icon('server')}<code title="${t.endpoint}">${esc(c.endpoint)}</code>${button('endpoint',t.copyEndpoint,'copy','icon-only ghost compact')}</span>
+      <span>${icon('server')}<code title="${esc(c.endpoint)}">${esc(c.endpoint)}</code>${button('endpoint',t.copyEndpoint,'copy','icon-only ghost compact')}</span>
       <span class="package-name" title="${esc(pkg?.id)}">${icon('box')}
         <code>${pkg ? esc(pkg.name) : c.core ? 'Pain v' + esc(c.core.version) : t.defaultPackage}</code>
       </span>

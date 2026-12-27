@@ -71,7 +71,7 @@ Use `pctl web status` to find the console and `pctl web stop` to stop it. Stoppi
 
 ## Select a package
 
-Use matching pctl and core packages (management API 7). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+Use matching pctl and core packages (management API 8). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
 
 Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values match the executable names and the `--role` choices for `sad yama register-node`. Pass the Yama endpoint to Asura and Oni with `--pain_common_cluster_yama_address`.
 
@@ -151,6 +151,26 @@ Each daemon stores both IDs and its address in `daemon/settings.json`. It checks
 The manager compares its sibling `pctl-daemon` with the agent by SHA-256. Check the file with `pctl-daemon --json version`. The running daemon returns its version and digest in the `X-Pctl-Version` and `X-Pctl-Build` headers on `/health`. Replacing `pctl` or `rinne` alone leaves daemons running. Restart Web after replacing `rinne`. After replacing the manager's daemon executable, use `pctl daemon stop` and `pctl daemon start` to load it locally.
 
 Before approving an upgrade, check the manager ID, affected machines and builds. For `confirmation_required` with `error.impact.kind` set to `upgrade_agents`, review `error.impact.agents` and repeat the same command with `--confirm <error.confirm>`. A change in operation or inventory requires fresh approval. Each upgraded agent backs up its executable and settings. The `backup` field in the machine preparation result gives the directory. Deployment directories stay in place and their ports remain reserved.
+
+## Deploy three Yama replicas
+
+In Rinne, open **Yama**, select the hosts and enter the count on each. Choose 1 (the default), 3 or 5 replicas in total. A three-replica group needs two connected replicas and a five-replica group needs three. Place each replica on its own host to tolerate host failures. The Asura replica count for each pool is independent.
+
+The CLI distributes new Yama replicas across the machines in order. This example also places one Asura on each machine and an Oni on the first.
+
+```bash
+pctl cluster create ha --yamas 3 \
+    --machine 10.0.0.11 --machine 10.0.0.12:8080 --machine 10.0.0.13:8080 \
+    --place asura-2=10.0.0.12 --place asura-3=10.0.0.13
+pctl cluster deploy ha
+pctl --json cluster show ha
+```
+
+Use `--place yama-2=10.0.0.12` and `--port yama-2=9202` to set a specific endpoint. Omit the machine and placement options to test on one host. Deployment fixes the Yama membership. Only Asura and Oni support `cluster scale`.
+
+pctl starts all Yama replicas, then waits for a leader before registering members. Use the stable `data.endpoint` for clients. With multiple replicas it takes the form `list://IP:port,IP:port,...`. The manager also writes one address per line to `yama.servers`. The current leader appears in `data.yama_leader`, or `null` if unavailable. Route queries can fail briefly during elections. Wait for fresh heartbeats and check `pools[].ready` after a leader change.
+
+To restart one replica, run `pctl instance restart yama-2 --cluster ha` and review the quorum warning before confirming. When recovering one process at a time, replicas can start before a quorum is available.
 
 ## Scale out a local cluster
 
@@ -260,7 +280,7 @@ Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `e
 
 Start Rinne with `pctl web start`. It polls the node daemons in the background every second, even with the browser closed. The same API serves local and remote nodes. A remote-only cluster needs neither a daemon on the manager nor a connection from the nodes back to Rinne.
 
-Use `pctl --json cluster events dev --source yama` to read member heartbeat events. After each Yama start, the first valid heartbeat from each Asura or Oni sets a baseline. Yama emits one `pain.member.offline` (warning) on timeout and one `pain.member.online` (success) on recovery, even if nobody checks cluster status. Routine heartbeats and individual I/O successes or failures produce no events.
+Use `pctl --json cluster events dev --source yama` to read member heartbeat events. Each new Yama leader uses the first valid heartbeat from each Asura or Oni as a baseline. Yama emits one `pain.member.offline` (warning) on timeout and one `pain.member.online` (success) on recovery, even if nobody checks cluster status. Routine heartbeats and individual I/O successes or failures produce no events.
 
 Rinne polls only machines assigned a Yama instance. Yama writes to `yama.log` first. An OTel worker sends batches over OTLP/HTTP to the local daemon's loopback address, even with tracing disabled. Events may be lost while the receiver is unavailable. Read the log in Yama's instance directory or run `pctl instance logs yama-1 --cluster dev` once the daemon is back. Each event includes the member's role, ID and endpoint in `attributes`. Filter by instance name, such as `--instance oni-1`, for managed members.
 
@@ -369,7 +389,11 @@ An interrupted command may already have taken effect on a worker. Only a new own
 
 pctl uses `~/deployment/pain` by default. Choose a different directory with `PCTL_HOME` or `--home` before starting the daemon for the first time. Use the registered directory for all subsequent commands.
 
-**Keep the original Yama catalog.** Yama persists the cluster number, member IDs, initialization state, pool plans and allocation counters in its instance's `data/` directory. A restart changes the heartbeat session. Wait for new heartbeats and Raft leaders before accessing the pools. If the catalog is missing, restore it along with the corresponding Asura state. A stand-alone Yama needs `--pain_yama_cluster_id` on every start and `--pain_yama_create_if_missing` only on first deployment.
+**Keep the entire Yama replica directory.** Each replica's `data/yama-<cluster_id>/` directory contains the RocksDB catalog, Raft log, election metadata and snapshots. Restore missing data along with the corresponding Asura state. The old single-record RocksDB layout cannot be opened directly. After a restart or leader change, wait for fresh heartbeats and partition leaders before accessing pools.
+
+For a manual three-replica deployment, give each Yama process a separate working directory and a distinct `--pain_yama_listen_address`. Use the same nonzero `--pain_yama_cluster_id` and fixed peer list on every replica, for example `--pain_yama_raft_peers=127.0.0.1:9201,127.0.0.1:9202,127.0.0.1:9203`. Each address must appear in the list. Use `--pain_yama_create_if_missing` only on first deployment. Keep the original address, configuration and directory on restart.
+
+Yama uses braft for elections and replication. Only the leader with a valid lease and a recovered catalog returns HTTP 200 on `/health`. Other replicas return 503. Use `/health?replica=1` to check whether a replica process responds. Clients can use the full `list://` address or a Consul service that publishes only addresses passing `/health`. After a leader change, retry `sad yama register-node` with the same role and endpoint to retrieve the original ID.
 
 pctl reserves a positive 32-bit cluster number in a separate database transaction for each new or copied cluster. A failed creation may skip a number. Deletion never recycles it. Keep the original sequence when restoring a catalog. Independent managers have separate number spaces. Coordinate numbers across deployments that need to recognize each other's IDs.
 

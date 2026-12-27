@@ -18,6 +18,10 @@ public:
 protected:
     TxnContainer(StorePtr store, int32_t op_version) : _store(std::move(store)), _op_version(op_version) {}
 
+    const Store& committed_store() const {
+        return *_store;
+    }
+
     // Return NOT_FOUND only before the first committed write.
     virtual Status validate_state(const Store& store) const = 0;
 

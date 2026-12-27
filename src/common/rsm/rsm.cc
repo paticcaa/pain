@@ -56,6 +56,15 @@ bool Rsm::is_leader() const {
     return _leader_term.load(butil::memory_order_acquire) > 0 && _node->is_leader();
 }
 
+bool Rsm::has_leader_lease() const {
+    if (_node == nullptr) {
+        return false;
+    }
+    braft::LeaderLeaseStatus lease;
+    _node->get_leader_lease_status(&lease);
+    return lease.state == braft::LEASE_VALID && lease.term == _leader_term.load(butil::memory_order_acquire);
+}
+
 void Rsm::shutdown() {
     if (_node != nullptr) {
         _node->shutdown(nullptr);

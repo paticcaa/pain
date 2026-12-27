@@ -275,7 +275,7 @@ fn check(store: &Store, entry: &Entry, index: usize, previous: Option<&Entry>) -
             || (config.revision == old.config.revision && *config != old.config)
             || old.config.name != config.name
             || old.config.cluster_id != config.cluster_id
-            || old.config.yama() != config.yama()
+            || old.config.yama_peers() != config.yama_peers()
             || old.config.package != config.package
             || old.config.tracing != config.tracing
             || old.config.template_flags != config.template_flags

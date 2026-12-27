@@ -511,11 +511,18 @@ fn allocate(
         }
     }
     let free = |machine: Machine, port| machine.remote().is_some() || available(machine.host, port);
+    let current_yamas = template.map_or(1, |c| c.yamas().len());
     let current_asuras = template.map_or(3, |c| c.count(Role::Asura));
     let current_onis = template.map_or(1, |c| c.count(Role::Oni));
+    let yamas = layout.yamas.unwrap_or(current_yamas);
     let asuras = layout.asuras.unwrap_or(current_asuras);
     let onis = layout.onis.unwrap_or(current_onis);
-    validate_counts(1, asuras, onis)?;
+    validate_counts(yamas, asuras, onis)?;
+    if change == Change::Expand && yamas != current_yamas {
+        return Err(Error::Invalid(
+            "Yama replicas cannot change during expansion".into(),
+        ));
+    }
     if change == Change::Expand
         && (asuras < current_asuras
             || onis < current_onis
@@ -526,7 +533,11 @@ fn allocate(
         )));
     }
     let mut instances = Vec::new();
-    for (role, n) in [(Role::Yama, 1), (Role::Asura, asuras), (Role::Oni, onis)] {
+    for (role, n) in [
+        (Role::Yama, yamas),
+        (Role::Asura, asuras),
+        (Role::Oni, onis),
+    ] {
         for index in 1..=n {
             let id = format!("{}-{index}", role.binary());
             let existing = template.and_then(|c| c.instances.iter().find(|i| i.id == id));
@@ -542,7 +553,11 @@ fn allocate(
                     .iter()
                     .position(|m| m.host == host)
                     .ok_or_else(|| Error::Invalid(format!("Unknown machine {host} for {id}")))?,
-                None => existing.map_or(0, |i| i.machine),
+                None => match existing {
+                    Some(i) => i.machine,
+                    None if role == Role::Yama => (index - 1) % machines.len(),
+                    None => 0,
+                },
             };
             let target = *machines
                 .get(machine)

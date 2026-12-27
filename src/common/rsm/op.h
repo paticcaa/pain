@@ -32,7 +32,7 @@ public:
     Op() = default;
     virtual ~Op() = default;
     virtual uint32_t type() const = 0;
-    virtual void apply() = 0;
+    virtual void apply(int64_t expected_term) = 0;
     virtual ApplyResult on_apply(int64_t index) = 0;
     virtual void on_finish(Status status) = 0;
     virtual void encode(IOBuf* buf) = 0;

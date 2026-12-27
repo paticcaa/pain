@@ -59,6 +59,7 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 | 20011 | `PAIN_ERR_STALE` | 请求依赖的身份、版本或路由过期，如 Leader 已切换、PG 成员版本失效 |
 | 20012 | `PAIN_ERR_TIMEOUT` | Pain 业务操作超过自身时限，如等待 Pool 就绪超时 |
 | 20013 | `PAIN_ERR_IO_ERROR` | 数据读写或校验失败 |
+| 20014 | `PAIN_ERR_NOT_LEADER` | Yama 副本在执行前拒绝请求，可尝试其他副本 |
 
 ## 后续语言绑定
 
@@ -73,7 +74,7 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 ## 后续如何扩展
 
 1. **先复用。** 只有同一操作需要调用方分别处理两类失败，而现有错误码无法区分时，才增加新码。对象名称、参数值、预期值和实际值写进 `message`。
-2. **统一分配。** 以 `protocols/pain/proto/errno.proto` 为唯一编号表。使用 `PAIN_ERR_*` 命名，显式指定下一个可用编号，不按模块划分子段。下一项从 `20014` 开始。
+2. **统一分配。** 以 `protocols/pain/proto/errno.proto` 为唯一编号表。使用 `PAIN_ERR_*` 命名，显式指定下一个可用编号，不按模块划分子段。下一项从 `20015` 开始。
 3. **保持稳定。** 切换到新号段后，已发布的编号含义固定，废弃后也不复用。客户端遇到号段内尚未识别的新码，按失败处理并保留原始编号和消息。
 4. **保持号段独立。** Pain 业务码独占 `20000–29999`。升级 RPC 依赖时核对号段冲突。
 
@@ -81,6 +82,6 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 
 新客户端会忽略旧服务端写在响应体里的错误，可能误判为成功。因此服务端和客户端需同步切换。引入[对象 ID](object-ids.md) 后，RPC 消息按新布局重新编号，移除旧 `header` 的字段占位。`errno.proto` 中的业务错误码保持不变。
 
-SDK 只在 Asura 因 Leader 变更、执行前拒绝请求时自动刷新并重试。心跳收到 `PAIN_ERR_STALE` 时，先停止旧副本，再重新核实成员身份。其他上下文的 `PAIN_ERR_STALE` 不能直接作为重试依据。
+Yama 客户端通过服务发现访问多个地址时，收到 `PAIN_ERR_NOT_LEADER` 可换副本重试，最终仍未找到 Leader 时将该错误转成 `PAIN_ERR_UNAVAILABLE`。执行期间发生切主可能已提交写入，服务端直接返回 `PAIN_ERR_UNAVAILABLE`。Asura 因 Leader 变更在执行前拒绝请求时，SDK 会刷新路由并重试。心跳收到 `PAIN_ERR_STALE` 时，节点重新核实成员身份。其他上下文的 `PAIN_ERR_STALE` 不能直接作为重试依据。
 
-`pctl` 与核心包使用管理 API 7。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。
+`pctl` 与核心包使用管理 API 8。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。

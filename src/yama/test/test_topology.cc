@@ -5,7 +5,6 @@
 #include <pain/base/uuid.h>
 #include <pain/pain.h>
 #include <pain/proto/asura.pb.h>
-#include <rocksdb/db.h>
 #include <atomic>
 #include <future>
 #include <set>
@@ -15,7 +14,9 @@
 #include "common/cluster/range.h"
 #include "common/cluster/server.h"
 #include "common/object_id_util.h"
+#include "common/rocksdb_store.h"
 #include "yama/topology.h"
+#include "yama/yama.h"
 #include "yama/yama_service_impl.h"
 
 namespace pain::yama {
@@ -31,8 +32,6 @@ constexpr auto kHeartbeatTimeout = 5s;
 class TopologyTest : public testing::Test {
 protected:
     void SetUp() override {
-        ASSERT_TRUE(_dir.CreateUniqueTempDir());
-        ASSERT_TRUE(_topology.open(_dir.path().value(), kClusterId, true).ok());
         _session = describe().session_id();
     }
 
@@ -78,15 +77,24 @@ protected:
         ASSERT_TRUE(_topology.initialize().ok());
     }
 
-    butil::ScopedTempDir _dir;
+    static Catalog empty_catalog() {
+        return CatalogStore(kClusterId).initial_catalog();
+    }
+
+    static Status commit(const store::UpdateCatalogRequest&) {
+        return Status::OK();
+    }
+
     Topology::Clock::time_point _now;
     std::vector<MemberEvent> _events;
     MemberEventSink _record = [this](const MemberEvent& event) {
         _events.push_back(event);
     };
-    Topology _topology{kHeartbeatTimeout, std::ref(_record), [this] {
-                           return _now;
-                       }};
+    std::shared_ptr<Topology> _leader =
+        std::make_shared<Topology>(empty_catalog(), commit, kHeartbeatTimeout, std::ref(_record), [this] {
+            return _now;
+        });
+    Topology& _topology = *_leader;
     static constexpr uint32_t kClusterId = 1;
     std::string _session;
     std::vector<Node> _asuras;
@@ -327,7 +335,9 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
         std::atomic<uint32_t> partition_id{0};
         std::atomic<uint32_t> pool_id{0};
     } asura;
-    YamaServiceImpl yama_service(_topology);
+    YamaServiceImpl yama_service([this] {
+        return _leader;
+    });
     brpc::Server server;
     ASSERT_EQ(server.AddService(&yama_service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_EQ(server.AddService(&asura, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
@@ -478,9 +488,18 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     create.set_name("data");
     create.set_replica_count(1);
     Pool pool;
+    common::RocksdbStorePtr db;
+    ASSERT_TRUE(common::RocksdbStore::open(path.c_str(), &db).ok());
+    int64_t index = 0;
+    auto writer = [&](Yama& yama) {
+        return [&](const store::UpdateCatalogRequest& change) {
+            return yama.process(Yama::kOpVersion, &change, nullptr, ++index).status;
+        };
+    };
     {
-        Topology before(5s);
-        ASSERT_TRUE(before.open(path, kClusterId, true).ok());
+        Yama yama(db, kClusterId);
+        ASSERT_TRUE(yama.load().ok());
+        Topology before(empty_catalog(), writer(yama), 5s);
         ASSERT_TRUE(before.register_node(asura, &asura).ok());
         oni.set_host("host01");
         oni.set_rack("rack01");
@@ -506,14 +525,16 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
         report->set_leader(true);
         ASSERT_TRUE(before.heartbeat(beat, &reply).ok());
     }
-    {
-        Topology wrong(5s);
-        EXPECT_EQ(wrong.open(path, kClusterId + 1).error_code(), PAIN_ERR_FAILED_PRECONDITION);
-    }
-    Topology after(5s, [](const MemberEvent&) {
+    db.reset();
+    ASSERT_TRUE(common::RocksdbStore::open(path.c_str(), &db).ok());
+    EXPECT_EQ(Yama(db, kClusterId + 1).load().error_code(), PAIN_ERR_FAILED_PRECONDITION);
+    Yama yama(db, kClusterId);
+    ASSERT_TRUE(yama.load().ok());
+    Catalog recovered;
+    ASSERT_TRUE(yama.read_catalog(&recovered).ok());
+    Topology after(std::move(recovered), writer(yama), 5s, [](const MemberEvent&) {
         ADD_FAILURE() << "A new session has no previous heartbeats";
     });
-    ASSERT_TRUE(after.open(path, kClusterId).ok());
     after.check_heartbeats();
     GetClusterResponse cluster;
     after.describe(&cluster);
@@ -543,55 +564,32 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     EXPECT_EQ(next.id(), 2);
 }
 
-TEST_F(TopologyTest, ARestartCannotInitializeAMissingOrCorruptCatalog) {
-    butil::ScopedTempDir directory;
-    ASSERT_TRUE(directory.CreateUniqueTempDir());
-    const auto& path = directory.path().value();
-    EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_FAILED_PRECONDITION);
-    EXPECT_EQ(Topology(5s).open(path, 0, true).error_code(), PAIN_ERR_INVALID_ARGUMENT);
-    ASSERT_TRUE(Topology(5s).open(path, kClusterId, true).ok());
-    auto replace = [&](const std::string& record) {
-        std::unique_ptr<rocksdb::DB> db;
-        ASSERT_TRUE(rocksdb::DB::Open({}, path, &db).ok());
-        if (record.empty()) {
-            ASSERT_TRUE(db->Delete({}, "catalog").ok());
-        } else {
-            ASSERT_TRUE(db->Put({}, "catalog", record).ok());
-        }
-    };
-    replace("");
-    EXPECT_EQ(Topology(5s).open(path, kClusterId, true).error_code(), PAIN_ERR_IO_ERROR);
-    replace("truncated");
-    EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_IO_ERROR);
-    Catalog state;
-    state.set_version(2);
-    state.set_cluster_id(kClusterId);
-    replace(state.SerializeAsString());
-    EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_UNIMPLEMENTED);
-    state.set_version(1);
-    *state.add_nodes() = node(ROLE_ONI, kOniPort);
-    state.mutable_nodes(0)->set_id(1);
-    replace(state.SerializeAsString()); // last_oni_id is behind this member
-    EXPECT_EQ(Topology(5s).open(path, kClusterId).error_code(), PAIN_ERR_IO_ERROR);
+TEST_F(TopologyTest, FailedCommitPublishesNeitherMemberNorId) {
+    bool fail = true;
+    Topology topology(
+        empty_catalog(),
+        [&](const store::UpdateCatalogRequest& change) {
+            EXPECT_EQ(change.meta().last_oni_id(), 1);
+            EXPECT_EQ(change.nodes_size(), 1);
+            EXPECT_TRUE(change.pools().empty());
+            return fail ? Status(PAIN_ERR_UNAVAILABLE, "Lost leadership") : Status::OK();
+        },
+        5s);
+    auto oni = node(ROLE_ONI, kOniPort);
+    EXPECT_EQ(topology.register_node(oni).error_code(), PAIN_ERR_UNAVAILABLE);
+    GetClusterResponse cluster;
+    topology.describe(&cluster);
+    EXPECT_TRUE(cluster.nodes().empty());
+    fail = false;
+    ASSERT_TRUE(topology.register_node(oni, &oni).ok());
+    EXPECT_EQ(oni.id(), 1);
 }
 
 TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
-    butil::ScopedTempDir directory;
-    ASSERT_TRUE(directory.CreateUniqueTempDir());
-    const auto& path = directory.path().value();
-    ASSERT_TRUE(Topology(5s).open(path, kClusterId, true).ok());
-    {
-        Catalog state;
-        state.set_version(1);
-        state.set_cluster_id(kClusterId);
-        state.set_last_asura_id(UINT32_MAX - 1);
-        state.set_last_pool_id(UINT32_MAX - 1);
-        std::unique_ptr<rocksdb::DB> db;
-        ASSERT_TRUE(rocksdb::DB::Open({}, path, &db).ok());
-        ASSERT_TRUE(db->Put({}, "catalog", state.SerializeAsString()).ok());
-    }
-    Topology topology(5s);
-    ASSERT_TRUE(topology.open(path, kClusterId).ok());
+    auto state = empty_catalog();
+    state.meta.set_last_asura_id(UINT32_MAX - 1);
+    state.meta.set_last_pool_id(UINT32_MAX - 1);
+    Topology topology(std::move(state), commit, 5s);
     GetClusterResponse cluster;
     topology.describe(&cluster);
     Node asura;
@@ -658,7 +656,9 @@ TEST_F(TopologyTest, HeartbeatRejoinsANewSessionWithoutRestartingTheSameGroups) 
         }
         int stops = 0;
     } host;
-    YamaServiceImpl yama_service(_topology);
+    YamaServiceImpl yama_service([this] {
+        return _leader;
+    });
     brpc::Server server;
     ASSERT_EQ(server.AddService(&yama_service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_TRUE(common::start_server(server, "127.0.0.1:0", -1).ok());

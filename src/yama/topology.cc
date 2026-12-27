@@ -1,35 +1,21 @@
 #include "yama/topology.h"
 
-#include <butil/endpoint.h>
 #include <butil/time.h>
 #include <pain/base/plog.h>
 #include <pain/base/scope_exit.h>
 #include <pain/base/uuid.h>
-#include <rocksdb/db.h>
 #include <algorithm>
-#include <filesystem>
 #include <set>
 #include <vector>
 #include <fmt/ranges.h>
 #include "common/cluster/range.h"
-#include "common/rocksdb_util.h"
 
 namespace pain::yama {
 namespace {
 using namespace proto::yama;
+using store::UpdateCatalogRequest;
 
-constexpr uint32_t kCatalogVersion = 1;
-constexpr char kCatalogKey[] = "catalog";
 constexpr uint32_t kDefaultReplicas = 3;
-constexpr size_t kMaxNameLength = 48;
-
-bool valid_name(const std::string& name) {
-    constexpr std::string_view kAlphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    return !name.empty() && name.size() <= kMaxNameLength && kAlphabet.contains(name.front()) &&
-           std::ranges::all_of(name, [=](char c) {
-               return kAlphabet.contains(c) || c == '_' || c == '-';
-           });
-}
 
 Status boundaries(const CreatePoolRequest& request, std::vector<std::string>* keys) {
     if (request.split_keys_size() >= static_cast<int>(FileID::kMaxPartition)) {
@@ -107,161 +93,39 @@ bool same_location(const Node& a, const Node& b) {
     return a.host() == b.host() && a.rack() == b.rack() && a.region() == b.region() && a.zone() == b.zone();
 }
 
-bool valid_node(const Node& node) {
-    if (node.role() == ROLE_ASURA && (!node.host().empty() || !node.disks().empty())) {
-        return false;
-    }
-    if (node.host().empty() && (!node.rack().empty() || !node.region().empty() || !node.zone().empty())) {
-        return false;
-    }
-    butil::EndPoint endpoint;
-    return (node.role() == ROLE_ASURA || node.role() == ROLE_ONI) &&
-           butil::str2endpoint(node.endpoint().c_str(), &endpoint) == 0 && endpoint.port > 0 &&
-           endpoint.ip != butil::IP_ANY && node.endpoint() == butil::endpoint2str(endpoint).c_str();
-}
-
-bool valid_catalog(const Catalog& catalog) {
-    std::set<std::string> endpoints;
-    std::set<std::pair<Role, uint32_t>> ids;
-    std::set<std::string> servers;
-    for (const auto& node : catalog.nodes()) {
-        auto last = node.role() == ROLE_ASURA ? catalog.last_asura_id() : catalog.last_oni_id();
-        if (!valid_node(node) || !std::ranges::all_of(node.disks(), common::valid_disk) || node.id() == 0 ||
-            node.id() > last || !endpoints.insert(node.endpoint()).second ||
-            !ids.emplace(node.role(), node.id()).second) {
-            return false;
-        }
-        if (node.role() == ROLE_ASURA) {
-            servers.insert(node.endpoint());
-        }
-    }
-    std::set<std::string> names;
-    std::set<uint32_t> pools;
-    std::set<common::PartitionKey> partitions;
-    for (const auto& pool : catalog.pools()) {
-        if (!catalog.initialized() || pool.cluster_id() != catalog.cluster_id() || pool.id() == 0 ||
-            pool.id() > catalog.last_pool_id() || !valid_name(pool.name()) || !names.insert(pool.name()).second ||
-            !pools.insert(pool.id()).second || pool.replica_count() == 0 || pool.partitions().empty() || pool.ready()) {
-            return false;
-        }
-        std::string_view start;
-        for (int i = 0; i < pool.partitions_size(); ++i) {
-            const auto& part = pool.partitions(i);
-            const auto key = common::partition_key(part);
-            if (!key.valid() || key.cluster_id != catalog.cluster_id() || key.pool_id != pool.id() ||
-                key.group() != part.group() || !partitions.insert(key).second || !common::valid_partition_range(part) ||
-                part.start_key() != start || !part.leader().empty() || !part.active_peers().empty() ||
-                static_cast<uint32_t>(part.peers_size()) != pool.replica_count()) {
-                return false;
-            }
-            std::set<std::string> peers;
-            for (const auto& peer : part.peers()) {
-                if (!servers.contains(peer) || !peers.insert(peer).second) {
-                    return false;
-                }
-            }
-            start = part.end_key();
-            if (start.empty() != (i + 1 == pool.partitions_size())) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 } // namespace
 
-Topology::Topology(std::chrono::milliseconds timeout, MemberEventSink emit, Now now) :
+Topology::Topology(Catalog catalog, Commit commit, std::chrono::milliseconds timeout, MemberEventSink emit, Now now) :
     _session_id(UUID::generate().str()),
     _timeout(timeout),
     _emit(std::move(emit)),
-    _now(std::move(now)) {}
-
-Topology::~Topology() = default;
-
-Status Topology::open(const std::string& directory, uint32_t cluster_id, bool create_if_missing) {
-    if (cluster_id == 0 || directory.empty()) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "A nonzero cluster ID and catalog directory are required");
-    }
-    // Only first deployment may initialize an empty directory. Never reset a
-    // lost counter or reuse the old cluster number after catalog damage.
-    std::error_code error;
-    const bool exists = std::filesystem::exists(directory, error);
-    const bool empty = !exists || std::filesystem::is_empty(directory, error);
-    if (error) {
-        return Status(PAIN_ERR_IO_ERROR, error.message());
-    }
-    if (empty && !create_if_missing) {
-        return Status(PAIN_ERR_FAILED_PRECONDITION, "Missing Yama catalog. Restore it before restarting");
-    }
-    rocksdb::Options options;
-    options.create_if_missing = empty;
-    options.error_if_exists = empty;
-    auto status = rocksdb::DB::Open(options, directory, &_db);
-    if (!status.ok()) {
-        return common::convert_to_pain_status(status);
-    }
-    std::string bytes;
-    status = _db->Get({}, kCatalogKey, &bytes);
-    Catalog state;
-    if (status.IsNotFound()) {
-        if (!empty) {
-            return Status(PAIN_ERR_IO_ERROR, "Missing Yama catalog record");
-        }
-        state.set_cluster_id(cluster_id);
-        state.set_version(kCatalogVersion);
-        return commit(std::move(state));
-    }
-    if (!status.ok()) {
-        return common::convert_to_pain_status(status);
-    }
-    if (!state.ParseFromString(bytes)) {
-        return Status(PAIN_ERR_IO_ERROR, "Corrupt Yama catalog");
-    }
-    if (state.version() != kCatalogVersion) {
-        return Status(PAIN_ERR_UNIMPLEMENTED, "Unsupported Yama catalog version");
-    }
-    if (state.cluster_id() != cluster_id) {
-        return Status(PAIN_ERR_FAILED_PRECONDITION, "Catalog belongs to cluster %u", state.cluster_id());
-    }
-    if (!valid_catalog(state)) {
-        return Status(PAIN_ERR_IO_ERROR, "Invalid Yama catalog");
-    }
-    install(std::move(state));
-    return Status::OK();
-}
-
-Status Topology::commit(Catalog next) {
-    // Membership and placement change infrequently. Keep their high-water marks
-    // and plans in the same synced write, before publishing either to heartbeats.
-    rocksdb::WriteOptions options;
-    options.sync = true;
-    auto status = _db->Put(options, kCatalogKey, next.SerializeAsString());
-    if (!status.ok()) {
-        return common::convert_to_pain_status(status);
-    }
-    install(std::move(next));
-    return Status::OK();
-}
-
-void Topology::install(Catalog next) {
-    auto previous = std::move(_members);
-    _members.clear();
-    _pools.clear();
-    _catalog = std::move(next);
-    for (const auto& node : _catalog.nodes()) {
+    _now(std::move(now)),
+    _replicate(std::move(commit)),
+    _meta(std::move(catalog.meta)) {
+    for (auto& node : catalog.nodes) {
         auto& member = _members[node.endpoint()];
-        member.node = node;
-        if (auto it = previous.find(node.endpoint()); it != previous.end() && it->second.node.id() == node.id()) {
-            member.last = std::move(it->second.last);
-        }
+        member.node = std::move(node);
     }
-    for (const auto& pool : _catalog.pools()) {
-        _pools.emplace(pool.name(), &pool);
-        for (const auto& part : pool.partitions()) {
-            for (const auto& peer : part.peers()) {
-                _members.at(peer).assignments.emplace(common::partition_key(part), &part);
-            }
+    for (auto& pool : catalog.pools) {
+        install_pool(std::move(pool));
+    }
+}
+
+Status Topology::commit(const UpdateCatalogRequest& update) {
+    auto status = _replicate(update);
+    if (status.ok() && update.has_meta()) {
+        _meta = update.meta();
+    }
+    return status;
+}
+
+void Topology::install_pool(Pool pool) {
+    // Plans are immutable. Assignment pointers refer to the stored partitions.
+    auto& plan = _pools[pool.name()];
+    plan = std::move(pool);
+    for (const auto& part : plan.partitions()) {
+        for (const auto& peer : part.peers()) {
+            _members.at(peer).assignments.emplace(common::partition_key(part), &part);
         }
     }
 }
@@ -271,7 +135,8 @@ Status Topology::register_node(const Node& node, Node* result) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid node role, endpoint or Oni configuration");
     }
     std::unique_lock lock(_mutex);
-    if (!node.host().empty() && std::ranges::any_of(_catalog.nodes(), [&](const Node& other) {
+    if (!node.host().empty() && std::ranges::any_of(_members, [&](const auto& item) {
+            const auto& other = item.second.node;
             return other.host() == node.host() && !same_location(other, node);
         })) {
         return Status(PAIN_ERR_ALREADY_EXISTS, "Host registered at another location");
@@ -291,38 +156,40 @@ Status Topology::register_node(const Node& node, Node* result) {
         return Status::OK();
     }
 
-    Catalog next = _catalog;
-    Node* member = nullptr;
-    Member* previous = nullptr;
+    UpdateCatalogRequest update;
+    auto* member = update.add_nodes();
+    auto previous = _members.end();
     if (node.id() != 0) {
-        auto it = std::ranges::find_if(*next.mutable_nodes(), [&](const Node& item) {
-            return item.role() == node.role() && item.id() == node.id();
+        previous = std::ranges::find_if(_members, [&](const auto& item) {
+            const auto& other = item.second.node;
+            return other.role() == node.role() && other.id() == node.id();
         });
-        if (it == next.nodes().end()) {
+        if (previous == _members.end()) {
             return Status(PAIN_ERR_NOT_FOUND, "Unknown member ID");
         }
-        previous = &_members.at(it->endpoint());
-        if (previous->online(_now()) || !previous->assignments.empty()) {
+        const auto& old = previous->second;
+        if (old.online(_now()) || !old.assignments.empty()) {
             return Status(PAIN_ERR_FAILED_PRECONDITION, "Stop the member and move its Raft replicas before rebinding");
         }
-        if (!same_location(*it, node)) {
+        if (!same_location(old.node, node)) {
             return Status(PAIN_ERR_INVALID_ARGUMENT, "Rebinding cannot change the Oni location");
         }
-        member = &*it;
+        *member = old.node;
         member->set_endpoint(node.endpoint());
     } else {
-        auto last = node.role() == ROLE_ASURA ? next.last_asura_id() : next.last_oni_id();
+        auto last = node.role() == ROLE_ASURA ? _meta.last_asura_id() : _meta.last_oni_id();
         if (last == UINT32_MAX) {
             return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Member IDs exhausted");
         }
-        member = next.add_nodes();
         *member = node;
         member->clear_disks();
         member->set_id(last + 1);
+        auto* meta = update.mutable_meta();
+        *meta = _meta;
         if (node.role() == ROLE_ASURA) {
-            next.set_last_asura_id(member->id());
+            meta->set_last_asura_id(member->id());
         } else {
-            next.set_last_oni_id(member->id());
+            meta->set_last_oni_id(member->id());
         }
     }
     if (!node.disks().empty()) {
@@ -331,56 +198,63 @@ Status Topology::register_node(const Node& node, Node* result) {
             return status;
         }
     }
-    // Rebinding can replace the old endpoint before the next timeout scan.
-    std::vector<MemberEvent> events;
-    if (previous != nullptr) {
-        previous->expire(_now(), events);
+    auto status = commit(update);
+    if (!status.ok()) {
+        return status;
     }
-    const bool timed_out = previous != nullptr && previous->last.timed_out;
-    auto status = commit(std::move(next));
-    if (status.ok()) {
-        auto& registered = _members.at(node.endpoint());
-        registered.last.timed_out = timed_out;
-        const auto& assigned = registered.node;
-        PLOG_INFO(("desc", node.id() != 0 ? "rebound node" : "registered node")("role", Role_Name(assigned.role()))(
-            "id", assigned.id())("endpoint", assigned.endpoint()));
-        if (result != nullptr) {
-            *result = assigned;
-        }
+
+    std::vector<MemberEvent> events;
+    auto& registered = _members[node.endpoint()];
+    registered.node = std::move(*member);
+    if (previous != _members.end()) {
+        previous->second.expire(_now(), events);
+        registered.last.timed_out = previous->second.last.timed_out;
+        _members.erase(previous);
+    }
+    PLOG_INFO(("desc", node.id() != 0 ? "rebound node" : "registered node")("role", Role_Name(registered.node.role()))(
+        "id", registered.node.id())("endpoint", registered.node.endpoint()));
+    if (result != nullptr) {
+        *result = registered.node;
     }
     publish(lock, events);
-    return status;
+    return Status::OK();
 }
 
 Status Topology::add_disk(const AddDiskRequest& request, Node* result) {
     std::lock_guard lock(_mutex);
-    if (request.cluster_id() != _catalog.cluster_id()) {
+    if (request.cluster_id() != _meta.cluster_id()) {
         return Status(PAIN_ERR_STALE, "Disk registration belongs to another cluster");
     }
     return add_disks_locked(request.oni_id(), request.disks(), result);
 }
 
 Status Topology::add_disks_locked(uint32_t oni_id, const common::DiskList& disks, Node* result) {
-    Catalog next = _catalog;
-    auto oni = std::ranges::find_if(*next.mutable_nodes(), [&](const Node& node) {
+    auto it = std::ranges::find_if(_members, [&](const auto& item) {
+        const auto& node = item.second.node;
         return node.role() == ROLE_ONI && node.id() == oni_id;
     });
-    if (oni == next.nodes().end()) {
+    if (it == _members.end()) {
         return Status(PAIN_ERR_NOT_FOUND, "Unknown Oni ID %u", oni_id);
     }
-    const auto count = oni->disks_size();
-    auto status = common::merge_disks(disks, oni->mutable_disks());
+    auto& oni = it->second.node;
+    UpdateCatalogRequest update;
+    auto* next = update.add_nodes();
+    *next = oni;
+    auto status = common::merge_disks(disks, next->mutable_disks());
     if (!status.ok()) {
         return status;
     }
-    const auto endpoint = oni->endpoint();
-    if (count != oni->disks_size()) {
-        status = commit(std::move(next));
+    if (oni.disks_size() != next->disks_size()) {
+        status = commit(update);
+        if (!status.ok()) {
+            return status;
+        }
+        oni = std::move(*next);
     }
-    if (status.ok() && result != nullptr) {
-        *result = _members.at(endpoint).node;
+    if (result != nullptr) {
+        *result = oni;
     }
-    return status;
+    return Status::OK();
 }
 
 void Topology::Member::expire(Clock::time_point now, std::vector<MemberEvent>& events) {
@@ -424,8 +298,8 @@ void Topology::check_heartbeats() {
 Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* response) {
     response->clear_assignments();
     std::unique_lock lock(_mutex);
-    if (request.cluster_id() != _catalog.cluster_id() || request.session_id() != _session_id) {
-        return Status(PAIN_ERR_STALE, "Yama has restarted");
+    if (request.cluster_id() != _meta.cluster_id() || request.session_id() != _session_id) {
+        return Status(PAIN_ERR_STALE, "Yama cluster or leader session changed");
     }
     const auto& node = request.node();
     auto it = _members.find(node.endpoint());
@@ -488,7 +362,7 @@ Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* r
 
 Status Topology::initialize() {
     std::lock_guard lock(_mutex);
-    if (_catalog.initialized()) {
+    if (_meta.initialized()) {
         return Status::OK();
     }
     bool has_asura = false;
@@ -504,9 +378,10 @@ Status Topology::initialize() {
     if (!has_asura || !has_oni) {
         return Status(PAIN_ERR_UNAVAILABLE, "Initialization requires both Asura and Oni instances");
     }
-    Catalog next = _catalog;
-    next.set_initialized(true);
-    return commit(std::move(next));
+    UpdateCatalogRequest update;
+    *update.mutable_meta() = _meta;
+    update.mutable_meta()->set_initialized(true);
+    return commit(update);
 }
 
 void Topology::describe_pool(const Pool& plan, Clock::time_point now, Pool* result) const {
@@ -539,9 +414,9 @@ void Topology::describe(GetClusterResponse* response) {
     response->Clear();
     std::lock_guard lock(_mutex);
     const auto now = _now();
-    response->set_cluster_id(_catalog.cluster_id());
+    response->set_cluster_id(_meta.cluster_id());
     response->set_session_id(_session_id);
-    response->set_initialized(_catalog.initialized());
+    response->set_initialized(_meta.initialized());
     for (const auto& [endpoint, member] : _members) {
         auto* result = response->add_nodes();
         *result->mutable_node() = member.node;
@@ -557,12 +432,12 @@ void Topology::describe(GetClusterResponse* response) {
         }
     }
     for (const auto& [name, pool] : _pools) {
-        describe_pool(*pool, now, response->add_pools());
+        describe_pool(pool, now, response->add_pools());
     }
 }
 
 Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
-    if (!valid_name(request.name())) {
+    if (!valid_pool_name(request.name())) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid pool name");
     }
     const uint32_t replicas = request.has_replica_count() ? request.replica_count() : kDefaultReplicas;
@@ -576,17 +451,17 @@ Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
     }
 
     std::lock_guard lock(_mutex);
-    if (!_catalog.initialized()) {
+    if (!_meta.initialized()) {
         return Status(PAIN_ERR_UNAVAILABLE, "Cluster is not initialized");
     }
     const auto now = _now();
     if (auto it = _pools.find(request.name()); it != _pools.end()) {
-        if (!matches(*it->second, replicas, keys)) {
+        if (!matches(it->second, replicas, keys)) {
             return Status(PAIN_ERR_ALREADY_EXISTS,
                           "Pool '%s' already exists with a different configuration",
                           request.name().c_str());
         }
-        describe_pool(*it->second, now, result);
+        describe_pool(it->second, now, result);
         return Status::OK();
     }
 
@@ -596,24 +471,23 @@ Status Topology::create_pool(const CreatePoolRequest& request, Pool* result) {
             candidates.push_back({endpoint, member.assignments.size()});
         }
     }
-    if (_catalog.last_pool_id() == UINT32_MAX) {
+    if (_meta.last_pool_id() == UINT32_MAX) {
         return Status(PAIN_ERR_RESOURCE_EXHAUSTED, "Pool IDs exhausted");
     }
-    Catalog next = _catalog;
-    next.set_last_pool_id(_catalog.last_pool_id() + 1);
-    status = plan_pool(request.name(),
-                       replicas,
-                       keys,
-                       next.cluster_id(),
-                       next.last_pool_id(),
-                       std::move(candidates),
-                       next.add_pools());
+    UpdateCatalogRequest update;
+    auto* meta = update.mutable_meta();
+    *meta = _meta;
+    meta->set_last_pool_id(_meta.last_pool_id() + 1);
+    auto* pool = update.add_pools();
+    status = plan_pool(
+        request.name(), replicas, keys, meta->cluster_id(), meta->last_pool_id(), std::move(candidates), pool);
     if (!status.ok()) {
         return status;
     }
-    status = commit(std::move(next));
+    status = commit(update);
     if (status.ok()) {
-        describe_pool(*_pools.at(request.name()), _now(), result);
+        install_pool(std::move(*pool));
+        describe_pool(_pools.at(request.name()), _now(), result);
     }
     return status;
 }
@@ -624,7 +498,7 @@ Status Topology::get_pool(const std::string& name, Pool* result) {
     if (it == _pools.end()) {
         return Status(PAIN_ERR_NOT_FOUND, "Pool '%s' does not exist", name.c_str());
     }
-    describe_pool(*it->second, _now(), result);
+    describe_pool(it->second, _now(), result);
     return Status::OK();
 }
 

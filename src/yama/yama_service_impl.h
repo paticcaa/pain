@@ -1,13 +1,18 @@
 #pragma once
 
+#include <brpc/health_reporter.h>
+#include <functional>
+#include <memory>
 #include "yama/macro.h"
 #include "yama/topology.h"
 
 namespace pain::yama {
 
-class YamaServiceImpl : public proto::yama::YamaService {
+class YamaServiceImpl : public proto::yama::YamaService, public brpc::HealthReporter {
 public:
-    explicit YamaServiceImpl(Topology& topology) : _topology(topology) {}
+    using Leader = std::function<std::shared_ptr<Topology>()>;
+    explicit YamaServiceImpl(Leader leader) : _leader(std::move(leader)) {}
+    void GenerateReport(brpc::Controller* controller, google::protobuf::Closure* done) override;
     YAMA_RPC_ENTRY(RegisterNode);
     YAMA_RPC_ENTRY(AddDisk);
     YAMA_RPC_ENTRY(Heartbeat);
@@ -17,7 +22,7 @@ public:
     YAMA_RPC_ENTRY(GetPool);
 
 private:
-    Topology& _topology;
+    Leader _leader;
 };
 
 } // namespace pain::yama

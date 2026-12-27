@@ -26,6 +26,9 @@ Status call_rpc(brpc::Channel& channel,
                 Response* response) {
     proto::yama::YamaService::Stub stub(&channel);
     (stub.*method)(&controller, &request, response, nullptr);
+    if (controller.ErrorCode() == PAIN_ERR_NOT_LEADER) {
+        return Status(PAIN_ERR_UNAVAILABLE, controller.ErrorText());
+    }
     return common::rpc_status(controller);
 }
 

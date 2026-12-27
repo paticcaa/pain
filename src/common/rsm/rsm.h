@@ -20,6 +20,7 @@ public:
     int start();
 
     bool is_leader() const;
+    bool has_leader_lease() const;
 
     void shutdown();
 

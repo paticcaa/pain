@@ -97,7 +97,7 @@ pub fn spawn(store: &Store, binary: &Path, settings: &Settings) -> Result<()> {
         .env("PCTL_CORE_DIR", &store.core)
         .arg("serve");
     let result = process::spawn(&dir, &mut child)
-        .and_then(|_| process::wait_healthy(&dir, binary, settings.listen));
+        .and_then(|_| process::wait_healthy(&dir, binary, settings.listen, "/health"));
     if result.is_err()
         && settings.service.identity().is_some()
         && process::inspect(&dir, binary)?.is_none()

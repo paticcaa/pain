@@ -31,9 +31,12 @@ pub(super) struct Report {
     pub span_id: Option<String>,
 }
 
-pub(super) fn assigned(config: &Cluster, machine: &str) -> bool {
-    // A validated deployment always has exactly one Yama, at ordinal 0.
-    config.machines[config.instances[0].machine].machine_id == machine
+pub(super) fn assigned<'a>(config: &'a Cluster, machine: &'a str) -> impl Iterator<Item = &'a str> {
+    config
+        .yamas()
+        .iter()
+        .filter(move |i| config.machines[i.machine].machine_id == machine)
+        .map(|i| i.id.as_str())
 }
 
 impl Report {
@@ -92,7 +95,9 @@ fn persist(store: &Store, machine: &str, reports: Vec<Report>) -> usize {
             continue;
         };
         let config = &entry.config;
-        if !matches!(entry.phase, Phase::Pinned | Phase::Installed) || !assigned(config, machine) {
+        if !matches!(entry.phase, Phase::Pinned | Phase::Installed)
+            || assigned(config, machine).next().is_none()
+        {
             continue;
         }
         let valid: Vec<_> = rows

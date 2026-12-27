@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 7;
+const MANAGEMENT_API: u32 = 8;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -119,6 +119,13 @@ fn pin(entry: &Entry, source: &Path, link: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn health_path(role: Role) -> &'static str {
+    match role {
+        Role::Yama => "/health?replica=1",
+        _ => "/health",
+    }
+}
+
 pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
     let module = instance.role.binary();
     let mut args = vec![
@@ -136,10 +143,16 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
             "--pain_yama_cluster_id={}",
             entry.config.cluster_id
         ));
+        if entry.config.yamas().len() > 1 {
+            args.push(format!(
+                "--pain_yama_raft_peers={}",
+                entry.config.yama_peers()
+            ));
+        }
     } else {
         args.push(format!(
             "--pain_common_cluster_yama_address={}",
-            entry.config.yama()
+            entry.config.yama_address()
         ));
     }
     let mut values = flags::resolve(
@@ -170,10 +183,10 @@ fn sad_error(operation: &str, header: &Value) -> Error {
 }
 
 fn yama(entry: &Entry, args: &[&str]) -> Result<Value> {
-    sad(entry, "yama", entry.config.yama(), args)
+    sad(entry, "yama", entry.config.yama_address(), args)
 }
 
-fn sad(entry: &Entry, service: &str, endpoint: SocketAddrV4, args: &[&str]) -> Result<Value> {
+fn sad(entry: &Entry, service: &str, endpoint: impl ToString, args: &[&str]) -> Result<Value> {
     check_release(&entry.bin())?;
     let operation = format!("{service} {}", args[0]);
     let mut cmd = Command::new(entry.bin().join("sad"));
@@ -283,7 +296,13 @@ pub struct Pool {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RpcHeader {
+    pub remote_side: SocketAddrV4,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Topology {
+    pub header: RpcHeader,
     pub cluster_id: u32,
     pub initialized: bool,
     pub nodes: Vec<Membership>,
@@ -326,12 +345,24 @@ pub fn topology(entry: &Entry) -> Result<Topology> {
     Ok(topology)
 }
 
+fn has_leader(entry: &Entry) -> bool {
+    entry
+        .config
+        .yamas()
+        .iter()
+        .any(|i| crate::process::healthy(entry.config.endpoint(i)))
+}
+
 pub fn publish(entry: &Entry) -> Result<()> {
-    crate::store::atomic_write(
-        &entry.dir.join(DISCOVERY),
-        format!("{}\n", entry.config.yama()).as_bytes(),
-        0o600,
-    )
+    wait("Yama leader", || Ok(has_leader(entry)), |ready| *ready)?;
+    topology(entry)?;
+    let servers: String = entry
+        .config
+        .yamas()
+        .iter()
+        .map(|i| format!("{}\n", entry.config.endpoint(i)))
+        .collect();
+    crate::store::atomic_write(&entry.dir.join(DISCOVERY), servers.as_bytes(), 0o600)
 }
 
 pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
@@ -384,14 +415,14 @@ pub fn add_oni(
 }
 
 pub fn add_disk(entry: &Entry, oni: u32, indexes: &str) -> Result<Value> {
-    let registration = disk_rpc(entry, "yama", entry.config.yama(), oni, indexes)?;
+    let registration = disk_rpc(entry, "yama", entry.config.yama_address(), oni, indexes)?;
     attach_online(entry, registration, Some(indexes))
 }
 
 fn disk_rpc(
     entry: &Entry,
     service: &str,
-    endpoint: SocketAddrV4,
+    endpoint: impl ToString,
     oni: u32,
     indexes: &str,
 ) -> Result<Value> {
