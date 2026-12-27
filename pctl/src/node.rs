@@ -95,7 +95,25 @@ pub(crate) fn call(entry: &Entry, index: usize, op: Operation) -> Result<Value> 
 
 enum Request<'a> {
     Node(&'a str, Operation),
-    Drain,
+    Report(&'static str),
+}
+
+fn report(
+    agent: &ureq::Agent,
+    home: &Path,
+    manager: &str,
+    target: &Node,
+    path: &'static str,
+) -> Result<Value> {
+    let addr = crate::machine::endpoint(home, target, manager)?;
+    let machine = &target.machine_id;
+    let data = post(agent, addr, manager, machine, Request::Report(path))?;
+    if data["machine_id"] != *machine || data["manager_id"] != manager {
+        return Err(Error::Conflict(format!(
+            "Unexpected report source at {addr}"
+        )));
+    }
+    Ok(data)
 }
 
 pub(crate) fn drain(
@@ -104,15 +122,35 @@ pub(crate) fn drain(
     manager: &str,
     target: &Node,
 ) -> Result<Value> {
-    let addr = crate::machine::endpoint(home, target, manager)?;
-    let machine = &target.machine_id;
-    let mut data = post(agent, addr, manager, machine, Request::Drain)?;
-    if data["machine_id"] != *machine || data["manager_id"] != manager {
-        return Err(Error::Conflict(format!(
-            "Unexpected event source at {addr}"
-        )));
+    Ok(report(agent, home, manager, target, "events/drain")?["events"].take())
+}
+
+/// Only request history for the selected machine. Hosts without any assigned roles
+/// also have a registered daemon, but no deployment directory on that daemon.
+pub fn metrics(store: &Store, name: &str, machine_id: Option<&str>) -> Result<Value> {
+    let entry = store.get(name)?;
+    let manager = crate::daemon::manager_id(&store.home)?;
+    let agent = http(1);
+    let targets = entry
+        .config
+        .machines
+        .iter()
+        .filter(|node| machine_id.is_none_or(|id| node.machine_id == id));
+    let path = if machine_id.is_some() {
+        "metrics/history"
+    } else {
+        "metrics/current"
+    };
+    let rows = crate::machine::parallel(16, targets, |node| {
+        let metrics = report(&agent, &store.home, &manager, node, path)
+            .map(|mut data| data["metrics"].take())
+            .unwrap_or(Value::Null);
+        (node.machine_id.clone(), metrics)
+    });
+    if rows.is_empty() {
+        return Err(Error::NotFound("Unknown machine in this cluster".into()));
     }
-    Ok(data["events"].take())
+    Ok(Value::Object(rows.into_iter().collect()))
 }
 
 fn post(
@@ -130,12 +168,12 @@ fn post(
             .header("X-Pctl", "1")
     };
     let limit = match request {
-        Request::Drain => 256 * 1024,
+        Request::Report(_) => 256 * 1024,
         Request::Node(..) => 4 * 1024 * 1024,
     };
     let failure = |err: ureq::Error| Error::Failed(format!("pctl-daemon {addr}: {err}"));
     let mut response = match request {
-        Request::Drain => req("events/drain").send_empty(),
+        Request::Report(path) => req(path).send_empty(),
         Request::Node(key, Operation::Install(file)) => req(&format!("{key}/core"))
             .header("Content-Type", "application/octet-stream")
             .send(&file),

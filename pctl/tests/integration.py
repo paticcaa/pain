@@ -227,8 +227,61 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         daemon("start", "--listen", addr, "--manager-id", manager)
         return root, daemon, addr
 
+    def change_agent_build(self, root, running=True):
+        self.agent_daemon(root, "stop")
+        with (root / "pctl-daemon").open("ab") as f:
+            f.write(b"other build")
+        if running:
+            self.agent_daemon(root, "start")
+
 
 class ManagementPackage(InstalledManager):
+    def test_host_metrics_follow_registered_machines_independently_of_processes(self):
+        manager = self.ssh_home()
+        root, daemon, addr = self.start_agent("127.0.0.2", manager)
+        draft = self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--machine", addr)
+        local, remote = [m["machine_id"] for m in draft["config"]["machines"]]
+        path = "/clusters/dev/metrics"
+        first = self.get(path)
+        self.assertEqual(set(first), {local, remote})
+        # Sampling continues without an open console or deployed instances.
+        self.call("web", "stop")
+        time.sleep(3.2)
+        self.start_console()
+        current = self.get(path)
+        for key, sample in current.items():
+            self.assertGreater(sample["time_ms"], (first[key] or {}).get("time_ms", 0))
+            self.assertNotIn("history", sample)
+            for field in ("cpu", "memory"):
+                self.assertTrue(0 <= sample[field] <= 100, sample)
+            for field in ("read", "write", "rx", "tx"):
+                self.assertTrue(sample[field] is None or sample[field] >= 0, sample)
+        selected = path + "?machine_id=" + remote
+        detail = self.get(selected)
+        self.assertEqual(list(detail), [remote])
+        history, = detail[remote]["history"]
+        self.assertLess(history["from_ms"], detail[remote]["time_ms"])
+        self.assertIsNotNone(history["cpu"][-1])
+        self.assertIsNotNone(history["memory"][0])
+        for field in ("cpu", "memory", "io", "network"):
+            self.assertEqual(len(history[field]), len(history["cpu"]))
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.get(path + "?machine_id=" + str(uuid.uuid4()))
+        self.assertEqual(error.exception.code, 404)
+        daemon("stop")
+        partial = self.get(path)
+        self.assertIsNone(partial[remote])
+        self.assertIsNotNone(partial[local])
+        self.assertFalse((root / "nodes").exists())
+        daemon("start")
+        for _ in range(30):
+            restarted = self.get(selected)[remote]
+            if restarted:
+                break
+            time.sleep(.1)
+        self.assertIsNotNone(restarted)
+        self.assertGreater(restarted["history"][0]["from_ms"], detail[remote]["time_ms"])
+
     def test_event_pages_are_shared_by_rinne_and_cli(self):
         self.start_console()
         path = "/clusters/dev/events"
@@ -888,13 +941,6 @@ class ManagementPackage(InstalledManager):
                          {"Content-Length": str(1024**3 + 1), "X-Pctl": "1", **owner})
             self.assertEqual(conn.getresponse().status, 413)
 
-    def change_agent_build(self, root, running=True):
-        self.agent_daemon(root, "stop")
-        with (root / "pctl-daemon").open("ab") as f:
-            f.write(b"other build")
-        if running:
-            self.agent_daemon(root, "start")
-
     def test_manager_and_remote_aliases_cannot_add_a_second_daemon(self):
         manager = self.ssh_home()
         prepare = ("machine", "prepare", "--machine")
@@ -1552,6 +1598,50 @@ class LocalClusters(InstalledManager):
         self.member_events(3, "test")
         self.member_events(0)
         self.assertFalse(self.call("daemon", "status")["running"])
+
+    def test_machine_page_upgrades_only_confirmed_running_remote_agents(self):
+        manager = self.ssh_home(with_core=True)
+        first, one, addr1 = self.start_agent("127.0.0.2", manager)
+        second, two, addr2 = self.start_agent("127.0.0.3", manager)
+        self.addCleanup(self.shutdown)
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--machine", addr1, "--machine", addr2,
+                  "--asuras", "1", "--place", "asura-1=127.0.0.2", "--place", "oni-1=127.0.0.3")
+        before = self.deploy("dev")
+        local, a, b = [m["machine_id"] for m in before["config"]["machines"]]
+        path = "/clusters/dev/daemon-upgrades"
+        self.assertEqual(self.get(path)["machine_ids"], [])
+        for invalid in ([], [local], [a, a], [a, str(uuid.uuid4())]):
+            self.post(path, {"machine_ids": invalid}, 400)
+        self.change_agent_build(first)
+        self.change_agent_build(second, running=False)
+        try:
+            self.assertEqual(self.get(path)["machine_ids"], [a])
+            self.assertFalse((self.root / "calls").exists())
+            self.post(path, {"machine_ids": [b]}, 409)
+            self.assertFalse(two("status")["running"])
+        finally:
+            two("start")
+        self.assertEqual(self.get(path)["machine_ids"], [a, b])
+        self.assertEqual(self.get(path + "?machine_id=" + b)["machine_ids"], [b])
+        pids = [daemon("status")["pid"] for daemon in (one, two)]
+        batch = {"machine_ids": [a, b]}
+        preview = self.post(path, batch, 409)
+        self.assertEqual(preview["impact"]["kind"], "upgrade_agents")
+        self.assertEqual([m["addr"] for m in preview["impact"]["agents"]], [addr1, addr2])
+        single = self.post(path, {"machine_ids": [a], "confirm": preview["confirm"]}, 409)
+        self.assertNotEqual(single["confirm"], preview["confirm"])
+        self.assertEqual(pids, [daemon("status")["pid"] for daemon in (one, two)])
+        self.assertNotIn("install", (self.root / "calls").read_text())
+        rows = self.post(path, dict(batch, confirm=preview["confirm"]))["machines"]
+        self.assertEqual([row["machine_id"] for row in rows if row["ready"]], [a, b])
+        for row, daemon, pid in zip(rows, (one, two), pids):
+            self.assertNotEqual(daemon("status")["pid"], pid)
+            self.assertTrue((Path(row["backup"]) / "pctl-daemon").is_file())
+        self.assertEqual(self.get(path)["machine_ids"], [])
+        after = self.get("/clusters/dev")
+        self.assertEqual([i["pid"] for i in after["instances"]], [i["pid"] for i in before["instances"]])
+        events = self.get("/clusters/dev/events")["events"]
+        self.assertEqual({e["object"] for e in events if e["kind"] == "agent_upgrade"}, {addr1, addr2})
 
     def test_remote_yama_and_live_expansion(self):
         # Two independently managed hosts. Only the coordinator has a core.

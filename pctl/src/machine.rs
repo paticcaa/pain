@@ -1,7 +1,7 @@
 //! Prepare machines independently of cluster IDs, role placement and core packages.
 use crate::error::{Error, Result};
 use crate::model::{Machine, Node, check_ip, validate_machines};
-use crate::store::{Entry, Store, ensure_directory};
+use crate::store::{Entry, Phase, Store, ensure_directory};
 use crate::{agent, daemon};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -107,12 +107,52 @@ pub fn prepare(
     plan(store, machines, request, confirmation)?.apply(store, entry)
 }
 
+/// Upgrade only the selected running agents. Do not bootstrap a replacement
+/// machine or restart a stopped daemon if the inventory has changed.
+pub fn upgrade(
+    store: &Store,
+    name: &str,
+    ids: &[String],
+    confirmation: Option<&str>,
+) -> Result<Vec<Outcome>> {
+    let (entry, _guard) = store.exclusive(name)?;
+    if entry.phase != Phase::Installed {
+        return Err(Error::Conflict("Deploy this cluster first".into()));
+    }
+    let machines: Vec<_> = entry
+        .config
+        .machines
+        .iter()
+        .filter(|node| node.machine.remote().is_some() && ids.contains(&node.machine_id))
+        .map(|node| node.machine)
+        .collect();
+    if machines.len() != ids.len() || machines.is_empty() {
+        return Err(Error::Invalid(
+            "Select distinct remote machines in this cluster".into(),
+        ));
+    }
+    let batch = inspect(store, &machines)?;
+    for plan in &batch.plans {
+        let plan = plan
+            .as_ref()
+            .map_err(|error| Error::Conflict(error.to_string()))?;
+        if !plan.running_upgrade(&batch.build) {
+            return Err(Error::Conflict(
+                "Daemon inventory changed. Refresh the machine list.".into(),
+            ));
+        }
+    }
+    batch.approve(("upgrade", &entry.config.deployment_id), confirmation)?;
+    batch.apply(store, Some(&entry))
+}
+
 // Retain the machine locks between approval and execution. A confirmation
 // preview drops the locks without opening a lifecycle operation.
 pub(crate) struct Preparation {
     _guards: Vec<File>,
     machines: Vec<Machine>,
     plans: Vec<Result<agent::Plan>>,
+    manager: String,
     build: String,
 }
 
@@ -122,6 +162,12 @@ pub(crate) fn plan(
     request: impl Serialize,
     confirmation: Option<&str>,
 ) -> Result<Preparation> {
+    let batch = inspect(store, machines)?;
+    batch.approve(request, confirmation)?;
+    Ok(batch)
+}
+
+fn inspect(store: &Store, machines: &[Machine]) -> Result<Preparation> {
     validate_machines(machines)?;
     daemon::check_catalog(&store.home)?;
     let manager = store.catalog.manager()?;
@@ -204,16 +250,26 @@ pub(crate) fn plan(
             *result = Err(e);
         }
     }
-    agent::approve(&plans, &manager, &build, (request, machines), confirmation)?;
     Ok(Preparation {
         _guards: guards,
         machines: machines.to_vec(),
         plans,
+        manager,
         build,
     })
 }
 
 impl Preparation {
+    fn approve(&self, request: impl Serialize, confirmation: Option<&str>) -> Result<()> {
+        agent::approve(
+            &self.plans,
+            &self.manager,
+            &self.build,
+            (request, &self.machines),
+            confirmation,
+        )
+    }
+
     pub fn apply(self, store: &Store, entry: Option<&Entry>) -> Result<Vec<Outcome>> {
         let results = parallel(4, self.plans, |plan| plan?.apply(store, &self.build, entry));
         let mut failure = None;

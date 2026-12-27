@@ -25,7 +25,7 @@ Pain Console  http://127.0.0.1:8080
 
 Open the printed URL on this host. With a single cluster, Rinne opens its **Overview** if deployed or its configuration if still a draft. With zero or multiple clusters, Rinne opens **Cluster management** (`#/`).
 
-**Overview** shows actual machine, running process, online member and ready pool counts. Select a machine IP to inspect this cluster’s roles, process states, PIDs, uptime and heartbeats on that machine. **All machines** groups deployed clusters by machine. Performance, capacity, CPU, memory, disk I/O and network metrics marked **Sample data** do not measure the cluster’s load.
+**Overview** shows machine, running process, online member and ready pool counts. Select a machine IP to inspect [host resources](#host-resources) and this cluster’s roles, process states, PIDs, uptime and heartbeats on that machine. **All machines** groups deployed clusters by machine. Cluster performance and capacity charts still display **Sample data**.
 
 **Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
 
@@ -149,6 +149,10 @@ The management database stores the cluster definition, machine order and port re
 Each daemon stores both IDs and its address in `daemon/settings.json`. It checks both IDs on every node operation. If a different machine takes over an IP, the manager refuses to overwrite the original registration. Stopping a daemon leaves its Pain processes running. Their status becomes `unknown`, and logs and runtime settings are unavailable until the daemon returns. Restart it with the same home. For an automatic installation, run `./pctl-daemon --home "$PWD" --json status` inside `~/deployment/pain/machine/agent/`. Replace `status` with `stop` or `start` as needed.
 
 The manager compares its sibling `pctl-daemon` with the agent by SHA-256. Check the file with `pctl-daemon --json version`. The running daemon returns its version and digest in the `X-Pctl-Version` and `X-Pctl-Build` headers on `/health`. Replacing `pctl` or `rinne` alone leaves daemons running. Restart Web after replacing `rinne`. After replacing the manager's daemon executable, use `pctl daemon stop` and `pctl daemon start` to load it locally.
+
+In a deployed cluster, open **Machines**. Rinne uses HTTP to identify running remote daemons whose machine and manager IDs match but whose builds differ from the manager’s. Select **Upgrade all** to upgrade the marked machines together, or select an IP and choose **Upgrade daemon** for one machine.
+
+Review the addresses, manager ID and target build before selecting **Confirm upgrade**. Cancel to keep the current programs. Management access to each affected machine pauses briefly for all clusters sharing its daemon. Core instances keep running. The page refreshes after the upgrade. Open **Events** to check the results and backup paths.
 
 Before approving an upgrade, check the manager ID, affected machines and builds. For `confirmation_required` with `error.impact.kind` set to `upgrade_agents`, review `error.impact.agents` and repeat the same command with `--confirm <error.confirm>`. A change in operation or inventory requires fresh approval. Each upgraded agent backs up its executable and settings. The `backup` field in the machine preparation result gives the directory. Deployment directories stay in place and their ports remain reserved.
 
@@ -275,6 +279,18 @@ Cluster 1   initialized=true   pools=1
 `GET /api/v1/clusters/dev/operations` returns the same `data.operations` as the CLI, ordered by start time and ID, newest first. Use `limit` for a page size of 1 to 100 (default 25). Pass `data.next_cursor` as `cursor` until it is null. Cursors belong to one deployment. Use `GET /api/v1/clusters/dev/operations/{operation_id}` for steps and output. The `deployment` field in `cluster show` mirrors the latest operation shown in Rinne. It is null when no attempt is shown. Editing a draft clears the preview. A successful stop after a partial deployment keeps the original failure visible.
 
 Each operation and step has a `status`, `started_at_ms`, `finished_at_ms` and `error`. The end time is null while `running`. The final status is `succeeded`, `failed` or `interrupted`. Operations also record the configuration `revision` used for that attempt, the `action`, the target `instance` and any `error_code`. Details include `steps` in `step_no` order and any captured `output`.
+
+### Host resources
+
+Open **Machines** to see CPU, memory, disk I/O and network traffic. Select an IP to see the sample time, rates in each direction and trends. Values cover the entire machine, including other clusters and applications. This works without `--monitoring` or Prometheus.
+
+Each `pctl-daemon` samples its host every 3 seconds. CPU usage excludes idle time and I/O wait. Memory usage is `1 − MemAvailable / MemTotal`. Disk rates count bytes read and written on whole disks, excluding partitions and stacked software devices. Network rates count bytes received and sent on non-loopback interfaces, using the lower interfaces of bridges, bonds and VLANs. Each rate card shows the sum of both directions.
+
+The **1 hour**, **24 hours** and **7 days** charts average readings over 1 minute, 15 minutes and 1 hour respectively. For shorter histories, the chart shows the available time span at the finest resolution that covers it. For the first 6 minutes after startup, the chart shows readings every 3 seconds.
+
+The daemon keeps history in memory and continues sampling when you close the browser or stop Rinne. Restarting the daemon clears its history. Rates require two samples. A dash indicates a missing reading.
+
+For existing deployments, update Rinne and [each machine’s daemon](#deploy-to-multiple-hosts). Opening **Machines** never triggers an upgrade. If readings remain unavailable, check the daemon status on that machine and the deployment account’s access to `/proc` and `/sys`.
 
 ### Collect node events
 

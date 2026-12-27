@@ -328,6 +328,63 @@ async function verify(page) {
     await page.setViewportSize({width:1360,height:900});
     await language('zh-CN');
   }
+  async function machineUpgrades(cluster) {
+    // Exercise the real approval and installer with two isolated loopback workers.
+    const before = workers.map(({daemon,program}) => {
+      daemon('stop');
+      appendFileSync(program,'previous machine build');
+      return daemon('start').pid;
+    });
+    const pids = () => workers.map(worker => worker.daemon('status').pid);
+    const notice = page.locator('.daemon-upgrade');
+    await menu('machines').click();
+    await button('全部升级').waitFor();
+    assert.equal(await page.locator('.host-table .upgrade-label').count(),2);
+    await shot('machine-upgrades');
+    await language('en');
+    await checkMobile();
+    await shot('machine-upgrades-mobile-en');
+    await button('Upgrade all').press('Enter');
+    await button('Confirm upgrade',modal).waitFor();
+    assert.equal(await modal.locator('.agent-plan li').count(),2);
+    await modal.getByText(/every cluster sharing these machines/).waitFor();
+    assert(await button('Cancel',modal).evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await modal.waitFor({state:'hidden'});
+    await page.locator('.daemon-upgrade button:focus').waitFor();
+    assert.deepEqual(pids(),before);
+
+    await page.locator('.host-table').getByRole('link',{name:second.host}).click();
+    await button('Upgrade daemon').waitFor();
+    await language('zh-CN');
+    await shot('machine-upgrade-mobile');
+    await page.setViewportSize({width:1360,height:900});
+    await button('升级 daemon').click();
+    await button('确认升级',modal).waitFor();
+    assert.deepEqual(await modal.locator('.agent-plan li code:first-child').allInnerTexts(),
+      [second.host + ':' + second.port]);
+    await shot('machine-upgrade-confirm');
+    await button('确认升级',modal).click();
+    await page.locator('#toast').getByText(/远程 pctl-daemon 已升级/).waitFor();
+    await notice.waitFor({state:'hidden'});
+    assert.notEqual(pids()[0],before[0]);
+    assert.equal(pids()[1],before[1]);
+    await page.locator('.dash-back').click();
+    await button('升级 daemon').waitFor();
+    assert.equal(await page.locator('.host-table .upgrade-label').count(),1);
+    await page.route('**/dev/daemon-upgrades', route => route.fulfill({status:409,json:{
+      api_version:2,ok:false,error:{code:'conflict',message:'Inventory changed'}
+    }}),{times:1});
+    await button('升级 daemon').click();
+    await page.locator('#toast').getByText(/Inventory changed/).waitFor();
+    await button('升级 daemon').click();
+    await button('确认升级',modal).click();
+    await page.locator('#toast').getByText(/远程 pctl-daemon 已升级/).waitFor();
+    await notice.waitFor({state:'hidden'});
+    assert.notEqual(pids()[1],before[1]);
+    assert.deepEqual((await clusters('/dev')).instances.map(i => i.pid),cluster.instances.map(i => i.pid));
+    assert.deepEqual((await clusters('/dev/daemon-upgrades')).machine_ids,[]);
+  }
   async function eventHistory() {
     const create = () => pctl('cluster','create','archive','--machine',first.host);
     const edit = () => pctl('cluster','edit','archive','--asuras','1');
@@ -616,9 +673,33 @@ async function verify(page) {
       cluster.instances.filter(i => i.machine === oni.machine).length);
     assert.match(await row(oni.id).innerText(),/上次心跳时间/);
     assert.equal(await row(oni.id).locator('td').nth(2).innerText(),String(oni.pid));
-    assert.equal(await page.locator('.machine-roles .sample-label').count(),0);
-    assert.equal(await page.locator('h2 .sample-label').innerText(),'示例数据');
+    assert.equal(await page.locator('.dash-content .sample-label').count(),0);
+    await page.getByText(/采样时间/).waitFor();
+    await cards.first().locator('strong').filter({hasText:/%/}).waitFor();
+    assert.match(await cards.nth(1).locator('strong').innerText(),/\d+(\.\d+)? %/);
     await shot('dashboard-machine');
+    // Supply two separated runs of measurements without waiting hours for real buckets.
+    const metrics = '**/api/v1/clusters/dev/metrics**';
+    const machineId = cluster.config.machines[oni.machine].machine_id;
+    const points = [null, 10, 15, null, 20, 25];
+    const history = [
+      {span_ms:3600000, from_ms:Date.now()-3600000, cpu:points, memory:points, io:[0,0], network:points},
+      {span_ms:604800000, from_ms:Date.now()-604800000, cpu:[20,30], memory:points, io:[0,0], network:points}
+    ];
+    await page.route(metrics, route => route.fulfill({json:{api_version:2,ok:true,data:{
+      [machineId]:{cpu:23.5,memory:40,read:0,write:0,rx:1024,tx:2048,history,time_ms:Date.now()}
+    }}}));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await cards.first().getByText('23.5 %').waitFor();
+    await page.getByRole('radio',{name:'1 小时'}).press('Space');
+    assert.equal(await cards.first().locator('polyline').count(),2);
+    assert.doesNotMatch(await cards.nth(2).locator('polyline').getAttribute('points'),/NaN|Infinity/);
+    assert.match(await cards.nth(2).innerText(),/读 0 B\/s · 写 0 B\/s/);
+    assert.match(await cards.nth(3).innerText(),/收 1 KiB\/s · 发 2 KiB\/s/);
+    await page.getByRole('radio',{name:'7 天'}).click();
+    assert.equal(await cards.first().locator('polyline').count(),1);
+    await shot('dashboard-machine-history');
+    await page.unroute(metrics);
     await processAction('停止',oni.id);
     await modal.getByText(new RegExp(oni.id)).first().waitFor();
     await button('取消',modal).click();
@@ -644,12 +725,18 @@ async function verify(page) {
       json.data.running--;
       await route.fulfill({response,json});
     });
+    await page.route(metrics, route => route.fulfill({json:{api_version:2,ok:true,data:{}}}));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await row(member.id).getByText('未知',{exact:true}).waitFor();
     assert.match(await row(member.id).innerText(),/Daemon unreachable.*心跳正常/);
+    await page.getByText('暂无监控数据').waitFor();
+    assert.deepEqual((await cards.locator('strong').allInnerTexts()).map(s => s.trim()),['—','—','—','—']);
+    await shot('dashboard-machine-unavailable');
+    await page.unroute(metrics);
     await page.unroute(snapshot);
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await row(member.id).getByText('运行中',{exact:true}).waitFor();
+    await page.getByText(/采样时间/).waitFor();
     await checkMobile();
     await shot('dashboard-machine-mobile');
     await button('导航').click();
@@ -658,10 +745,14 @@ async function verify(page) {
     await page.setViewportSize({width:1360,height:900});
     await back.click();
     await page.locator('.host-table').waitFor();
-    assert.equal(await page.locator('.host-table .sample-label').count(),3);
+    assert.equal(await page.locator('.host-table .sample-label').count(),0);
+    await page.locator('.host-table tbody tr').first().getByText(/%/).first().waitFor();
+    assert.deepEqual((await page.locator('.host-table th').allInnerTexts()).slice(4,8),
+      ['CPU','内存','磁盘 I/O','网络收发']);
     await shot('dashboard-machines');
     await language('en');
     await checkMobile();
+    assert.equal(await page.locator('.host-table tbody tr').first().locator('td[data-label]:visible').count(),4);
     await shot('dashboard-machines-mobile-en');
     await page.locator('.host-table a').first().click();
     await picker.waitFor();
@@ -1552,6 +1643,7 @@ async function verify(page) {
     }
     await shot('expanded');
     sdk(after,false);
+    if (workers.length) await machineUpgrades(after);
     console.log('Verified',after.cluster_id,after.core.version,after.instances.map(i => i.id + '@' + i.endpoint).join(', '));
     await page.locator('.brand').click();
     await page.locator('.cluster-name').waitFor();

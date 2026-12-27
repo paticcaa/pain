@@ -5,12 +5,21 @@
   } = $props();
 
   const end = $derived(data.length-1);
-  const top = $derived(max ?? Math.max(...data,...second)*1.1);
-  const x = i => 100*i/end;
-  const points = values => values.map((value,i) =>
-    x(i).toFixed(2) + ',' + (100*(top-value)/(top-min)).toFixed(2)).join(' ');
-  const line = $derived(points(data));
-  const other = $derived(points(second));
+  const top = $derived(max ?? (Math.max(...data,...second)*1.1 || 1));
+  const x = i => 100*i/Math.max(1,end);
+
+  // Preserve the time axis across gaps. Never join two unrelated samples.
+  function segments(values) {
+    const lines = [];
+    values.forEach((value,i) => {
+      if (!Number.isFinite(value)) return;
+      if (!Number.isFinite(values[i-1])) lines.push({start:x(i),points:[]});
+      const line = lines.at(-1);
+      line.end = x(i);
+      line.points.push(x(i).toFixed(2) + ',' + (100*(top-value)/(top-min)).toFixed(2));
+    });
+    return lines;
+  }
 
   function inspect(event) {
     const {left,width} = event.currentTarget.getBoundingClientRect();
@@ -25,12 +34,16 @@
         <line x1="0" y1={y} x2="100" y2={y} stroke="var(--line)" vector-effect="non-scaling-stroke"/>
       {/each}
     {/if}
-    {#if !second.length}
-      <polygon points={'0,100 ' + line + ' 100,100'} fill="currentColor" opacity=".07"/>
-    {:else}
-      <polyline points={other} stroke="var(--chart-blue)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
-    {/if}
-    <polyline points={line} stroke="currentColor" vector-effect="non-scaling-stroke"/>
+    {#each segments(second) as line}
+      <polyline points={line.points.join(' ')} stroke="var(--chart-blue)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+    {/each}
+    {#each segments(data) as line}
+      {@const points = line.points.join(' ')}
+      {#if !second.length}
+        <polygon points={line.start + ',100 ' + points + ' ' + line.end + ',100'} fill="currentColor" opacity=".07"/>
+      {/if}
+      <polyline points={points} stroke="currentColor" vector-effect="non-scaling-stroke"/>
+    {/each}
     {#if !spark && index !== end}
       <line x1={x(index)} y1="0" x2={x(index)} y2="100" stroke="var(--ink-80)" vector-effect="non-scaling-stroke"/>
     {/if}

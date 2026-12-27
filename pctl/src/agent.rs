@@ -131,8 +131,7 @@ struct LiveAgent {
     version: String,
 }
 
-fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
-    let http = node::http(10);
+fn service(http: &ureq::Agent, addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
     let mut response = match http.get(format!("http://{addr}/health")).call() {
         Ok(response) => response,
         Err(ureq::Error::Io(e)) if e.kind() == ErrorKind::ConnectionRefused => return Ok(None),
@@ -176,13 +175,32 @@ fn service(addr: SocketAddrV4, manager: &str) -> Result<Option<LiveAgent>> {
     }))
 }
 
+/// Dashboard polling must never run SSH inventory or start a stopped daemon.
+pub fn upgrades(store: &Store, cluster: &str, machine_id: Option<&str>) -> Result<Value> {
+    let entry = store.get(cluster)?;
+    let manager = daemon::manager_id(&store.home)?;
+    let target = digest(&daemon::binary()?)?;
+    let http = node::http(1);
+    let machines = entry.config.machines.iter().filter_map(|node| {
+        let addr = node.machine.remote()?;
+        machine_id
+            .is_none_or(|id| node.machine_id == id)
+            .then_some((addr, &node.machine_id))
+    });
+    let candidates = crate::machine::parallel(16, machines, |(addr, id)| {
+        let live = service(&http, addr, &manager).ok()??;
+        (live.machine_id == *id && live.build != target).then_some(id)
+    });
+    Ok(json!({"machine_ids":candidates.into_iter().flatten().collect::<Vec<_>>() }))
+}
+
 pub enum Plan {
     Ready(String),
     Install(Install),
 }
 
 pub fn probe(addr: SocketAddrV4, manager: &str, local: Option<&str>, target: &str) -> Result<Plan> {
-    let live = service(addr, manager)?;
+    let live = service(&node::http(10), addr, manager)?;
     if live
         .as_ref()
         .is_some_and(|s| Some(s.machine_id.as_str()) == local)
@@ -328,6 +346,11 @@ pub fn approve(
 }
 
 impl Plan {
+    pub(crate) fn running_upgrade(&self, target: &str) -> bool {
+        matches!(self, Self::Install(install) if install.previous.as_ref()
+            .is_some_and(|a| a.running && a.build != target))
+    }
+
     pub fn machine_id(&self) -> Option<&str> {
         match self {
             Self::Ready(id) => Some(id),
@@ -356,7 +379,8 @@ impl Install {
         entry: Option<&Entry>,
     ) -> Result<(String, Option<PathBuf>)> {
         let result = send(self, target).and_then(|data| {
-            let live = service(self.addr, &self.manager_id)?.ok_or_else(|| conflict(self.addr))?;
+            let live = service(&node::http(10), self.addr, &self.manager_id)?
+                .ok_or_else(|| conflict(self.addr))?;
             if live.build != target
                 || data["machine_id"] != live.machine_id
                 || self

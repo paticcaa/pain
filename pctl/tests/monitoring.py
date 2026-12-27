@@ -56,6 +56,8 @@ class Monitoring(InstalledManager):
                        for scope in resource["scopeSpans"] for span in scope["spans"])
 
         self.wait_for(f"16686/api/v3/traces/{recovered['trace_id']}", has_heartbeat)
+        machine = cluster["config"]["machines"][0]["machine_id"]
+        self.assertIsNotNone(self.get("/clusters/dev/metrics")[machine]["cpu"])
 
     def wait_for(self, path, ready):
         last = None

@@ -369,6 +369,9 @@ core with `./z.py install core`. Each cluster keeps the core binaries from its f
 deployment. See the [deployment guide](docs/cn/deployment.md) for configuration,
 version compatibility, stop and delete confirmations, and recovery.
 
+Open **Machines** in Rinne for [host CPU, memory, disk I/O and network traffic](docs/en/deployment.md#host-resources).
+Each `pctl-daemon` samples its machine independently of the optional monitoring stack.
+
 ### Optional monitoring
 
 Use the same private IP as the console for `PCTL_MONITOR_HOST` if the

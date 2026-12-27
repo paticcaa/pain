@@ -142,6 +142,11 @@ fn web_routes() -> Router<Console> {
         )
         .route("/api/v1/clusters", get(api::list).post(api::create))
         .route("/api/v1/clusters/:name", get(api::show))
+        .route("/api/v1/clusters/:name/metrics", get(api::metrics))
+        .route(
+            "/api/v1/clusters/:name/daemon-upgrades",
+            get(api::daemon_upgrades).post(api::upgrade_daemons),
+        )
         .route("/api/v1/clusters/:name/events", get(api::events))
         .route("/api/v1/clusters/:name/operations", get(api::operations))
         .route("/api/v1/clusters/:name/operations/:id", get(api::operation))

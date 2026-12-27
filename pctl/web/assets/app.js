@@ -13,7 +13,7 @@ const main = $('#main');
 const base = '/clusters';
 const pending = new Set();
 const poolRequests = new Map();
-let info, current, list, inventory, revision = 0, timer, previous, dashboard;
+let info, current, list, inventory, hostMetrics, daemonUpdates, revision = 0, timer, previous, dashboard;
 const emptyFilters = () => ({processes:{query:'',role:'',health:''}, events:{query:'',level:'',instance:'',source:''}});
 let tab = 'processes', filters = emptyFilters(), timeline = {}, displayedEvents = [];
 
@@ -80,7 +80,8 @@ function drawDashboard() {
   if (page === 'pools') content = clusterHeading(cluster) + pools(cluster,poolRequest);
   if (machine) content = processTable(cluster,machine.rows,true);
   const view = {
-    cluster, page, item, hosts, machine, inventory, messages:t, language:locale,
+    cluster, page, item, hosts, machine, inventory, hostMetrics, messages:t, language:locale,
+    upgradeIds:daemonUpdates?.ids ?? [], pending:pending.has(cluster.name),
     names:[...new Set([...list.clusters.filter(c => c.installed).map(c => c.name),cluster.name])]
   };
   if (dashboard) dashboard.show(view);
@@ -149,7 +150,7 @@ function schedule() {
 async function refresh(action = '') {
   clearTimeout(timer);
   const token = ++revision;
-  const {name,page} = route();
+  const {name,page,item} = route();
   try {
     if (!info) {
       info = await request('/version');
@@ -192,6 +193,21 @@ async function refresh(action = '') {
     }
     current = data;
     draw();
+    if (page === 'machines' && data.installed) {
+      const target = data.config.machines.find(m => m.host === item);
+      const query = target ? '?' + new URLSearchParams({machine_id:target.machine_id}) : '';
+      // Check builds on page entry and after upgrades, less often than telemetry.
+      const path = base + '/' + name;
+      const check = !pending.has(name) && (!daemonUpdates || action === 'refresh' || Date.now() >= daemonUpdates.next);
+      const [metrics,updates] = await Promise.all([
+        request(path + '/metrics' + query).catch(() => ({})),
+        check && request(path + '/daemon-upgrades' + query).catch(() => ({machine_ids:[]}))
+      ]);
+      if (token !== revision) return;
+      hostMetrics = metrics;
+      if (updates) daemonUpdates = {ids:updates.machine_ids, next:Date.now()+30000};
+      draw();
+    }
     if (action === 'refresh' && (tab !== 'events' || !timeline.error && !timeline.expired)) toast(t.refreshed);
   } catch (error) {
     if (token !== revision) return;
@@ -248,14 +264,20 @@ async function operate(path, body, name, action, id) {
   const scaleForm = action === 'scale' && dialog && $('.scale-plan',dialog);
   if (dialog && !scaleForm) dialogs.close(dialog);
   try {
+    if (action === 'upgrade') draw();
     schedule();
     const data = await requestOperation(path,body,name,action);
     if (data === false) return false;
+    if (action === 'upgrade') daemonUpdates = null;
     if (action === 'delete' && selected() === name) location.hash = '#/';
     toast(`${name}${id ? ' / ' + id : ''} · ${t.completed[action]}`);
     return data;
   } catch (error) {
     if (scaleForm && dialog.isConnected && dialog.contains(scaleForm)) throw error;
+    if (action === 'upgrade') {
+      const failed = error.machines?.filter(m => !m.ready).map(m => m.host).join(', ');
+      return toast([name,t.failed.upgrade,failed,error.message].filter(Boolean).join(' · '),true);
+    }
     if (error.code === 'confirmation_required') {
       confirmAction(actionTitle(action,name,id), impactMessage(error.impact,error.reason), error.confirm,
         form => operate(path,form,name,action,id));
@@ -354,6 +376,13 @@ async function handleAction(el, {action, name, id}) {
   if (action === 'copy') return copyCluster(name,data => save(path+'/copy',data));
   const c = current || list.clusters.find(item => item.name === name);
   if (!c || pending.has(name)) return;
+  if (action === 'upgrade') {
+    if (c.busy || !daemonUpdates?.ids.length) return;
+    daemonUpdates.next = 0;
+    const result = await operate(path + '/daemon-upgrades',{machine_ids:daemonUpdates.ids},name,action);
+    if (result === false) el.focus({preventScroll:true});
+    return;
+  }
   const url = path + (id ? '/instances/'+id : '') + '/' + action;
   if (action === 'flags') return runtimeFlags(url,id,refresh);
   const run = data => operate(url,data,name,action,id);
@@ -403,7 +432,7 @@ main.addEventListener('input', event => {
 function openPage() {
   const {name,page} = route();
   tab = page === 'events' || page === 'monitoring' ? page : 'processes';
-  inventory = null;
+  inventory = hostMetrics = daemonUpdates = null;
   if (name && current?.name === name && dashboard) draw(true);
   else {
     current = previous = null;
