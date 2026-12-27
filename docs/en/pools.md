@@ -15,7 +15,9 @@ Deploy `dev` with [Rinne](deployment.md#start-rinne) or the [CLI](quickstart.md#
 
 ### Create in Rinne
 
-On the `dev` page, select **Create pool**. Enter `streams` and keep three replicas per partition. Check the preview for **12 partitions · 36 replicas**, then select **Create pool**.
+Open **Pools** in `dev` and select **Create pool**. Enter `streams` and keep three replicas per partition. Check the preview for **12 partitions · 36 replicas**, then select **Create pool**.
+
+The dialog closes immediately and the list shows `streams` as **Creating**. Once partition data arrives, the list shows how many partitions have elected a leader. The status changes to **Ready** when all partitions are ready. If the request fails, review the error in the list and select **Edit and retry** to reopen your settings.
 
 [![Create streams on dev with three online Asura instances and three replicas per partition][pool]][pool]
 

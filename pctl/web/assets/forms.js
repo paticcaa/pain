@@ -132,18 +132,22 @@ export function systemInfo(info) {
     t.ok, () => {});
 }
 
-export function createPool(cluster, submit) {
+export function createPool(cluster, submit, draft) {
   const members = cluster.instances.map(row => row.membership).concat(cluster.external_members || []);
   const available = members.filter(m => m?.online && m.node.role === 'asura').length;
   const form = open(t.createPool + ' · ' + cluster.name, `
     ${nameField(t.poolName,t.poolExample)}
-    <label class="caption">${t.replicas}${input({name:'replicas',type:'number',required:true,min:1,max:available,value:3})}</label>
+    <label class="caption">${t.replicas}${input({name:'replicas',type:'number',required:true,min:1,max:available,value:draft?.replicas ?? 3})}</label>
     <small>${available ? t.available(available) : t.noServers}</small>
-    ${snow('disclosure',{label:t.customKeys,hint:t.splitHint,
+    ${snow('disclosure',{label:t.customKeys,hint:t.splitHint,active:draft?.split_keys.length ? 'details' : undefined,
       field:{label:t.splitKeys,name:'keys',placeholder:'/db/t100/\n/db/t200/'}})}
     <section class="template"><div class="line"><strong id="pool-plan"></strong>${snow('tag',{text:'Raft'})}</div>
     <small>${t.accessHint}</small></section>`,
     t.createPool, data => submit({name:data.name, replicas:Number(data.replicas), split_keys:keys()}));
+  if (draft) {
+    form.elements.name.value = draft.name;
+    form.elements.keys.value = draft.split_keys.join('\n');
+  }
   $('button[type="submit"]', form).disabled = !available;
   const keys = () => form.elements.keys.value.split('\n').map(s => s.trim()).filter(Boolean);
   function summary() {

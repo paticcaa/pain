@@ -171,16 +171,34 @@ function externalMembers(members) {
   </section>`;
 }
 
-export function pools(c) {
-  if (!c.initialized || !c.pools) return `<p class="muted">${t.dashboard.poolsUnavailable}</p>`;
+export function pools(c, request) {
+  if (!request && (!c.initialized || !c.pools)) return `<p class="muted">${t.dashboard.poolsUnavailable}</p>`;
+  const creating = request && !request.error ? request.data.name : null;
+  const known = c.pools || [];
+  const target = creating && known.find(p => p.name === creating);
+  const rows = creating ? [target || {name:creating}, ...known.filter(p => p !== target)] : known;
+  const failure = request?.error ? `<p class="alert" role="alert">
+    <span>${esc(t.poolRequestFailed(request.data.name))} · ${esc(request.error)}</span>
+    ${c.busy ? '' : button('retry-pool',t.editAndRetry,'edit','link',c.name)}
+    ${button('dismiss-pool',t.close,'close','ghost icon-only',c.name)}</p>` : '';
+  function row(pool) {
+    const active = pool.name === creating && !pool.ready;
+    const status = pool.ready ? t.ready : active ? t.creatingPool : t.notReady;
+    const partitions = pool.partitions;
+    const details = partitions ? `<span class="muted">${active
+      ? t.partitionProgress(partitions.filter(p => p.leader).length,partitions.length)
+      : t.placement(partitions.length,pool.replica_count)}</span>
+      ${button('pool-info',t.viewPartitions,'right','link',c.name,pool.name)}` : '';
+    return `<div class="pool-row"${active ? ' role="status"' : ''}>
+      <b>${esc(pool.name)}</b>${badge(pool.ready ? 'running' : 'starting',status)}
+      ${details}
+    </div>`;
+  }
   return `<section class="panel pools">
-    <div class="panel-head"><h2>${t.pools} ${snow('tag',{text:c.pools.length})}</h2>
-      ${c.busy ? '' : button('new-pool',t.createPool,'plus','primary',c.name)}</div>
-    ${c.pools.length ? c.pools.map(pool => `<div class="pool-row">
-      <b>${esc(pool.name)}</b>${badge(pool.ready ? 'running' : 'starting',pool.ready ? t.ready : t.notReady)}
-      <span class="muted">${esc(t.placement(pool.partitions.length, pool.replica_count))}</span>
-      ${button('pool-info',t.viewPartitions,'right','link',c.name,pool.name)}
-    </div>`).join('') : `<p class="muted">${t.emptyPools}</p>`}
+    <div class="panel-head"><h2>${t.pools} ${snow('tag',{text:rows.length})}</h2>
+      ${c.busy || !c.pools ? '' : button('new-pool',t.createPool,'plus','primary',c.name)}</div>
+    ${failure}
+    ${rows.length ? rows.map(row).join('') : `<p class="muted">${c.pools ? t.emptyPools : t.dashboard.poolsUnavailable}</p>`}
   </section>`;
 }
 
@@ -269,7 +287,7 @@ export function clusterHeading(c) {
   ${c.topology_error && !c.busy ? `<p class="alert">${esc(c.topology_error)}</p>` : ''}`;
 }
 
-export function detail(c, tab, timeline, filters) {
+export function detail(c, tab, timeline, filters, poolRequest) {
   const draft = c.state === 'draft';
   const monitoring = tab === 'monitoring';
   const scale = canScale(c) && tab === 'processes' ? button('scale',t.scale,'plus','primary',c.name) : '';
@@ -284,6 +302,6 @@ export function detail(c, tab, timeline, filters) {
     <div role="tabpanel" id="results" aria-labelledby="${tab}-tab">${results}</div>
   </section>
   ${externalMembers(c.external_members)}
-  ${c.initialized && c.pools ? pools(c) : ''}
+  ${poolRequest || c.initialized && c.pools ? pools(c,poolRequest) : ''}
   <div class="footnote">${icon('info') }${t.dataWarning}</div>`;
 }
