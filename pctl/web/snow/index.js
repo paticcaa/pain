@@ -9,8 +9,8 @@ export const dialogs = mount(Dialogs, {target:document.body});
 export { icon } from './icons.js';
 
 export function mountDashboard(target, props) {
-  const dashboard = mount(Dashboard, {target, props});
-  return {show:dashboard.show, close:() => unmount(dashboard)};
+  const dashboard = flushSync(() => mount(Dashboard, {target, props}));
+  return {show:view => flushSync(() => dashboard.show(view)), close:() => unmount(dashboard)};
 }
 
 // Keep the console's delegated events and form controls in the light DOM.

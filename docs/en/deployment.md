@@ -23,7 +23,11 @@ pctl web start --listen 127.0.0.1:8080
 Pain Console  http://127.0.0.1:8080
 ```
 
-Open the printed URL on this host. The dashboard shows read-only **Sample data**. Select a machine to inspect its metrics and instances. Open **Cluster management** (`#/`) in the navigation menu to manage real clusters. **Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
+Open the printed URL on this host. With a single cluster, Rinne opens its **Overview** if deployed or its configuration if still a draft. With zero or multiple clusters, Rinne opens **Cluster management** (`#/`).
+
+**Overview** shows actual machine, running process, online member and ready pool counts. Select a machine IP to inspect this cluster’s roles, process states, PIDs, uptime and heartbeats on that machine. **All machines** groups deployed clusters by machine. Performance, capacity, CPU, memory, disk I/O and network metrics marked **Sample data** do not measure the cluster’s load.
+
+**Rinne has no login.** Anyone with access can deploy executables, control processes and read logs. Only expose it to a trusted network. Select any screenshot below to see it at full size.
 
 ### 1. Add the local machine
 
@@ -49,7 +53,7 @@ When `dev` shows **Draft**, select **Deploy and start**. Deployment continues ev
 
 [draft-head]: ../images/rinne/en/draft-head.png
 
-Wait for all five processes to show **Running**. Select an instance name to view its logs and startup arguments. For Asura and Oni, the details also show membership and the last heartbeat time. The process table marks members that go offline.
+Wait for **Running processes** to show 5/5 on **Overview**. Open **Instances** and select an instance name to view its logs and startup arguments. For Asura and Oni, the details also show membership and the last heartbeat time. The process table marks members that go offline.
 
 [![Five running processes in dev with a Create pool button below the table][running]][running]
 
@@ -57,7 +61,7 @@ Wait for all five processes to show **Running**. Select an instance name to view
 
 ### 4. Create the first pool
 
-Below the process table, select **Create pool**. [Enter the name](pools.md#create-in-rinne) `streams` and keep three replicas per partition. Once the pool is **Ready**, select **View partitions**, then [copy the endpoint](pools.md#connect-a-client).
+Select **Create pool** on the **Pools** page or below the process table. [Enter the name](pools.md#create-in-rinne) `streams` and keep three replicas per partition. Once the pool is **Ready**, select **View partitions**, then [copy the endpoint](pools.md#connect-a-client).
 
 [![The ready streams pool with 12 partitions, three replicas per partition and View partitions on the right][pools]][pools]
 
