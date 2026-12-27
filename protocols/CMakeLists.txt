@@ -24,6 +24,7 @@ if(NOT PAIN_SDK_ONLY)
         FILES
             pain/proto/asura_store.proto
             pain/proto/oni.proto
+            pain/proto/yama_store.proto
         LINKS pain::proto
     )
 endif()

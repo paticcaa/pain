@@ -34,7 +34,7 @@ Status RocksdbTxnStore::hset(std::string_view key, std::string_view field, std::
     return convert_to_pain_status(status);
 }
 
-Status RocksdbTxnStore::hget(std::string_view key, std::string_view field, std::string* value) {
+Status RocksdbTxnStore::hget(std::string_view key, std::string_view field, std::string* value) const {
     rocksdb::Status status = _txn->Get(_read_options, make_key(key, field), value);
     return convert_to_pain_status(status);
 }
@@ -47,7 +47,7 @@ Status RocksdbTxnStore::hdel(std::string_view key, std::string_view field) {
     return Status::OK();
 }
 
-Status RocksdbTxnStore::hlen(std::string_view key, size_t* len) {
+Status RocksdbTxnStore::hlen(std::string_view key, size_t* len) const {
     auto it = hgetall(key);
     size_t size = 0;
     while (it->valid()) {
@@ -58,11 +58,11 @@ Status RocksdbTxnStore::hlen(std::string_view key, size_t* len) {
     return Status::OK();
 }
 
-std::shared_ptr<Store::Iterator> RocksdbTxnStore::hgetall(std::string_view key, std::string_view field_prefix) {
+std::shared_ptr<Store::Iterator> RocksdbTxnStore::hgetall(std::string_view key, std::string_view field_prefix) const {
     return std::make_shared<RocksdbIterator>(_txn->GetIterator(_read_options), make_key(key, {}), field_prefix);
 }
 
-bool RocksdbTxnStore::hexists(std::string_view key, std::string_view field) {
+bool RocksdbTxnStore::hexists(std::string_view key, std::string_view field) const {
     std::string value;
     auto status = hget(key, field, &value);
     return status.ok();

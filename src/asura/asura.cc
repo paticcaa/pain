@@ -1,7 +1,5 @@
 #include "asura/asura.h"
 
-#include <charconv>
-
 namespace pain::asura {
 namespace {
 namespace store = proto::asura::store;
@@ -47,38 +45,9 @@ common::ApplyResult Asura::execute(Namespace ns, const store::RemoveFileRequest&
     return ns.remove(request.path());
 }
 
-Status Asura::load() {
-    std::string value;
-    auto status = _store->hget(kMetaKey, kAppliedIndexKey, &value);
-    Namespace ns(*_store, _partition);
+Status Asura::validate_state(const common::Store& store) const {
     uint64_t last = 0;
-    auto sequence = ns.last_sequence(&last);
-    if (status.error_code() == PAIN_ERR_NOT_FOUND && sequence.error_code() == PAIN_ERR_NOT_FOUND && ns.empty()) {
-        _applied_index = 0;
-        return Status::OK();
-    }
-    if (!status.ok()) {
-        return status;
-    }
-    if (!sequence.ok()) {
-        return sequence.error_code() == PAIN_ERR_NOT_FOUND ? Status(PAIN_ERR_INTERNAL, "Missing file sequence") :
-                                                             sequence;
-    }
-    const auto* end = value.data() + value.size();
-    auto [next, ec] = std::from_chars(value.data(), end, _applied_index);
-    if (ec != std::errc() || next != end || _applied_index < 0) {
-        return Status(PAIN_ERR_INTERNAL, "Invalid applied index");
-    }
-    return Status::OK();
-}
-
-Status Asura::save_snapshot(std::string_view path, std::vector<std::string>* files) {
-    return _store->check_point(path.data(), files);
-}
-
-Status Asura::load_snapshot(std::string_view path) {
-    auto status = _store->recover(path.data());
-    return status.ok() ? load() : status;
+    return Namespace::last_sequence(store, _partition, &last);
 }
 
 } // namespace pain::asura

@@ -1,0 +1,22 @@
+syntax = "proto3";
+package pain.proto.yama.store;
+
+import "pain/proto/yama.proto";
+
+message ClusterMeta {
+    uint32 cluster_id = 1;
+    uint32 version = 2;
+    bool initialized = 3;
+    uint32 last_asura_id = 4;
+    uint32 last_oni_id = 5;
+    uint32 last_pool_id = 6;
+}
+
+// A Raft entry contains only changed records. Each record replaces its value.
+message UpdateCatalogRequest {
+    ClusterMeta meta = 1;
+    repeated Node nodes = 2;
+    repeated Pool pools = 3;
+}
+
+message UpdateCatalogResponse {}

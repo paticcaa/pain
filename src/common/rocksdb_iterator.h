@@ -1,6 +1,7 @@
 #pragma once
 
 #include <rocksdb/iterator.h>
+#include "common/rocksdb_util.h"
 #include "common/store.h"
 
 namespace pain::common {
@@ -17,19 +18,23 @@ public:
         _iter->Seek(_prefix);
     }
 
-    bool valid() override {
+    bool valid() const override {
         return _iter->Valid() && _iter->key().starts_with(_prefix);
     }
 
-    std::string_view key() override {
+    Status status() const override {
+        return convert_to_pain_status(_iter->status());
+    }
+
+    std::string_view key() const override {
         return _iter->key().ToStringView();
     }
 
-    std::string_view field() override {
+    std::string_view field() const override {
         return key().substr(_field_offset);
     }
 
-    std::string_view value() override {
+    std::string_view value() const override {
         return _iter->value().ToStringView();
     }
 

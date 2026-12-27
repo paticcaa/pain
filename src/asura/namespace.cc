@@ -38,10 +38,10 @@ Status Namespace::decode_entry(std::string_view bytes, proto::DirEntry* entry) c
     return Status::OK();
 }
 
-Status Namespace::last_sequence(uint64_t* sequence) const {
+Status Namespace::last_sequence(const common::Store& store, common::PartitionKey partition, uint64_t* sequence) {
     std::string bytes;
-    auto status = _store.hget("meta", kLastFileId, &bytes);
-    if (status.error_code() == PAIN_ERR_NOT_FOUND && (!empty() || _store.hgetall("meta")->valid())) {
+    auto status = store.hget("meta", kLastFileId, &bytes);
+    if (status.error_code() == PAIN_ERR_NOT_FOUND && (!empty(store) || store.hgetall("meta")->valid())) {
         return Status(PAIN_ERR_INTERNAL, "Missing file sequence in a nonempty partition");
     }
     if (!status.ok()) {
@@ -56,7 +56,7 @@ Status Namespace::last_sequence(uint64_t* sequence) const {
     if (!status.ok()) {
         return status;
     }
-    if (common::PartitionKey{id.cluster_id(), id.pool_id(), id.partition_id()} != _partition) {
+    if (common::PartitionKey{id.cluster_id(), id.pool_id(), id.partition_id()} != partition) {
         return Status(PAIN_ERR_INTERNAL, "File sequence belongs to another partition");
     }
     *sequence = id.local_seq();
@@ -79,7 +79,7 @@ common::ApplyResult Namespace::create(std::string_view path, proto::FileInfo* in
     // This write, the two indexes and the Raft applied index share the
     // caller's transaction. A deletion never rolls the sequence back.
     uint64_t last = 0;
-    status = last_sequence(&last);
+    status = last_sequence(_store, _partition, &last);
     if (!status.ok() && status.error_code() != PAIN_ERR_NOT_FOUND) {
         return {status, true};
     }
@@ -155,8 +155,8 @@ Status Namespace::list(std::string_view path, google::protobuf::RepeatedPtrField
     return Status::OK();
 }
 
-bool Namespace::empty() const {
-    return !_store.hgetall(kPathIndex)->valid() && !_store.hgetall(kFileInfo)->valid();
+bool Namespace::empty(const common::Store& store) {
+    return !store.hgetall(kPathIndex)->valid() && !store.hgetall(kFileInfo)->valid();
 }
 
 } // namespace pain::asura
