@@ -68,7 +68,7 @@ ID       RANGE                    LEADER                  ACTIVE   PEERS
 <summary>创建超时或一直未就绪</summary>
 
 1. 先用 `pctl pool list --cluster dev` 查看已有 Pool。用相同名称和配置重试会复用它。更改副本数或分界键后用同名重试会产生冲突。
-2. 用 `pctl cluster show dev` 检查 Asura 进程和心跳。用 `pctl --json pool show streams --cluster dev` 检查 `data.partitions`，对比 `peers` 和 `active_peers`，查找缺少 `leader` 的分片。
+2. 用 `pctl cluster show dev` 检查 Asura 进程和心跳。确认 Yama Leader 能探测各 Asura 并下发缺失的副本。用 `pctl --json pool show streams --cluster dev` 检查 `data.partitions`，对比 `peers` 和 `active_peers`，查找缺少 `leader` 的分片。
 3. 查看缺少心跳的实例日志，例如 `pctl instance logs asura-1 --cluster dev --tail 80`。恢复后重新查询，等 `data.ready` 变为 `true`。
 
 </details>

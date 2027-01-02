@@ -7,6 +7,15 @@
 
 namespace pain::common {
 
+std::optional<butil::EndPoint> parse_member_endpoint(const std::string& address) {
+    butil::EndPoint endpoint;
+    if (butil::str2endpoint(address.c_str(), &endpoint) != 0 || endpoint.port <= 0 || endpoint.ip == butil::IP_ANY ||
+        address != butil::endpoint2str(endpoint).c_str()) {
+        return std::nullopt;
+    }
+    return endpoint;
+}
+
 bool set_log_level(const char*, const std::string& value) {
     auto level = spdlog::level::from_str(value);
     if (level == spdlog::level::off && value != "off") {

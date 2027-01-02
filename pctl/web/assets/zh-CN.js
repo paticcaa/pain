@@ -102,7 +102,7 @@ export default {
     targets: '更新监控目标',
     publish: '发布 Yama 服务发现地址',
     register: '向 Yama 注册 Asura 和 Oni',
-    heartbeats: '等待 Asura 和 Oni 心跳',
+    heartbeats: '等待 Yama 探测 Asura 和 Oni',
     initialize: '完成集群初始化',
   },
   states: {
@@ -296,12 +296,12 @@ export default {
   flagDefault: '默认值',
   templateValue: '模板值',
   resetFlag: '恢复默认',
-  heartbeatRange: role => `${role} 的心跳间隔必须小于 Yama 的心跳超时。`,
+  heartbeatRange: 'Yama 的心跳间隔必须小于心跳超时。',
   flagNames: {
     log_level: '日志级别',
     idle_timeout_s: '空闲连接超时（秒，-1 关闭）',
     heartbeat_timeout_ms: '心跳超时（毫秒）',
-    pain_common_cluster_heartbeat_interval_ms: '心跳间隔（毫秒）',
+    heartbeat_interval_ms: '心跳间隔（毫秒）',
     raft_election_timeout_ms: 'Raft 选举超时（毫秒）',
     raft_snapshot_interval_s: 'Raft 快照间隔（秒）',
     raft_disable_cli: '禁用 Raft CLI',

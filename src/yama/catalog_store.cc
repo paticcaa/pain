@@ -1,10 +1,10 @@
 #include "yama/catalog_store.h"
 
-#include <butil/endpoint.h>
 #include <algorithm>
 #include <format>
 #include <set>
 #include "common/cluster/range.h"
+#include "common/cluster/server.h"
 #include "common/disk.h"
 
 namespace pain::yama {
@@ -117,10 +117,8 @@ bool valid_node(const Node& node) {
     if (node.host().empty() && (!node.rack().empty() || !node.region().empty() || !node.zone().empty())) {
         return false;
     }
-    butil::EndPoint endpoint;
     return (node.role() == ROLE_ASURA || node.role() == ROLE_ONI) &&
-           butil::str2endpoint(node.endpoint().c_str(), &endpoint) == 0 && endpoint.port > 0 &&
-           endpoint.ip != butil::IP_ANY && node.endpoint() == butil::endpoint2str(endpoint).c_str();
+           common::parse_member_endpoint(node.endpoint()).has_value();
 }
 
 Status CatalogStore::read_meta(const common::Store& store, ClusterMeta* meta) const {

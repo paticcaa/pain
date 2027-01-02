@@ -8,6 +8,9 @@ DEFINE_string(pain_yama_data_path, "data", "Yama replica directory");
 DEFINE_string(pain_yama_listen_address, "127.0.0.1:8201", "Yama listen address");
 DEFINE_string(pain_yama_raft_peers, "", "Comma-separated Yama IP:port peers, default to the local address");
 DEFINE_int32(pain_yama_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
+DEFINE_int32(pain_yama_heartbeat_interval_ms,
+             pain::yama::YamaServer::kDefaultHeartbeatIntervalMs,
+             "Interval between member probes on the leader");
 DEFINE_int32(pain_yama_heartbeat_timeout_ms,
              pain::yama::YamaServer::kDefaultHeartbeatTimeoutMs,
              "Offline threshold for member heartbeats");
@@ -28,6 +31,7 @@ int main(int argc, char* argv[]) {
             .data_path = FLAGS_pain_yama_data_path,
             .create_if_missing = FLAGS_pain_yama_create_if_missing,
             .idle_timeout_s = FLAGS_pain_yama_idle_timeout_s,
+            .heartbeat_interval = std::chrono::milliseconds(FLAGS_pain_yama_heartbeat_interval_ms),
             .heartbeat_timeout = std::chrono::milliseconds(FLAGS_pain_yama_heartbeat_timeout_ms),
         },
         pain::yama::make_member_event_sink());

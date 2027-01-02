@@ -11,28 +11,28 @@ Pain 的设计参考了 [Windows Azure Storage 论文第 4 节中的 Stream Laye
 | 角色 | 职责 |
 | --- | --- |
 | 服务发现程序，例如 Consul | 发布和查询指定集群的 Yama 地址 |
-| Yama | 维护集群成员、节点健康状态、Pool 和分片路由，决定每个分片的副本放置在哪些 Asura 上 |
+| Yama | 主动探测集群成员，维护 Pool 和分片路由，决定每个分片的副本放置在哪些 Asura 上 |
 | Asura | 承载零个或多个分片副本，处理所属分片的 Stream 元数据请求 |
-| Oni | 存储 Chunk 副本，处理数据读写和封存，直接向 Yama 发送心跳 |
+| Oni | 存储 Chunk 副本，处理数据读写和封存，响应 Yama 的探测并返回本机盘号 |
 
 每个 Pool 有独立的路径空间，由多个按路径范围划分的 Partition 构成。每个 Partition 是一个独立的 Raft 组，自行选举 Leader。同一个 Asura 可以承载不同 Pool 的副本，在一个组中担任 Leader，在另一个组中担任 Follower。
 
 ## 从空集群到可用的 Pool
 
-1. 部署时确定非零 `cluster_id`，Yama 每次选出 Leader 时生成新的心跳 `session_id`。pctl 将所有 Yama 地址逐行写入集群专属的 `yama.servers` 文件供客户端使用。受管 Asura 和 Oni 使用单个 Yama 地址或多副本的 `list://` 地址。
+1. pctl 为集群分配非零 `cluster_id`，启动全部 Yama 副本，等待 Leader 就绪，并把地址逐行写入集群专属的 `yama.servers` 文件供 SDK 使用。
 2. 管理员按角色和监听地址向 Yama 注册 Asura 和 Oni。同一地址重复注册相同角色会返回原编号，注册不同角色会返回冲突。
-3. 启动 Asura 和 Oni。节点通过服务发现找到 Yama，确认自己的角色和地址已经注册，再直接向 Yama 发送心跳。Yama 校验集群号、会话、角色、成员编号和地址后更新在线状态。
+3. pctl 启动 Asura 和 Oni，传入集群号及 Yama 分配的节点编号。Yama Leader 定期调用各注册地址上对应角色的 `Heartbeat`，核对响应中的集群号、节点编号与当前注册记录。
 4. 集群至少包含一个 Asura 和一个 Oni，且所有已注册成员都在线时，Yama 才允许完成初始化。此时集群中没有 Pool。
-5. 用户创建 Pool。Yama 划分初始路径范围，按已分配的副本数优先选负载较轻的在线 Asura。Yama 在同一条 Raft 日志中提交 Pool 编号和分片放置方案，通过心跳响应下发该 Asura 缺少的副本。
-6. 各组独立选主。Asura 随心跳上报已启动的副本及其 Leader 状态。每个分片都具备在线多数派且只有一个上报的 Leader 时，Pool 进入就绪状态。管理端可以观察创建进度，SDK 只接受就绪的路由。Yama 运行期间，Asura 重启后可以按原方案补齐副本。
+5. 用户创建 Pool。Yama 划分初始路径范围，按已分配的副本数优先选负载较轻的在线 Asura。Yama 在同一条 Raft 日志中提交 Pool 编号和分片放置方案，再根据心跳响应通过独立的 `AssignReplicas` RPC 下发该 Asura 缺少的副本。
+6. 各组独立选主。Asura 在心跳响应中返回已启动的副本及其 Leader 状态。每个分片都具备在线多数派且只有一个上报的 Leader 时，Pool 进入就绪状态。管理端可以观察创建进度，SDK 只接受就绪的路由。Yama 运行期间，Asura 重启后可以按原方案补齐副本。
 
-**注册决定成员资格，心跳反映在线状态。** 未注册的节点无法启动心跳任务。Yama 拒绝未知节点的心跳。心跳超时后，Yama 保留注册记录，节点可用原角色和地址恢复上线。
+**注册决定成员资格，心跳反映在线状态。** 节点无需连接 Yama 即可启动。Yama 只探测已注册的地址，心跳超时后保留注册记录并继续探测。收到有效响应后，成员自动恢复上线。
 
 **Yama 通过 Raft 复制注册记录。** Leader 根据角色和地址分配节点编号，将节点记录和最新编号一起提交。每个副本在一次 RocksDB 事务中写入这次变更和已应用的日志位置。Leader 在本地应用成功后才返回编号。客户端未收到响应时，可向当前 Leader 用相同角色和地址重试。初始化状态、磁盘登记和 Pool 放置也使用这条提交流程。
 
-**切主后重新收集心跳。** 新 Leader 从已提交的记录恢复成员和分片分配。在线状态、最近心跳和分片选主报告只在当前会话有效。Yama 拒绝旧会话的心跳，节点重新查询身份并上报。同一集群中的原节点可继续运行已有的 Raft 组。
+**切主后重新探测。** 新 Leader 从已提交的记录恢复成员和分片分配。在线状态、最近心跳和分片选主报告只在当前任期有效。新 Leader 重新探测各成员，原有 Asura 可继续运行已有的 Raft 组。重启的 Asura 等待 Yama 重新下发副本。
 
-Asura 每次上报当前已启动的全部副本。Yama 先校验整份报告。重复上报同一分片或上报未分配给该节点的分片时，Yama 拒绝整次心跳，保留上一次有效报告及其到期时间。只有校验通过的心跳才能更新在线状态并获取缺失的副本。Oni 的副本报告列表为空。
+Asura 每次上报当前已启动的全部副本。Yama 先校验整份报告。重复上报同一分片或上报未分配给该节点的分片时，Yama 拒绝整次心跳，保留上一次有效报告及其到期时间。报告通过校验后，Yama 更新在线状态并计算缺少的副本。Asura 异步加载副本，重复下发不会重复加载。后续心跳确认副本已经运行后，Yama 才将其计入在线副本数。
 
 ## SDK 中的集群与 Pool
 
@@ -174,13 +174,13 @@ Leader 在每个统计窗口内保留有数量上限的完整路径样本。可�
 
 ## 实现入口
 
-[`pain_common`](../../src/common/CMakeLists.txt) 包含 `common/cluster/` 下的共享代码。Yama、Asura 和 Oni 各自在进程内创建一个 [`ServerRuntime`](../../src/common/cluster/server.cc)，负责日志和追踪的初始化与清理。Asura 和 Oni 共用心跳客户端，成员准入和分片放置由 Yama 决定。
+[`pain_cluster`](../../src/common/CMakeLists.txt) 包含 `common/cluster/` 下的共享代码。Yama、Asura 和 Oni 各自在进程内创建一个 [`ServerRuntime`](../../src/common/cluster/server.cc)，负责日志和追踪的初始化与清理。成员准入、主动探测和分片放置由 Yama 负责。
 
 | 模块 | 当前职责 |
 | --- | --- |
 | [pctl 部署](../../pctl/src/lifecycle.rs) | 发布发现地址、先注册再启动、等待心跳、显式初始化 |
 | [Yama 元数据](../../src/yama/topology.cc) | 持久化成员和放置方案，按心跳有效期计算在线状态和 Pool 就绪状态 |
-| [心跳客户端](../../src/common/cluster/heartbeat.cc) | 按角色和地址查询注册状态，直接向 Yama 汇报，Asura 补齐缺失的分片 |
+| [Yama 心跳探测](../../src/yama/heartbeat.cc) | 并发探测已注册的 Asura 和 Oni，单独向 Asura 下发缺失的副本 |
 | [Asura 副本管理](../../src/asura/rsm.cc) | 每组独立的 Raft 日志、快照和 RocksDB，校验路由和 Leader |
 | [FileSystem](../../src/pain/file_system.cc) | 连接一个集群，向 Yama 创建或查询 Pool |
 | [Pool](../../src/pain/pool.cc) | 根据规范化路径在本 Pool 的路由表中二分查找所属分片 |

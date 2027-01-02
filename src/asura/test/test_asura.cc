@@ -51,6 +51,68 @@ protected:
     pain::asura::mock::MockAsura _mock_asura;
 };
 
+TEST_F(TestAsura, HeartbeatAndReplicaAssignment) {
+    ASSERT_TRUE(_mock_asura.start().ok());
+    std::string leader;
+    ASSERT_TRUE(_mock_asura.wait_for_leader(&leader).ok());
+    brpc::Channel channel;
+    const auto& peers = _mock_asura.node_addrs();
+    ASSERT_EQ(channel.Init(peers.front().c_str(), nullptr), 0);
+    pain::proto::asura::AsuraService::Stub stub(&channel);
+    pain::proto::asura::AssignReplicasRequest request;
+    auto assign = [&] {
+        brpc::Controller controller;
+        pain::proto::asura::AssignReplicasResponse response;
+        stub.AssignReplicas(&controller, &request, &response, nullptr);
+        return controller.ErrorCode();
+    };
+    request.set_cluster_id(1);
+    request.set_asura_id(1);
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+    auto* partition = request.add_assignments();
+    partition->set_cluster_id(1);
+    partition->set_pool_id(1);
+    partition->set_id(1);
+    partition->set_group(_mock_asura.group());
+    partition->mutable_peers()->Assign(peers.begin(), peers.end());
+    EXPECT_EQ(assign(), 0);
+    EXPECT_EQ(assign(), 0);
+    request.set_asura_id(2);
+    EXPECT_EQ(assign(), pain::PAIN_ERR_STALE);
+    request.set_asura_id(1);
+    request.set_cluster_id(2);
+    EXPECT_EQ(assign(), pain::PAIN_ERR_STALE);
+    request.set_cluster_id(1);
+    partition->set_cluster_id(2);
+    partition->set_group("2-1-1");
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+    partition->set_cluster_id(1);
+    partition->set_group(_mock_asura.group());
+    partition->add_peers(peers.front());
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+    partition->mutable_peers()->RemoveLast();
+    partition->add_peers("invalid");
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+    partition->mutable_peers()->RemoveLast();
+    *request.add_assignments() = *partition;
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+    request.mutable_assignments()->RemoveLast();
+    partition->mutable_peers()->DeleteSubrange(0, 1);
+    EXPECT_EQ(assign(), pain::PAIN_ERR_INVALID_ARGUMENT);
+
+    brpc::Controller controller;
+    pain::proto::asura::HeartbeatRequest heartbeat;
+    pain::proto::asura::HeartbeatResponse report;
+    stub.Heartbeat(&controller, &heartbeat, &report, nullptr);
+    ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+    EXPECT_EQ(report.cluster_id(), 1);
+    EXPECT_EQ(report.asura_id(), 1);
+    ASSERT_EQ(report.replicas_size(), 1);
+    EXPECT_EQ(report.replicas(0).pool_id(), 1);
+    EXPECT_EQ(report.replicas(0).partition_id(), 1);
+    EXPECT_EQ(report.replicas(0).leader(), leader.starts_with(peers.front()));
+}
+
 TEST_F(TestAsura, Basic) {
     _mock_asura.start();
     SCOPE_EXIT {

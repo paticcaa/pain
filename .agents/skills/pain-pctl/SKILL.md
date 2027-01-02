@@ -30,7 +30,7 @@ pctl --json cluster show dev
 ### 读取集群事件
 
 - 在管理机运行 `pctl --json cluster events dev --since 24h --level error --limit 100`。默认查询保留期内的记录，支持 `--since`、`--until`（Unix 毫秒，左闭右开），起点也可写 `30m`、`24h`、`7d`。`--level`、`--source`、`--instance`、`--kind`、`--object` 同时精确匹配。每页默认 100 条，最多 500 条。管理事件的来源是 `pctl`，操作结果可用 `--kind finish` 筛选。
-- 用 `--source yama` 查心跳超时 `pain.member.offline` 和恢复 `pain.member.online`。Yama 每次启动后以成员的首次有效心跳为基线，后续变化无需查询集群状态即可记录。缺少事件时核对 `yama.log`，停止追踪不影响事件采集。`object` 中的成员编号与实例序号各自分配，优先使用返回的 `instance`，未受管成员可无此字段。
+- 用 `--source yama` 查心跳超时 `pain.member.offline` 和恢复 `pain.member.online`。每次选出 Yama Leader 后，新 Leader 以各成员的首次有效响应为基线，后续变化无需查询集群状态即可记录。缺少事件时核对 `yama.log`，停止追踪不影响事件采集。`object` 中的成员编号与实例序号各自分配，优先使用返回的 `instance`，未受管成员可无此字段。
 - 关闭浏览器不影响 Rinne 后台拉取。停止 Rinne 会暂停拉取和定期清理，CLI 仍直接读库。检查管理机 `web status` 和部署 Yama 的节点 `daemon status`（含回环地址 `otlp_endpoint`），纯远程部署无需为此启动管理机 daemon。节点 `daemon/stdout.log` 和管理机 `web/stdout.log` 中有拒收与拉取失败记录。队满、超时或 daemon 重启都可能丢失事件。排障时避免手动调用会移除待取记录的 `drain`。
 - 检查退出码、版本和 `ok`。按 `(data.deployment_id, event.id)` 去重，保留字符串 ID。`data.events` 按事件号倒序排列，`received_ms` 是管理机接收时间，`time_ms` 是发生时间。`attributes` 保存事件特有字段。要查原因，按 `operation_id` 查操作详情，结合服务日志验证。
 - 若 `data.next_cursor` 非空，单独传入 `--cursor "$next_cursor"` 翻页，不要再传筛选或条数。处理完所有页后，保存末页的非空 `data.checkpoint`，下轮单独传入 `--after "$checkpoint"`。无命中也会推进。带 `--until` 的历史查询不生成检查点。每个部署和筛选组合独立保存进度。多页结果的首页可能带有 `head_checkpoint`，用于边翻历史边追踪新事件。完整读取历史时只保存末页的 `checkpoint`。
@@ -71,7 +71,9 @@ pctl --json cluster show dev
 | 管理 Web 入口 | `pctl --json web status`、`pctl --json web start`、`pctl --json web stop` |
 | 管理本机 daemon | `pctl --json daemon status`、`pctl --json daemon start`、`pctl --json daemon stop` |
 
-集群部署会先按角色和监听地址注册 Asura 和 Oni，再启动它们并等待心跳，最后完成初始化。空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
+pctl 先向 Yama 注册 Asura 和 Oni，用集群号和返回的节点编号启动成员，等 Yama Leader 探测到全部成员后再初始化。各机 daemon 在实例目录的 `node-id.json` 中保存编号。Yama 不可用时可以单独重启已登记的成员，重启的 Asura 要等 Yama 重新下发副本。
+
+空集群可以正常运行，只有用户要求建池时才创建 Pool。默认 12 个分片，每片 3 个副本，分布在不同的 Asura 实例上。按需指定 `--replicas`，可重复传入升序的 `--split-key`。不要自动降低副本数。
 
 `--machine` 可重复。单独的地址表示本机，远程 Agent 使用 `主机:端口`，支持 `'10.0.0.12-14:8080'` 和 `'node[01-03]:8181'`。范围按顺序展开，重复项保留第一项。含本机最多 96 台。Rinne 的 **远程机器列表** 还支持粘贴多行或用逗号、空格分隔，省略端口时使用界面上的默认值。
 

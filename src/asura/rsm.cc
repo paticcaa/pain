@@ -1,10 +1,10 @@
 #include "asura/rsm.h"
 
 #include <pain/base/plog.h>
-#include <algorithm>
-#include <fmt/ranges.h>
+#include <fmt/format.h>
 #include "asura/asura.h"
 #include "common/cluster/range.h"
+#include "common/cluster/server.h"
 #include "common/rocksdb_store.h"
 
 DEFINE_bool(pain_asura_raft_disable_cli, false, "Disallow raft_cli access to this node");
@@ -12,8 +12,14 @@ DEFINE_int32(pain_asura_raft_snapshot_interval_s, 30, "Interval between snapshot
 
 namespace pain::asura {
 
-PartitionManager::PartitionManager(std::string address, std::string data_path, int election_timeout_ms) :
-    _address(std::move(address)),
+PartitionManager::PartitionManager(uint32_t cluster_id,
+                                   uint32_t asura_id,
+                                   const butil::EndPoint& address,
+                                   std::string data_path,
+                                   int election_timeout_ms) :
+    _cluster_id(cluster_id),
+    _asura_id(asura_id),
+    _address(address),
     _data_path(std::move(data_path)),
     _election_timeout_ms(election_timeout_ms) {}
 
@@ -21,17 +27,46 @@ PartitionManager::~PartitionManager() {
     stop();
 }
 
-void PartitionManager::assign(const proto::Partition& partition) {
+Status PartitionManager::assign(const proto::asura::AssignReplicasRequest& request) {
+    if (request.cluster_id() != _cluster_id || request.asura_id() != _asura_id) {
+        return Status(PAIN_ERR_STALE, "Assignment targets another cluster or Asura instance");
+    }
+    if (request.assignments().empty()) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Missing partition assignments");
+    }
+    // Validate the entire batch before exposing any of it to the worker.
+    std::map<common::PartitionKey, Assignment> batch;
+    for (const auto& partition : request.assignments()) {
+        const auto key = common::partition_key(partition);
+        auto [it, inserted] = batch.try_emplace(key);
+        if (!inserted || key.cluster_id != _cluster_id || !key.valid() || key.group() != partition.group() ||
+            !common::valid_partition_range(partition)) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid partition assignment");
+        }
+        auto& assignment = it->second;
+        for (const auto& peer : partition.peers()) {
+            auto endpoint = common::parse_member_endpoint(peer);
+            if (!endpoint || !assignment.peers.add_peer(braft::PeerId(*endpoint))) {
+                return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid or duplicate Raft peer");
+            }
+        }
+        if (!assignment.peers.contains(braft::PeerId(_address))) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Assignment excludes this Asura instance");
+        }
+        assignment.partition = partition;
+    }
     std::lock_guard lock(_mutex);
     if (!_worker.joinable()) {
         _worker = std::jthread([this](std::stop_token stop) {
             run(stop);
         });
     }
-    const auto key = common::partition_key(partition);
-    if (!_replicas.contains(key) && _pending.try_emplace(key, partition).second) {
-        _queued.notify_one();
-    }
+    std::erase_if(batch, [this](const auto& item) {
+        return _replicas.contains(item.first);
+    });
+    _pending.merge(batch);
+    _queued.notify_one();
+    return Status::OK();
 }
 
 void PartitionManager::run(std::stop_token stop) {
@@ -39,33 +74,26 @@ void PartitionManager::run(std::stop_token stop) {
     while (_queued.wait(lock, stop, [this] {
         return !_pending.empty();
     }) && !stop.stop_requested()) {
-        // Leave the ID pending during I/O so repeated heartbeats cannot enqueue it twice.
-        auto partition = _pending.begin()->second;
+        // Keep the ID pending during I/O so retries cannot enqueue it twice.
+        auto it = _pending.begin();
+        const auto& assignment = it->second;
         lock.unlock();
-        auto status = start_replica(partition);
+        auto status = start_replica(assignment);
         if (!status.ok()) {
-            PLOG_ERROR(("desc", "failed to start partition")("group", partition.group())("error", status.error_str()));
+            PLOG_ERROR(("desc", "failed to start partition")("group", assignment.partition.group())(
+                "error", status.error_str()));
         }
         lock.lock();
-        _pending.erase(common::partition_key(partition));
+        _pending.erase(it);
     }
 }
 
-Status PartitionManager::start_replica(const proto::Partition& partition) {
+Status PartitionManager::start_replica(const Assignment& assignment) {
+    const auto& partition = assignment.partition;
     const auto& group = partition.group();
     const auto key = common::partition_key(partition);
-    if (!key.valid() || group != key.group() || !common::valid_partition_range(partition)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid partition assignment");
-    }
-    butil::EndPoint address;
     braft::NodeOptions options;
-    if (butil::str2endpoint(_address.c_str(), &address) != 0 ||
-        options.initial_conf.parse_from(fmt::format("{}", fmt::join(partition.peers(), ","))) != 0 ||
-        !options.initial_conf.contains(braft::PeerId(address)) ||
-        options.initial_conf.size() != static_cast<size_t>(partition.peers_size())) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid Raft configuration for Asura %s", _address.c_str());
-    }
-
+    options.initial_conf = assignment.peers;
     const auto base = fmt::format("{}/{}", _data_path, group);
     options.election_timeout_ms = _election_timeout_ms;
     options.node_owns_fsm = false;
@@ -84,7 +112,7 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     if (!status.ok()) {
         return status;
     }
-    common::RsmPtr rsm = new common::Rsm(address, group, options, asura);
+    common::RsmPtr rsm = new common::Rsm(_address, group, options, asura);
     if (rsm->start() != 0) {
         return Status(PAIN_ERR_IO_ERROR, "Failed to start Raft group %s", group.c_str());
     }
@@ -93,10 +121,13 @@ Status PartitionManager::start_replica(const proto::Partition& partition) {
     return Status::OK();
 }
 
-void PartitionManager::report(proto::yama::HeartbeatRequest* request) const {
+void PartitionManager::report(proto::asura::HeartbeatResponse* response) const {
+    response->set_cluster_id(_cluster_id);
+    response->set_asura_id(_asura_id);
+    response->clear_replicas();
     std::lock_guard lock(_mutex);
     for (const auto& [id, replica] : _replicas) {
-        auto* report = request->add_replicas();
+        auto* report = response->add_replicas();
         report->set_pool_id(id.pool_id);
         report->set_partition_id(id.partition_id);
         report->set_leader(replica.rsm->is_leader());

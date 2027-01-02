@@ -8,7 +8,6 @@ option cc_generic_services = true;
 service YamaService {
     rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
     rpc AddDisk(AddDiskRequest) returns (AddDiskResponse);
-    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
     rpc InitializeCluster(InitializeClusterRequest)
         returns (InitializeClusterResponse);
     rpc GetCluster(GetClusterRequest) returns (GetClusterResponse);
@@ -52,25 +51,6 @@ message AddDiskResponse {
     Node node = 1;
 }
 
-message ReplicaReport {
-    uint32 pool_id = 1;
-    uint32 partition_id = 2;
-    bool leader = 3;
-}
-
-message HeartbeatRequest {
-    uint32 cluster_id = 1;
-    string session_id = 2;
-    Node node = 3;
-    repeated ReplicaReport replicas = 4;
-    repeated Disk disks = 5;  // Local Oni inventory.
-}
-
-message HeartbeatResponse {
-    // Only assignments missing from the report are sent.
-    repeated Partition assignments = 1;
-}
-
 message NodeStatus {
     Node node = 1;
     bool online = 2;
@@ -97,7 +77,7 @@ message GetClusterRequest {}
 
 message GetClusterResponse {
     uint32 cluster_id = 1;
-    string session_id = 2;
+    reserved 2;
     bool initialized = 3;
     repeated NodeStatus nodes = 4;
     repeated Pool pools = 5;

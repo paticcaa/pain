@@ -2,7 +2,6 @@
 #include <butil/files/scoped_temp_dir.h>
 #include <gtest/gtest.h>
 #include <pain/base/scope_exit.h>
-#include <pain/base/uuid.h>
 #include <pain/pain.h>
 #include <pain/proto/asura.pb.h>
 #include <atomic>
@@ -10,11 +9,12 @@
 #include <set>
 #include <thread>
 #include <vector>
-#include "common/cluster/heartbeat.h"
+#include <fmt/format.h>
 #include "common/cluster/range.h"
 #include "common/cluster/server.h"
 #include "common/object_id_util.h"
 #include "common/rocksdb_store.h"
+#include "yama/heartbeat.h"
 #include "yama/topology.h"
 #include "yama/yama.h"
 #include "yama/yama_service_impl.h"
@@ -23,6 +23,7 @@ namespace pain::yama {
 namespace {
 using namespace std::chrono_literals;
 using namespace proto::yama;
+using proto::asura::AssignReplicasRequest;
 using proto::yama::Pool;
 
 constexpr int kFirstAsuraPort = 8001;
@@ -31,10 +32,6 @@ constexpr auto kHeartbeatTimeout = 5s;
 
 class TopologyTest : public testing::Test {
 protected:
-    void SetUp() override {
-        _session = describe().session_id();
-    }
-
     GetClusterResponse describe() {
         GetClusterResponse result;
         _topology.describe(&result);
@@ -48,20 +45,34 @@ protected:
         return result;
     }
 
+    static proto::oni::HeartbeatResponse oni_report(const Node& oni) {
+        proto::oni::HeartbeatResponse report;
+        report.set_cluster_id(kClusterId);
+        report.set_oni_id(oni.id());
+        return report;
+    }
+
+    static proto::asura::HeartbeatResponse asura_report(const Node& asura) {
+        proto::asura::HeartbeatResponse report;
+        report.set_cluster_id(kClusterId);
+        report.set_asura_id(asura.id());
+        return report;
+    }
+
     Status
-    beat(const Node& member, const std::map<uint32_t, bool>& reports = {}, HeartbeatResponse* response = nullptr) {
-        HeartbeatRequest request;
-        request.set_cluster_id(kClusterId);
-        request.set_session_id(_session);
-        *request.mutable_node() = member;
+    beat(const Node& member, const std::map<uint32_t, bool>& reports = {}, AssignReplicasRequest* missing = nullptr) {
+        if (member.role() == ROLE_ONI) {
+            return _topology.observe(member.endpoint(), oni_report(member));
+        }
+        auto response = asura_report(member);
         for (const auto& [id, leader] : reports) {
-            auto* report = request.add_replicas();
+            auto* report = response.add_replicas();
             report->set_pool_id(1);
             report->set_partition_id(id);
             report->set_leader(leader);
         }
-        HeartbeatResponse ignored;
-        return _topology.heartbeat(request, response != nullptr ? response : &ignored);
+        AssignReplicasRequest ignored;
+        return _topology.observe(member.endpoint(), response, missing != nullptr ? missing : &ignored);
     }
 
     void bootstrap(int count, int first_asura_port = kFirstAsuraPort) {
@@ -96,7 +107,6 @@ protected:
         });
     Topology& _topology = *_leader;
     static constexpr uint32_t kClusterId = 1;
-    std::string _session;
     std::vector<Node> _asuras;
     Node _oni;
 };
@@ -123,7 +133,9 @@ TEST_F(TopologyTest, OnlyHeartbeatTransitionsEmitEvents) {
     EXPECT_EQ(_events.front().endpoint, oni.endpoint());
 
     // Neither an invalid report nor rebuilding catalog indexes resets the timeout.
-    EXPECT_EQ(beat(oni, {{1, true}}).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    auto invalid = oni_report(oni);
+    invalid.add_disks();
+    EXPECT_EQ(_topology.observe(oni.endpoint(), invalid).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     ASSERT_TRUE(_topology.register_node(node(ROLE_ASURA, kFirstAsuraPort)).ok());
     _now += 30s;
     _topology.check_heartbeats();
@@ -185,7 +197,7 @@ TEST_F(TopologyTest, SlowTimeoutDeliveryDoesNotBlockTopologyOrReorderRecovery) {
 
 TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
     auto oni = node(ROLE_ONI, kOniPort);
-    EXPECT_EQ(beat(oni).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(beat(oni).error_code(), PAIN_ERR_STALE);
     EXPECT_TRUE(describe().nodes().empty());
     EXPECT_EQ(_topology.register_node(node(ROLE_UNKNOWN, kOniPort)).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     for (const auto* endpoint : {"", "0.0.0.0:8101", "127.0.0.1:0", "not-an-address"}) {
@@ -197,9 +209,11 @@ TEST_F(TopologyTest, RegisterByRoleAndEndpointBeforeHeartbeat) {
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
     ASSERT_EQ(describe().nodes_size(), 1);
     EXPECT_EQ(_topology.register_node(node(ROLE_ASURA, kOniPort)).error_code(), PAIN_ERR_ALREADY_EXISTS);
-    EXPECT_EQ(beat(node(ROLE_ASURA, kOniPort)).error_code(), PAIN_ERR_PERMISSION_DENIED);
-    EXPECT_EQ(beat(node(ROLE_ONI, kOniPort + 1)).error_code(), PAIN_ERR_PERMISSION_DENIED);
-    EXPECT_EQ(beat(oni, {{1, true}}).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(beat(node(ROLE_ASURA, kOniPort)).error_code(), PAIN_ERR_STALE);
+    EXPECT_EQ(beat(node(ROLE_ONI, kOniPort + 1)).error_code(), PAIN_ERR_STALE);
+    auto wrong = oni_report(oni);
+    wrong.set_cluster_id(kClusterId + 1);
+    EXPECT_EQ(_topology.observe(oni.endpoint(), wrong).error_code(), PAIN_ERR_STALE);
     EXPECT_FALSE(describe().nodes(0).online());
     ASSERT_TRUE(beat(oni).ok());
     EXPECT_TRUE(describe().nodes(0).online());
@@ -260,14 +274,10 @@ TEST_F(TopologyTest, HeartbeatsCannotRegisterDisks) {
     auto oni = node(ROLE_ONI, kOniPort);
     oni.add_disks()->set_index(0);
     ASSERT_TRUE(_topology.register_node(oni, &oni).ok());
-    HeartbeatRequest request;
-    request.set_cluster_id(kClusterId);
-    request.set_session_id(_session);
-    *request.mutable_node() = oni;
-    request.add_disks()->set_index(0);
-    request.add_disks()->set_index(1);
-    HeartbeatResponse reply;
-    EXPECT_EQ(_topology.heartbeat(request, &reply).error_code(), PAIN_ERR_NOT_FOUND);
+    auto report = oni_report(oni);
+    report.add_disks()->set_index(0);
+    report.add_disks()->set_index(1);
+    EXPECT_EQ(_topology.observe(oni.endpoint(), report).error_code(), PAIN_ERR_NOT_FOUND);
     auto current = describe().nodes(0);
     EXPECT_TRUE(current.online());
     EXPECT_EQ(current.node().disks_size(), 1);
@@ -275,14 +285,14 @@ TEST_F(TopologyTest, HeartbeatsCannotRegisterDisks) {
     EXPECT_EQ(current.reported_disks(0).index(), 0);
 
     _now += 5s;
-    EXPECT_EQ(_topology.heartbeat(request, &reply).error_code(), PAIN_ERR_NOT_FOUND);
+    EXPECT_EQ(_topology.observe(oni.endpoint(), report).error_code(), PAIN_ERR_NOT_FOUND);
     ASSERT_EQ(_events.size(), 2);
     EXPECT_TRUE(_events.back().online);
 
     oni.add_disks()->set_index(1);
     ASSERT_TRUE(_topology.register_node(oni).ok());
     EXPECT_EQ(describe().nodes(0).reported_disks_size(), 1);
-    ASSERT_TRUE(_topology.heartbeat(request, &reply).ok());
+    ASSERT_TRUE(_topology.observe(oni.endpoint(), report).ok());
     EXPECT_EQ(describe().nodes(0).reported_disks_size(), 2);
     _now += 5s;
     EXPECT_TRUE(describe().nodes(0).reported_disks().empty());
@@ -369,13 +379,10 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
 
     // The single Asura instance can lead every assignment it receives from Yama.
     std::jthread reporter([this](std::stop_token stop) {
-        HeartbeatRequest heartbeat;
-        heartbeat.set_cluster_id(kClusterId);
-        heartbeat.set_session_id(_session);
-        *heartbeat.mutable_node() = _asuras.front();
+        auto heartbeat = asura_report(_asuras.front());
         while (!stop.stop_requested()) {
-            HeartbeatResponse response;
-            ASSERT_TRUE(_topology.heartbeat(heartbeat, &response).ok());
+            AssignReplicasRequest response;
+            ASSERT_TRUE(_topology.observe(_asuras.front().endpoint(), heartbeat, &response).ok());
             for (const auto& part : response.assignments()) {
                 auto* report = heartbeat.add_replicas();
                 report->set_pool_id(part.pool_id());
@@ -419,7 +426,7 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     EXPECT_EQ(handle->file_id(), id);
 
     // Neither successful SDK traffic nor repeated per-request failures are
-    // membership changes, even while the replica host is sending heartbeats.
+    // membership changes, even as Yama receives fresh probe results.
     constexpr int kOpenAttempts = 256;
     for (int i = 0; i < kOpenAttempts; ++i) {
         asura.reply_pool = 0;
@@ -433,7 +440,7 @@ TEST_F(TopologyTest, FileSystemRoutesTheSamePathThroughIndependentPools) {
     EXPECT_TRUE(_events.empty());
 }
 
-TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomically) {
+TEST_F(TopologyTest, OnlyValidReportsRefreshReplicasAndDetermineMissingAssignments) {
     bootstrap(1);
     CreatePoolRequest request;
     request.set_name("events");
@@ -443,7 +450,7 @@ TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomical
     ASSERT_TRUE(_topology.create_pool(request, &pool).ok());
     const auto left = pool.partitions(0).id();
     const auto right = pool.partitions(1).id();
-    HeartbeatResponse response;
+    AssignReplicasRequest response;
     ASSERT_TRUE(beat(_asuras[0], {}, &response).ok());
     ASSERT_EQ(response.assignments_size(), 2);
     ASSERT_TRUE(beat(_asuras[0], {{left, true}}, &response).ok());
@@ -451,16 +458,13 @@ TEST_F(TopologyTest, HeartbeatsReplaceAssignmentsAndRejectInvalidReportsAtomical
     EXPECT_EQ(response.assignments(0).id(), right);
 
     _now += 4s;
-    HeartbeatRequest duplicate;
-    duplicate.set_cluster_id(kClusterId);
-    duplicate.set_session_id(_session);
-    *duplicate.mutable_node() = _asuras[0];
+    auto duplicate = asura_report(_asuras[0]);
     for (int i = 0; i < 2; ++i) {
         auto* report = duplicate.add_replicas();
         report->set_pool_id(pool.id());
         report->set_partition_id(right);
     }
-    EXPECT_EQ(_topology.heartbeat(duplicate, &response).error_code(), PAIN_ERR_INVALID_ARGUMENT);
+    EXPECT_EQ(_topology.observe(_asuras[0].endpoint(), duplicate, &response).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_TRUE(response.assignments().empty());
     EXPECT_EQ(beat(_asuras[0], {{0, false}, {right, true}}, &response).error_code(), PAIN_ERR_INVALID_ARGUMENT);
     EXPECT_TRUE(response.assignments().empty());
@@ -482,8 +486,7 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     const auto& path = directory.path().value();
     auto asura = node(ROLE_ASURA, kFirstAsuraPort);
     auto oni = node(ROLE_ONI, kOniPort);
-    HeartbeatRequest beat;
-    beat.set_cluster_id(kClusterId);
+    proto::asura::HeartbeatResponse beat;
     CreatePoolRequest create;
     create.set_name("data");
     create.set_replica_count(1);
@@ -509,21 +512,17 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
         ASSERT_TRUE(before.register_node(oni, &oni).ok());
         EXPECT_EQ(asura.id(), 1);
         EXPECT_EQ(oni.id(), 1);
-        GetClusterResponse cluster;
-        before.describe(&cluster);
-        beat.set_session_id(cluster.session_id());
-        HeartbeatResponse reply;
-        for (const auto& member : {oni, asura}) {
-            *beat.mutable_node() = member;
-            ASSERT_TRUE(before.heartbeat(beat, &reply).ok());
-        }
+        beat = asura_report(asura);
+        AssignReplicasRequest reply;
+        ASSERT_TRUE(before.observe(oni.endpoint(), oni_report(oni)).ok());
+        ASSERT_TRUE(before.observe(asura.endpoint(), beat, &reply).ok());
         ASSERT_TRUE(before.initialize().ok());
         ASSERT_TRUE(before.create_pool(create, &pool).ok());
         auto* report = beat.add_replicas();
         report->set_partition_id(1);
         report->set_pool_id(pool.id());
         report->set_leader(true);
-        ASSERT_TRUE(before.heartbeat(beat, &reply).ok());
+        ASSERT_TRUE(before.observe(asura.endpoint(), beat, &reply).ok());
     }
     db.reset();
     ASSERT_TRUE(common::RocksdbStore::open(path.c_str(), &db).ok());
@@ -540,7 +539,6 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     after.describe(&cluster);
     EXPECT_TRUE(cluster.initialized());
     EXPECT_EQ(cluster.cluster_id(), kClusterId);
-    EXPECT_NE(cluster.session_id(), beat.session_id());
     ASSERT_EQ(cluster.nodes_size(), 2);
     EXPECT_EQ(cluster.nodes(1).node().SerializeAsString(), oni.SerializeAsString());
     EXPECT_TRUE(cluster.nodes(1).reported_disks().empty());
@@ -548,10 +546,9 @@ TEST_F(TopologyTest, RecoverCatalogWithoutRevivingOldHeartbeats) {
     EXPECT_FALSE(cluster.nodes(0).online());
     ASSERT_EQ(cluster.pools_size(), 1);
     EXPECT_EQ(cluster.pools(0).SerializeAsString(), pool.SerializeAsString());
-    HeartbeatResponse reply;
-    EXPECT_EQ(after.heartbeat(beat, &reply).error_code(), PAIN_ERR_STALE);
-    beat.set_session_id(cluster.session_id());
-    ASSERT_TRUE(after.heartbeat(beat, &reply).ok());
+    AssignReplicasRequest reply;
+    EXPECT_EQ(after.targets().size(), 2);
+    ASSERT_TRUE(after.observe(asura.endpoint(), beat, &reply).ok());
     EXPECT_EQ(reply.assignments_size(), pool.partitions_size() - 1);
     Pool second;
     ASSERT_TRUE(after.create_pool(create, &second).ok());
@@ -590,8 +587,6 @@ TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
     state.meta.set_last_asura_id(UINT32_MAX - 1);
     state.meta.set_last_pool_id(UINT32_MAX - 1);
     Topology topology(std::move(state), commit, 5s);
-    GetClusterResponse cluster;
-    topology.describe(&cluster);
     Node asura;
     Node oni;
     ASSERT_TRUE(topology.register_node(node(ROLE_ASURA, kFirstAsuraPort), &asura).ok());
@@ -600,14 +595,9 @@ TEST_F(TopologyTest, ExhaustionNeverWrapsOrInvalidatesRetries) {
     ASSERT_TRUE(topology.register_node(node(ROLE_ASURA, kFirstAsuraPort), &asura).ok());
     EXPECT_EQ(asura.id(), UINT32_MAX);
     ASSERT_TRUE(topology.register_node(node(ROLE_ONI, kOniPort), &oni).ok());
-    for (const auto& member : {asura, oni}) {
-        HeartbeatRequest request;
-        *request.mutable_node() = member;
-        request.set_cluster_id(kClusterId);
-        request.set_session_id(cluster.session_id());
-        HeartbeatResponse reply;
-        ASSERT_TRUE(topology.heartbeat(request, &reply).ok());
-    }
+    AssignReplicasRequest missing;
+    ASSERT_TRUE(topology.observe(oni.endpoint(), oni_report(oni)).ok());
+    ASSERT_TRUE(topology.observe(asura.endpoint(), asura_report(asura), &missing).ok());
     ASSERT_TRUE(topology.initialize().ok());
     CreatePoolRequest create;
     create.set_name("last");
@@ -634,7 +624,7 @@ TEST_F(TopologyTest, RebindAnOfflineNodeWithoutReassigningItsNumber) {
     EXPECT_EQ(_topology.register_node(changed).error_code(), PAIN_ERR_FAILED_PRECONDITION);
     _now += 5s;
     ASSERT_TRUE(_topology.register_node(changed).ok());
-    EXPECT_EQ(beat(_oni).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(beat(_oni).error_code(), PAIN_ERR_STALE);
     EXPECT_TRUE(beat(changed).ok());
     ASSERT_EQ(_events.size(), 2);
     EXPECT_FALSE(_events.front().online);
@@ -643,54 +633,143 @@ TEST_F(TopologyTest, RebindAnOfflineNodeWithoutReassigningItsNumber) {
     EXPECT_EQ(_events.back().endpoint, changed.endpoint());
     auto wrong = changed;
     wrong.set_id(changed.id() + 1);
-    EXPECT_EQ(beat(wrong).error_code(), PAIN_ERR_PERMISSION_DENIED);
+    EXPECT_EQ(beat(wrong).error_code(), PAIN_ERR_STALE);
     EXPECT_EQ(_topology.register_node(wrong).error_code(), PAIN_ERR_ALREADY_EXISTS);
 }
 
-TEST_F(TopologyTest, HeartbeatRejoinsANewSessionWithoutRestartingTheSameGroups) {
-    struct Host : common::ReplicaHost {
-        void assign(const proto::Partition&) override {}
-        void report(HeartbeatRequest*) const override {}
-        void stop() override {
-            ++stops;
+TEST_F(TopologyTest, LosingTheLeaseDuringAProbeDiscardsTheReply) {
+    struct Oni : proto::oni::OniService {
+        void Heartbeat(google::protobuf::RpcController*,
+                       const proto::oni::HeartbeatRequest*,
+                       proto::oni::HeartbeatResponse* response,
+                       google::protobuf::Closure* done) override {
+            brpc::ClosureGuard guard(done);
+            response->set_cluster_id(kClusterId);
+            response->set_oni_id(1);
+            // Revoke the lease after receiving the request but before sending the valid reply.
+            lost.set_value();
         }
-        int stops = 0;
-    } host;
-    YamaServiceImpl yama_service([this] {
-        return _leader;
-    });
+        std::promise<void> lost;
+    } oni;
     brpc::Server server;
-    ASSERT_EQ(server.AddService(&yama_service, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(server.AddService(&oni, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
     ASSERT_TRUE(common::start_server(server, "127.0.0.1:0", -1).ok());
+    ASSERT_TRUE(_topology.register_node(node(ROLE_ONI, server.listen_address().port)).ok());
+    auto lost = oni.lost.get_future().share();
+    {
+        auto worker = start_heartbeats(
+            [this, lost] {
+                return lost.wait_for(0ms) == std::future_status::ready ? nullptr : _leader;
+            },
+            1s);
+        EXPECT_EQ(lost.wait_for(5s), std::future_status::ready);
+    }
+    server.Stop(0);
+    server.Join();
+    auto cluster = describe();
+    ASSERT_EQ(cluster.nodes_size(), 1);
+    EXPECT_FALSE(cluster.nodes(0).online());
+    EXPECT_EQ(cluster.nodes(0).last_heartbeat_ms(), 0);
+}
+
+TEST_F(TopologyTest, ProbeRetriesMissingReplicasUntilReported) {
+    struct Asura : proto::asura::AsuraService {
+        void Heartbeat(google::protobuf::RpcController*,
+                       const proto::asura::HeartbeatRequest*,
+                       proto::asura::HeartbeatResponse* response,
+                       google::protobuf::Closure* done) override {
+            brpc::ClosureGuard guard(done);
+            response->set_cluster_id(kClusterId);
+            response->set_asura_id(1);
+            if (running) {
+                for (uint32_t id : {1, 2}) {
+                    auto* replica = response->add_replicas();
+                    replica->set_pool_id(1);
+                    replica->set_partition_id(id);
+                    replica->set_leader(true);
+                }
+            }
+        }
+        void AssignReplicas(google::protobuf::RpcController* controller,
+                            const proto::asura::AssignReplicasRequest* request,
+                            proto::asura::AssignReplicasResponse*,
+                            google::protobuf::Closure* done) override {
+            brpc::ClosureGuard guard(done);
+            EXPECT_EQ(request->cluster_id(), kClusterId);
+            EXPECT_EQ(request->asura_id(), 1);
+            EXPECT_EQ(request->assignments_size(), 2);
+            if (++attempts == 1) {
+                controller->SetFailed("retry");
+            }
+        }
+
+        std::atomic<int> attempts = 0;
+        std::atomic<bool> running = false;
+    } asura;
+    struct Oni : proto::oni::OniService {
+        void Heartbeat(google::protobuf::RpcController*,
+                       const proto::oni::HeartbeatRequest*,
+                       proto::oni::HeartbeatResponse* response,
+                       google::protobuf::Closure* done) override {
+            brpc::ClosureGuard guard(done);
+            response->set_cluster_id(kClusterId);
+            response->set_oni_id(id.load());
+            ++probes;
+        }
+        std::atomic<uint32_t> id = 2;
+        std::atomic<int> probes = 0;
+    } oni;
+    brpc::Server server;
+    brpc::Server storage;
+    ASSERT_EQ(server.AddService(&asura, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_EQ(storage.AddService(&oni, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_TRUE(common::start_server(server, "127.0.0.1:0", -1).ok());
+    ASSERT_TRUE(common::start_server(storage, "127.0.0.1:0", -1).ok());
     SCOPE_EXIT {
         server.Stop(0);
+        storage.Stop(0);
         server.Join();
+        storage.Join();
     };
-    common::Heartbeat heartbeat;
-    ASSERT_EQ(heartbeat._channel.Init(server.listen_address(), nullptr), 0);
-    heartbeat._replicas = &host;
-    heartbeat._node = node(ROLE_ASURA, kFirstAsuraPort);
-    heartbeat._cluster_id = kClusterId;
-    heartbeat._session_id = _session;
-    EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_PERMISSION_DENIED);
-    EXPECT_EQ(host.stops, 0);
-    EXPECT_EQ(heartbeat.cluster_id(), kClusterId);
-
-    ASSERT_TRUE(_topology.register_node(heartbeat._node, &heartbeat._node).ok());
-    ASSERT_TRUE(heartbeat.send().ok());
-    heartbeat._session_id = "previous-session";
-    EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_STALE);
-    EXPECT_FALSE(heartbeat._joined.load());
-    EXPECT_EQ(heartbeat._session_id, _session);
-    EXPECT_EQ(host.stops, 0);
-    EXPECT_TRUE(heartbeat.send().ok());
-    EXPECT_EQ(heartbeat.cluster_id(), kClusterId);
-    EXPECT_TRUE(heartbeat._joined.load());
-    EXPECT_EQ(host.stops, 0);
-    heartbeat._cluster_id = kClusterId + 1;
-    EXPECT_EQ(heartbeat.send().error_code(), PAIN_ERR_STALE);
-    EXPECT_EQ(host.stops, 1);
-    EXPECT_FALSE(heartbeat._joined.load());
+    // Start probing before registration. A reachable service with the wrong ID stays offline.
+    auto worker = start_heartbeats(
+        [this] {
+            return _leader;
+        },
+        50ms);
+    auto member = node(ROLE_ASURA, server.listen_address().port);
+    ASSERT_TRUE(_topology.register_node(member).ok());
+    ASSERT_TRUE(_topology.register_node(node(ROLE_ONI, storage.listen_address().port)).ok());
+    auto wait_for = [](auto ready) {
+        const auto deadline = Topology::Clock::now() + 5s;
+        while (!ready() && Topology::Clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        return ready();
+    };
+    ASSERT_TRUE(wait_for([&] {
+        return oni.probes >= 2;
+    }));
+    EXPECT_EQ(_topology.initialize().error_code(), PAIN_ERR_UNAVAILABLE);
+    oni.id = 1;
+    ASSERT_TRUE(wait_for([&] {
+        return _topology.initialize().ok();
+    }));
+    CreatePoolRequest create;
+    create.set_name("logs");
+    create.set_replica_count(1);
+    create.add_split_keys("/m");
+    Pool pool;
+    ASSERT_TRUE(_topology.create_pool(create, &pool).ok());
+    ASSERT_TRUE(wait_for([&] {
+        return asura.attempts >= 3;
+    }));
+    EXPECT_FALSE(describe().pools(0).ready());
+    asura.running = true;
+    ASSERT_TRUE(wait_for([&] {
+        return describe().pools(0).ready();
+    }));
+    EXPECT_EQ(describe().pools(0).partitions(0).leader(), member.endpoint());
 }
 
 TEST_F(TopologyTest, DefaultBoundariesAndBalancedPlacement) {
@@ -715,10 +794,10 @@ TEST_F(TopologyTest, DefaultBoundariesAndBalancedPlacement) {
         for (const auto& peer : part.peers()) {
             ++load[peer];
         }
-        EXPECT_EQ(common::locate_partition(pool, keys[i] + "/0"), &part);
-        EXPECT_EQ(common::locate_partition(pool, keys[i]), &part);
+        EXPECT_EQ(common::locate_partition(pool.partitions(), keys[i] + "/0"), &part);
+        EXPECT_EQ(common::locate_partition(pool.partitions(), keys[i]), &part);
     }
-    EXPECT_EQ(common::locate_partition(pool, "/中文"), &pool.partitions(11));
+    EXPECT_EQ(common::locate_partition(pool.partitions(), "/中文"), &pool.partitions(11));
     EXPECT_EQ(load.size(), 4);
     for (const auto& asura : _asuras) {
         EXPECT_EQ(load.at(asura.endpoint()), 9);
@@ -766,7 +845,7 @@ TEST_F(TopologyTest, NewMembersReceiveOnlyTheirAssignmentsAcrossPools) {
 
     auto added = node(ROLE_ASURA, kFirstAsuraPort + static_cast<int>(_asuras.size()));
     ASSERT_TRUE(_topology.register_node(added, &added).ok());
-    HeartbeatResponse pending;
+    AssignReplicasRequest pending;
     ASSERT_TRUE(beat(added, {}, &pending).ok());
     EXPECT_TRUE(pending.assignments().empty());
     // The new Asura instance has zero replicas, so it is preferred for the next pool.
@@ -782,7 +861,7 @@ TEST_F(TopologyTest, NewMembersReceiveOnlyTheirAssignmentsAcrossPools) {
     ASSERT_TRUE(beat(added, {}, &pending).ok());
     ASSERT_EQ(pending.assignments_size(), second.partitions_size());
     EXPECT_EQ(pending.assignments(0).group(), second.partitions(0).group());
-    HeartbeatResponse existing;
+    AssignReplicasRequest existing;
     ASSERT_TRUE(beat(_asuras.front(), {}, &existing).ok());
     ASSERT_EQ(existing.assignments_size(), first.partitions_size());
     EXPECT_EQ(existing.assignments(0).group(), first.partitions(0).group());
@@ -812,9 +891,9 @@ TEST_F(TopologyTest, CustomRangesAndInvalidRequests) {
     request.add_split_keys("/db/t200/");
     ASSERT_TRUE(_topology.create_pool(request, &pool).ok());
     ASSERT_EQ(pool.partitions_size(), 3);
-    EXPECT_EQ(common::locate_partition(pool, "/db/t099/data"), &pool.partitions(0));
-    EXPECT_EQ(common::locate_partition(pool, "/db/t100/wal"), &pool.partitions(1));
-    EXPECT_EQ(common::locate_partition(pool, "/db/t200/data"), &pool.partitions(2));
+    EXPECT_EQ(common::locate_partition(pool.partitions(), "/db/t099/data"), &pool.partitions(0));
+    EXPECT_EQ(common::locate_partition(pool.partitions(), "/db/t100/wal"), &pool.partitions(1));
+    EXPECT_EQ(common::locate_partition(pool.partitions(), "/db/t200/data"), &pool.partitions(2));
     request.set_split_keys(1, "/db/t300/");
     EXPECT_EQ(_topology.create_pool(request, &pool).error_code(), PAIN_ERR_ALREADY_EXISTS);
 }
@@ -829,10 +908,8 @@ TEST_F(TopologyTest, ReconcileMissingReplicasAfterTimeout) {
     const auto original = pool;
     const auto left = pool.partitions(0).id();
     const auto right = pool.partitions(1).id();
-    HeartbeatResponse oni_response;
-    ASSERT_TRUE(beat(_oni, {}, &oni_response).ok());
-    EXPECT_TRUE(oni_response.assignments().empty());
-    HeartbeatResponse missing;
+    ASSERT_TRUE(beat(_oni).ok());
+    AssignReplicasRequest missing;
     ASSERT_TRUE(beat(_asuras[0], {{left, true}}, &missing).ok());
     ASSERT_EQ(missing.assignments_size(), 1);
     EXPECT_EQ(missing.assignments(0).id(), right);
@@ -865,7 +942,7 @@ TEST_F(TopologyTest, ReconcileMissingReplicasAfterTimeout) {
     }
     ASSERT_EQ(cluster.pools_size(), 1);
     EXPECT_EQ(cluster.pools(0).SerializeAsString(), original.SerializeAsString());
-    HeartbeatResponse assignments;
+    AssignReplicasRequest assignments;
     ASSERT_TRUE(beat(_asuras[0], {}, &assignments).ok());
     EXPECT_EQ(assignments.assignments_size(), 2);
     ASSERT_TRUE(beat(_asuras[0], {{left, true}, {right, true}}).ok());
@@ -891,7 +968,7 @@ TEST_F(TopologyTest, OfflineAndUnassignedNodesCannotHostReplicas) {
         EXPECT_EQ(std::ranges::count(part.peers(), _asuras[3].endpoint()), 0);
     }
     EXPECT_EQ(beat(_asuras[3], {{pool.partitions(0).id(), true}}).error_code(), PAIN_ERR_INVALID_ARGUMENT);
-    HeartbeatResponse assignments;
+    AssignReplicasRequest assignments;
     ASSERT_TRUE(beat(_asuras[3], {}, &assignments).ok());
     EXPECT_TRUE(assignments.assignments().empty());
 }

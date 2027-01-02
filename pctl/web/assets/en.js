@@ -104,7 +104,7 @@ export default {
     targets: 'Update monitoring targets',
     publish: 'Publish the Yama discovery address',
     register: 'Register Asura and Oni instances with Yama',
-    heartbeats: 'Wait for Asura and Oni heartbeats',
+    heartbeats: 'Wait for Yama to probe Asura and Oni',
     initialize: 'Finish cluster initialization',
   },
   states: {
@@ -202,7 +202,7 @@ export default {
   noHeartbeat: 'No heartbeat yet',
   memberCounts: (replicas, leaders) => `${count(replicas, 'replica')} · ${count(leaders, 'leader')}`,
   externalMembers: 'External members',
-  externalHint: 'These members register with Yama and run outside pctl.',
+  externalHint: 'These members are registered with Yama and run outside pctl.',
   dataWarning: 'Yama restores membership and pool assignments after a restart. Stopping or restarting Oni discards its in-memory data.',
 
   editCluster: 'Edit cluster',
@@ -298,12 +298,12 @@ export default {
   flagDefault: 'Default',
   templateValue: 'Template',
   resetFlag: 'Reset',
-  heartbeatRange: role => `The heartbeat interval for ${role} must be shorter than the Yama heartbeat timeout.`,
+  heartbeatRange: 'The Yama heartbeat interval must be shorter than the heartbeat timeout.',
   flagNames: {
     log_level: 'Log level',
     idle_timeout_s: 'Idle timeout (s, -1 disables)',
     heartbeat_timeout_ms: 'Heartbeat timeout (ms)',
-    pain_common_cluster_heartbeat_interval_ms: 'Heartbeat interval (ms)',
+    heartbeat_interval_ms: 'Heartbeat interval (ms)',
     raft_election_timeout_ms: 'Raft election timeout (ms)',
     raft_snapshot_interval_s: 'Raft snapshot interval (s)',
     raft_disable_cli: 'Disable Raft CLI',

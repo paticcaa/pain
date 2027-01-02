@@ -217,12 +217,10 @@ function roleEditor(form, machines, existing, scale, templates, flags, first) {
     }
     if (scale && !assignments.length) throw new Error(t.noGrowth);
     if (!scale) {
-      const values = flags.snapshot();
-      for (const role of ['asura','oni']) {
-        if (Number(values[role].pain_common_cluster_heartbeat_interval_ms) >= Number(values.yama.pain_yama_heartbeat_timeout_ms)) {
-          reveal($('#flag-' + role + '-pain_common_cluster_heartbeat_interval_ms',panel));
-          throw new Error(t.heartbeatRange(roleLabels[role]));
-        }
+      const {yama} = flags.snapshot();
+      if (Number(yama.pain_yama_heartbeat_interval_ms) >= Number(yama.pain_yama_heartbeat_timeout_ms)) {
+        reveal($('#flag-yama-pain_yama_heartbeat_interval_ms',panel));
+        throw new Error(t.heartbeatRange);
       }
     }
     return true;

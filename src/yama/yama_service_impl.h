@@ -15,7 +15,6 @@ public:
     void GenerateReport(brpc::Controller* controller, google::protobuf::Closure* done) override;
     YAMA_RPC_ENTRY(RegisterNode);
     YAMA_RPC_ENTRY(AddDisk);
-    YAMA_RPC_ENTRY(Heartbeat);
     YAMA_RPC_ENTRY(InitializeCluster);
     YAMA_RPC_ENTRY(GetCluster);
     YAMA_RPC_ENTRY(CreatePool);

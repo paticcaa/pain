@@ -3,7 +3,6 @@
 #include <butil/time.h>
 #include <pain/base/plog.h>
 #include <pain/base/scope_exit.h>
-#include <pain/base/uuid.h>
 #include <algorithm>
 #include <set>
 #include <vector>
@@ -96,7 +95,6 @@ bool same_location(const Node& a, const Node& b) {
 } // namespace
 
 Topology::Topology(Catalog catalog, Commit commit, std::chrono::milliseconds timeout, MemberEventSink emit, Now now) :
-    _session_id(UUID::generate().str()),
     _timeout(timeout),
     _emit(std::move(emit)),
     _now(std::move(now)),
@@ -295,54 +293,27 @@ void Topology::check_heartbeats() {
     publish(lock, events);
 }
 
-Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* response) {
-    response->clear_assignments();
-    std::unique_lock lock(_mutex);
-    if (request.cluster_id() != _meta.cluster_id() || request.session_id() != _session_id) {
-        return Status(PAIN_ERR_STALE, "Yama cluster or leader session changed");
+std::map<std::string, Role> Topology::targets() {
+    std::lock_guard lock(_mutex);
+    std::map<std::string, Role> targets;
+    for (const auto& [endpoint, member] : _members) {
+        targets.emplace(endpoint, member.node.role());
     }
-    const auto& node = request.node();
-    auto it = _members.find(node.endpoint());
-    if (it == _members.end() || it->second.node.role() != node.role() || it->second.node.id() != node.id()) {
-        return Status(PAIN_ERR_PERMISSION_DENIED, "Unregistered node or incorrect role");
-    }
+    return targets;
+}
 
-    auto& member = it->second;
-    const auto& assignments = member.assignments;
-    Observation current;
-    for (const auto& report : request.replicas()) {
-        const common::PartitionKey id{request.cluster_id(), report.pool_id(), report.partition_id()};
-        if (!assignments.contains(id)) {
-            return Status(PAIN_ERR_INVALID_ARGUMENT, "Node reported an unassigned partition");
-        }
-        if (!current.replicas.emplace(id, report.leader()).second) {
-            return Status(PAIN_ERR_INVALID_ARGUMENT, "Duplicate replica report");
-        }
+// The endpoint may have been rebound while the RPC was in flight.
+Topology::Member* Topology::find_member(const std::string& endpoint, Role role, uint32_t cluster_id, uint32_t id) {
+    auto it = _members.find(endpoint);
+    if (cluster_id != _meta.cluster_id() || it == _members.end() || it->second.node.role() != role ||
+        it->second.node.id() != id) {
+        return nullptr;
     }
-    if (current.replicas.size() != assignments.size()) {
-        for (const auto& [id, part] : assignments) {
-            if (!current.replicas.contains(id)) {
-                *response->add_assignments() = *part;
-            }
-        }
-    }
-    if (!request.disks().empty() && node.role() != ROLE_ONI) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Only Oni can report disks");
-    }
-    // Oni reports its local inventory independently. An unknown disk
-    // must not hide the member or other registered disks in this heartbeat.
-    std::set<uint32_t> reported;
-    for (const auto& disk : request.disks()) {
-        if (!common::valid_disk(disk)) {
-            return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid disk number");
-        }
-        reported.insert(disk.index());
-    }
-    for (const auto& disk : member.node.disks()) {
-        if (reported.erase(disk.index()) != 0) {
-            *current.disks.Add() = disk;
-        }
-    }
+    return &it->second;
+}
+
+void Topology::refresh(std::unique_lock<bthread::Mutex>& lock, Member& member, Observation current) {
+    const auto& node = member.node;
     const auto now = _now();
     std::vector<MemberEvent> events;
     member.expire(now, events);
@@ -353,9 +324,64 @@ Status Topology::heartbeat(const HeartbeatRequest& request, HeartbeatResponse* r
     current.last_heartbeat_ms = butil::gettimeofday_ms();
     member.last = std::move(current);
     publish(lock, events);
+}
+
+Status Topology::observe(const std::string& endpoint,
+                         const proto::asura::HeartbeatResponse& report,
+                         proto::asura::AssignReplicasRequest* missing) {
+    missing->Clear();
+    std::unique_lock lock(_mutex);
+    auto* member = find_member(endpoint, ROLE_ASURA, report.cluster_id(), report.asura_id());
+    if (member == nullptr) {
+        return Status(PAIN_ERR_STALE, "Unexpected Asura identity");
+    }
+    Observation current;
+    for (const auto& replica : report.replicas()) {
+        const common::PartitionKey id{report.cluster_id(), replica.pool_id(), replica.partition_id()};
+        if (!member->assignments.contains(id)) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Node reported an unassigned partition");
+        }
+        if (!current.replicas.emplace(id, replica.leader()).second) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Duplicate replica report");
+        }
+    }
+    if (current.replicas.size() != member->assignments.size()) {
+        missing->set_cluster_id(_meta.cluster_id());
+        missing->set_asura_id(member->node.id());
+        for (const auto& [id, part] : member->assignments) {
+            if (!current.replicas.contains(id)) {
+                *missing->add_assignments() = *part;
+            }
+        }
+    }
+    refresh(lock, *member, std::move(current));
+    return Status::OK();
+}
+
+Status Topology::observe(const std::string& endpoint, const proto::oni::HeartbeatResponse& report) {
+    std::unique_lock lock(_mutex);
+    auto* member = find_member(endpoint, ROLE_ONI, report.cluster_id(), report.oni_id());
+    if (member == nullptr) {
+        return Status(PAIN_ERR_STALE, "Unexpected Oni identity");
+    }
+    // An unknown disk must not hide the member or its other registered disks.
+    std::set<uint32_t> reported;
+    for (const auto& disk : report.disks()) {
+        if (!common::valid_disk(disk)) {
+            return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid disk number");
+        }
+        reported.insert(disk.index());
+    }
+    Observation current;
+    for (const auto& disk : member->node.disks()) {
+        if (reported.erase(disk.index()) != 0) {
+            *current.disks.Add() = disk;
+        }
+    }
+    refresh(lock, *member, std::move(current));
     if (!reported.empty()) {
         return Status(PAIN_ERR_NOT_FOUND,
-                      fmt::format("Oni {} reported unregistered disks {}", node.id(), fmt::join(reported, ",")));
+                      fmt::format("Oni {} reported unregistered disks {}", report.oni_id(), fmt::join(reported, ",")));
     }
     return Status::OK();
 }
@@ -415,7 +441,6 @@ void Topology::describe(GetClusterResponse* response) {
     std::lock_guard lock(_mutex);
     const auto now = _now();
     response->set_cluster_id(_meta.cluster_id());
-    response->set_session_id(_session_id);
     response->set_initialized(_meta.initialized());
     for (const auto& [endpoint, member] : _members) {
         auto* result = response->add_nodes();

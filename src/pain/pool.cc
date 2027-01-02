@@ -36,7 +36,7 @@ Status call(const proto::yama::Pool& routes, const char* path, Method method, Re
     if (!status.ok()) {
         return status;
     }
-    const auto* part = common::locate_partition(routes, request->path());
+    const auto* part = common::locate_partition(routes.partitions(), request->path());
     if (part == nullptr) {
         return Status(PAIN_ERR_INTERNAL, "No partition for path '%s' in pool '%s'", path, routes.name().c_str());
     }

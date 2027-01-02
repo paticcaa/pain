@@ -59,14 +59,6 @@ YAMA_METHOD(AddDisk) {
     });
 }
 
-YAMA_METHOD(Heartbeat) {
-    brpc::ClosureGuard guard(done);
-    YAMA_SPAN(span, controller);
-    dispatch(_leader, cntl, [&](Topology& topology) {
-        return topology.heartbeat(*request, response);
-    });
-}
-
 YAMA_METHOD(InitializeCluster) {
     brpc::ClosureGuard guard(done);
     YAMA_SPAN(span, controller);

@@ -28,7 +28,7 @@ pctl version
 
 ```output
   "core": {
-    "management_api": 8,
+    "management_api": 9,
     "version": "0.2.0"
   },
   "core_error": null,

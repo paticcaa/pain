@@ -140,14 +140,19 @@ class InstalledManager(unittest.TestCase):
                 self.assertTrue((replica / "db" / "CURRENT").is_file())
                 self.assertTrue((replica / "log" / "log_meta").is_file())
                 continue
-            self.assertIn(f"--pain_common_cluster_yama_address={result['endpoint']}", node["args"])
             member = node["membership"]
             self.assertTrue(member["online"])
             self.assertGreater(member["node"]["id"], 0)
+            args = Path(f"/proc/{node['pid']}/cmdline").read_bytes().decode().split("\0")
+            self.assertIn(f"--pain_{module}_cluster_id={result['cluster_id']}", args)
+            self.assertIn(f"--pain_{module}_id={member['node']['id']}", args)
+            self.assertEqual(args[1:-1], node["args"])
+            self.assertFalse(any("yama_address" in a or "heartbeat" in a for a in args))
             self.assertGreater(member["last_heartbeat_ms"], 0)
             self.assertEqual(member["node"]["endpoint"], node["endpoint"])
             self.assertEqual(member["node"]["role"], node["role"])
-            self.assertFalse((Path(node["directory"]) / "identity.pb").exists())
+            saved = Path(node["directory"]) / "node-id.json"
+            self.assertEqual(json.loads(saved.read_text()), member["node"]["id"])
         return result
 
     def sad(self, *args, success=True):
@@ -158,9 +163,13 @@ class InstalledManager(unittest.TestCase):
         self.assertEqual(body["header"]["status"] == 0, success, body)
         return body
 
-    def sdk(self, cluster, pool, path, create=True, success=True):
+    def sdk(self, cluster, pool, path, create=True, success=True, consul=None):
         uri = (Path(cluster["directory"]) / "yama.servers").as_uri()
-        result = subprocess.run([Path(os.environ["PAIN_DEMO"]),
+        discovery = []
+        if consul:
+            uri = "consul://pain-dev-yama"
+            discovery = [f"--consul_agent_addr=http://127.0.0.1:{consul.server_port}"]
+        result = subprocess.run([Path(os.environ["PAIN_DEMO"]), *discovery,
                                  "--pain_demo_filesystem", uri, "--pain_demo_pool", pool,
                                  "--pain_demo_path", path,
                                  f"--pain_demo_create={str(create).lower()}",
@@ -411,7 +420,7 @@ class ManagementPackage(InstalledManager):
         daemon = self.call("daemon", "status")
         self.call("daemon", "stop")
         # Pin without a core and replace the daemon with a slow responder.
-        self.sql("UPDATE clusters SET phase='pinned', pinned_version='test', management_api=8")
+        self.sql("UPDATE clusters SET phase='pinned', pinned_version='test', management_api=9")
         event = dict(name="dev", deployment_id=config["deployment_id"], cluster_id=config["cluster_id"],
                      role="oni", endpoint="127.0.0.1:8102", online=True, time_ms=1000)
         calls = []
@@ -1149,7 +1158,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         self.start_console()
         upload = "/packages?name=pain-test.tar.gz"
 
-        def archive(*, api=8, extra=None, skip=None):
+        def archive(*, api=9, extra=None, skip=None):
             data = io.BytesIO()
             with tarfile.open(mode="w:gz", fileobj=data) as tar:
                 for name in ["yama", "asura", "oni", "sad", "pain-core.json"]:
@@ -1176,7 +1185,7 @@ os.execl('/bin/sh', 'sh', '-c', sys.argv[-1])
         for bad in [b"garbage", valid[:-8], valid + b"more", archive(skip="oni"), archive(extra="../yama"),
                     archive(extra="/tmp/asura"), archive(extra="link"), archive(extra="pain/bin/yama")]:
             self.post(upload, bad, 400)
-        self.post(upload, archive(api=7), 409)
+        self.post(upload, archive(api=8), 409)
         self.assertEqual(self.get("/packages")["packages"], [])
         self.assertEqual(list((self.root / "packages").iterdir()), [])
         remote = self.root / "a 'quoted' $file.tgz"
@@ -1794,12 +1803,10 @@ class LocalClusters(InstalledManager):
         self.call("cluster", "delete", "dev", "--confirm", "dev")
         self.assertFalse((remote / "nodes" / key).exists())
 
-    def add_external(self, cluster, role, discovery):
+    def add_external(self, cluster, role):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
-        directory = self.root / f"external-{endpoint}"
-        directory.mkdir()
         if role == "oni":
             command = ("add-oni", endpoint, "--cluster", cluster["name"], "--host", "host01",
                        "--rack", "rack01", "--region", "east", "--zone", "a")
@@ -1822,9 +1829,19 @@ class LocalClusters(InstalledManager):
         self.assertEqual(member["node"], registration["node"])
         self.assertFalse(member["online"])
         self.assertEqual(member["last_heartbeat_ms"], 0)
+        self.start_external(role, endpoint, cluster["cluster_id"], member["node"]["id"])
+        for _ in range(20):
+            members = self.call("cluster", "show", cluster["name"])["external_members"]
+            if any(m["node"] == registration["node"] and m["online"] for m in members):
+                return endpoint
+            time.sleep(.25)
+        self.fail(f"Missing heartbeat for {endpoint}: {members}")
+
+    def start_external(self, role, endpoint, cluster_id, node_id):
+        directory = self.root / f"external-{endpoint}"
+        directory.mkdir()
         cmd = [self.bin / role, f"--pain_{role}_listen_address={endpoint}",
-               "--pain_common_cluster_yama_address=consul://pain-dev-yama",
-               f"--consul_agent_addr=http://127.0.0.1:{discovery.server_port}",
+               f"--pain_{role}_cluster_id={cluster_id}", f"--pain_{role}_id={node_id}",
                "--pain_base_tracer_otlp_http_exporter_enable=false"]
         log = directory / "stdout.log"
         with log.open("w") as output:
@@ -1842,16 +1859,20 @@ class LocalClusters(InstalledManager):
             self.assertEqual(proc.returncode, 0, log.read_text(errors="replace")[-6000:])
 
         self.addCleanup(stop)
-        for _ in range(20):
+        for _ in range(50):
             if proc.poll() is not None:
                 self.fail(log.read_text(errors="replace")[-2400:])
-            members = self.call("cluster", "show", cluster["name"])["external_members"]
-            if any(m["node"] == registration["node"] and m["online"] for m in members):
-                return endpoint
-            time.sleep(.25)
-        self.fail(f"Missing heartbeat for {endpoint}: {members}")
+            try:
+                with closing(http.client.HTTPConnection(endpoint, timeout=1)) as conn:
+                    conn.request("GET", "/health")
+                    if conn.getresponse().status == 200:
+                        return
+            except OSError:
+                pass
+            time.sleep(.1)
+        self.fail(f"{role} never became healthy on {endpoint}")
 
-    def test_mock_consul_discovery_and_explicit_registration(self):
+    def test_sdk_discovery_and_external_members(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
         host, port = dev["endpoint"].split(":")
@@ -1878,15 +1899,15 @@ class LocalClusters(InstalledManager):
         self.addCleanup(server.server_close)
         self.addCleanup(listener.join, 5)
         self.addCleanup(server.shutdown)
-        oni = self.add_external(dev, "oni", server)
-        peers = {dev["instances"][1]["endpoint"], self.add_external(dev, "asura", server),
-                 self.add_external(dev, "asura", server)}
+        oni = self.add_external(dev, "oni")
+        peers = {dev["instances"][1]["endpoint"], self.add_external(dev, "asura"),
+                 self.add_external(dev, "asura")}
         pool = self.call("pool", "create", "mixed", "--cluster", "dev", "--split-key", "/m")
         self.assertTrue(pool["ready"])
         for partition in pool["partitions"]:
             self.assertEqual(set(partition["peers"]), peers)
             self.assertNotIn(oni, partition["peers"])
-        self.sdk(dev, "mixed", "/a/stream")
+        self.sdk(dev, "mixed", "/a/stream", consul=server)
         for _ in range(20):
             current = self.call("cluster", "show", "dev")
             if all(set(p["active_peers"]) == peers for p in current["pools"][0]["partitions"]):
@@ -1898,6 +1919,13 @@ class LocalClusters(InstalledManager):
         self.assertEqual(len(current["instances"]), 3)
         self.assertEqual(sorted(m["replica_count"] for m in current["external_members"]), [0, 2, 2])
         self.assertIsNone(current["instances"][1]["stop_warning"])
+
+        # Managed names no longer match the ID sequence after external registrations.
+        expanded = self.call("cluster", "scale", "dev", "--asuras", "2", "--onis", "2")
+        for role, expected in [("asura", 4), ("oni", 3)]:
+            row = next(i for i in expanded["instances"] if i["id"] == f"{role}-2")
+            self.assertEqual(row["membership"]["node"]["id"], expected)
+            self.assertIn(f"--pain_{role}_id={expected}", row["args"])
 
     def test_five_yamas_with_two_followers_down(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--yamas", "5", "--asuras", "1")
@@ -1924,7 +1952,6 @@ class LocalClusters(InstalledManager):
         peers = dev["instances"][:3]
         self.assertEqual([i["machine"] for i in peers], [0, 1, 2])
         leader = next(i for i in peers if i["endpoint"] == dev["yama_leader"])
-        session = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"]
         pool = self.call("pool", "create", "ha", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
         self.sdk(dev, "ha", "/hello")
 
@@ -1949,7 +1976,9 @@ class LocalClusters(InstalledManager):
         self.assertEqual(current["endpoint"], dev["endpoint"])
         refreshed = self.sad("yama", "get-cluster", "--host", dev["endpoint"])
         self.assertEqual(refreshed["header"]["remote_side"], current["yama_leader"])
-        self.assertNotEqual(refreshed["session_id"], session)
+        for before, after in zip(dev["instances"][3:], current["instances"][3:]):
+            self.assertEqual(after["pid"], before["pid"])
+            self.assertGreater(after["membership"]["last_heartbeat_ms"], before["membership"]["last_heartbeat_ms"])
         self.assertEqual(self.call("pool", "show", "ha", "--cluster", "dev")["id"], pool["id"])
         self.sdk(dev, "ha", "/hello", create=False)
         # Mutations and new members must also find the new leader.
@@ -1986,6 +2015,42 @@ class LocalClusters(InstalledManager):
         self.assertEqual(restarted["pools"][0]["id"], pool["id"])
         self.sdk(restarted, "ha", "/hello", create=False)
 
+    def test_members_can_restart_while_yama_is_down(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        dev = self.deploy("dev")
+        self.call("pool", "create", "streams", "--cluster", "dev", "--replicas", "1", "--split-key", "/m")
+        self.sdk(dev, "streams", "/file")
+        self.call("instance", "stop", "yama-1", "--cluster", "dev", "--confirm", "yama-1")
+        for old in dev["instances"][1:]:
+            current = self.call("instance", "restart", old["id"], "--cluster", "dev", "--confirm", old["id"])
+            row = next(i for i in current["instances"] if i["id"] == old["id"])
+            self.assertNotEqual(row["pid"], old["pid"])
+            self.assertEqual(row["health"], "running")
+            self.assertIsNone(row["membership"])
+            self.assertEqual(row["args"], old["args"])
+        restored = self.call("instance", "start", "yama-1", "--cluster", "dev")
+        self.assertTrue(restored["pools"][0]["ready"])
+        self.assertEqual(restored["instances"][1]["membership"]["replica_count"], 2)
+        self.sdk(restored, "streams", "/file", create=False)
+
+    def test_member_identity_requires_registration_or_a_saved_id(self):
+        self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
+        oni = self.deploy("dev")["instances"][-1]
+        saved = Path(oni["directory"]) / "node-id.json"
+        node_id = oni["membership"]["node"]["id"]
+        self.call("instance", "stop", "oni-1", "--cluster", "dev", "--confirm", "oni-1")
+        saved.write_text(str(node_id + 1))
+        self.call("instance", "start", "oni-1", "--cluster", "dev", error="conflict")
+        self.assertEqual(json.loads(saved.read_text()), node_id + 1)
+        self.call("instance", "stop", "yama-1", "--cluster", "dev", "--confirm", "yama-1")
+        saved.unlink()
+        self.call("instance", "start", "oni-1", "--cluster", "dev", error="conflict")
+        self.assertFalse(saved.exists())
+        self.call("instance", "start", "yama-1", "--cluster", "dev")
+        restored = self.call("instance", "start", "oni-1", "--cluster", "dev")
+        self.assertEqual(restored["state"], "running")
+        self.assertEqual(json.loads(saved.read_text()), node_id)
+
     def test_restart_requires_the_original_catalog(self):
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--asuras", "1")
         dev = self.deploy("dev")
@@ -2009,11 +2074,23 @@ class LocalClusters(InstalledManager):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             endpoint = "127.0.0.1:" + str(sock.getsockname()[1])
-        cmd = [self.bin / "oni", f"--pain_oni_listen_address={endpoint}",
-               f"--pain_common_cluster_yama_address={dev['endpoint']}",
-               "--pain_base_tracer_otlp_http_exporter_enable=false"]
-        # Neither an unknown address nor an Asura registration permits this Oni instance to join.
-        self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
+        for interval in (0, 5000):
+            failed = subprocess.run([self.bin / "yama", "--pain_yama_cluster_id=1", "--pain_yama_create_if_missing",
+                                     f"--pain_yama_listen_address={endpoint}", "--pain_yama_heartbeat_timeout_ms=5000",
+                                     f"--pain_yama_heartbeat_interval_ms={interval}",
+                                     "--pain_base_tracer_otlp_http_exporter_enable=false"],
+                                    cwd=self.root, capture_output=True, timeout=10)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse((self.root / "data").exists())
+        for role in ("oni", "asura"):
+            cmd = [self.bin / role, f"--pain_{role}_listen_address={endpoint}",
+                   "--pain_base_tracer_otlp_http_exporter_enable=false"]
+            for flag in ("cluster_id", "id"):
+                failed = subprocess.run([*cmd, f"--pain_{role}_{flag}=1"], cwd=self.root, capture_output=True, timeout=10)
+                self.assertNotEqual(failed.returncode, 0)
+        # Process health is local, even with no registration. An Asura probe
+        # cannot accept an Oni on that address, even with a matching numeric ID.
+        self.start_external("oni", endpoint, dev["cluster_id"], 2)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
         self.assertEqual(len(members), 2)
         args = ("yama", "register-node", "--host", dev["endpoint"], "--endpoint", endpoint)
@@ -2024,7 +2101,6 @@ class LocalClusters(InstalledManager):
         self.sad(*args, "--role", "asura", "--id", "0", success=False)
         self.sad(*args, "--role", "asura", "--id", "1", success=False)
         self.sad(*args, "--role", "oni", success=False)
-        self.assertNotEqual(subprocess.run(cmd, cwd=self.root, capture_output=True, timeout=10).returncode, 0)
         members = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["nodes"]
         self.assertEqual(len(members), 3)
         external = next(m for m in members if m["node"]["endpoint"] == endpoint)
@@ -2040,7 +2116,9 @@ class LocalClusters(InstalledManager):
         self.assertEqual(offline["object"], f"oni:{original['node']['id']}")
         self.assertEqual(offline["attributes"], {"role": "oni", "node_id": original["node"]["id"],
                                                  "endpoint": original["node"]["endpoint"]})
-        latest = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
+        view = self.call("cluster", "show", "dev")
+        self.assertFalse(view["external_members"][0]["online"])
+        latest = view["instances"][-1]["membership"]
         self.assertFalse(latest["online"])
         self.assertEqual(latest["node"], original["node"])
         started = self.call("instance", "start", "oni-1", "--cluster", "dev")
@@ -2101,18 +2179,17 @@ class LocalClusters(InstalledManager):
         self.assertEqual(added["local_disks"], expected)
         self.assertEqual(self.call(*command, "0,5"), added)
 
-        # Direct Oni calls do not consult Yama. Only registered disks may
-        # appear in the next report, even when the same heartbeat returns an error.
+        # Yama keeps only registered disks when it probes the local disk set.
         local = self.sad("oni", "add-disk", "--host", oni["endpoint"], *ids, "--index", "7,9")
         self.assertEqual(local["disks"], expected + [{"index": 7}, {"index": 9}])
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            log = self.call("instance", "logs", "oni-1", "--cluster", "dev")["text"]
+            log = self.call("instance", "logs", "yama-1", "--cluster", "dev")["text"]
             if f"Oni {oni_id} reported unregistered disks 7,9" in log:
                 break
             time.sleep(.2)
         else:
-            self.fail("Oni did not receive the unregistered disk error")
+            self.fail("Yama did not flag the unregistered disks")
         member = self.call("cluster", "show", "dev")["instances"][-1]["membership"]
         self.assertTrue(member["online"])
         self.assertEqual(member["node"]["disks"], expected)
@@ -2306,7 +2383,7 @@ class LocalClusters(InstalledManager):
         addr = self.start_console()
         self.assertEqual((self.root / "pctl.sqlite3").exists(), not url_file)
         self.assertEqual(self.get("/clusters")["clusters"], [])
-        self.assertEqual(self.get("/version")["core"]["management_api"], 8)
+        self.assertEqual(self.get("/version")["core"]["management_api"], 9)
         self.call("cluster", "create", "dev", "--machine", "127.0.0.1", "--tracing", "true")
         draft = self.get("/clusters/dev")
         self.assertEqual(draft["state"], "draft")
@@ -2432,11 +2509,8 @@ class LocalClusters(InstalledManager):
         warning = self.call("instance", "restart", "yama-1", "--cluster", "dev", error="confirmation_required")
         self.assertIn("Pool", warning["reason"])
         self.assertEqual(warning["impact"], {"kind": "stop_yama", "cluster": "dev", "instance": "yama-1"})
-        previous_session = self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"]
         fresh = self.call("instance", "restart", "yama-1", "--cluster", "dev", "--confirm", "yama-1")
         self.assertEqual(fresh["cluster_id"], dev["cluster_id"])
-        self.assertNotEqual(self.sad("yama", "get-cluster", "--host", dev["endpoint"])["session_id"],
-                            previous_session)
         self.assertTrue(fresh["initialized"])
         self.assertEqual([p["id"] for p in fresh["pools"]], [pool["id"]])
         self.assertTrue(fresh["pools"][0]["ready"])
@@ -2444,6 +2518,7 @@ class LocalClusters(InstalledManager):
             self.assertEqual(after["pid"], before["pid"])
             self.assertEqual(after["membership"]["node"], before["membership"]["node"])
             self.assertTrue(after["membership"]["online"])
+            self.assertGreater(after["membership"]["last_heartbeat_ms"], before["membership"]["last_heartbeat_ms"])
             self.assertEqual(after["membership"]["replica_count"], before["membership"]["replica_count"])
         restored = self.call("pool", "show", "default", "--cluster", "dev")
         self.assertEqual([p["group"] for p in restored["partitions"]], [p["group"] for p in pool["partitions"]])

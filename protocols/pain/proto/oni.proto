@@ -5,6 +5,14 @@ import "pain/proto/common.proto";
 
 option cc_generic_services = true;
 
+message HeartbeatRequest {}
+
+message HeartbeatResponse {
+    uint32 cluster_id = 1;
+    uint32 oni_id = 2;
+    repeated Disk disks = 3;
+}
+
 message AddDiskRequest {
     uint32 cluster_id = 1;
     uint32 oni_id = 2;
@@ -84,6 +92,7 @@ message QueryChunkResponse {
 };
 
 service OniService {
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
     rpc AddDisk(AddDiskRequest) returns (AddDiskResponse);
     rpc CreateChunk(CreateChunkRequest) returns (CreateChunkResponse);
     rpc AppendChunk(AppendChunkRequest) returns (AppendChunkResponse);

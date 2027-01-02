@@ -165,9 +165,9 @@ the default [core version](src/pain-core.json).
 
 ## Deployment
 
-Use matching pctl and core packages (management API 8). Upgrade the servers,
-sad and SDK clients together. Older servers report errors in a response header
-that newer clients ignore, which can turn failures into apparent successes.
+Use matching pctl and core packages (management API 9). The member startup
+flags and heartbeat RPCs have changed. Upgrade pctl, Yama, Asura, Oni, sad
+and SDK clients together.
 See [SDK error handling](docs/en/sdk/index.md#error-handling) for retry rules.
 
 Pain-defined gflags now
@@ -293,8 +293,11 @@ Choose 1 (default), 3 or 5 replicas before deployment. For host fault tolerance,
 [place the replicas on separate machines](docs/en/deployment.md#deploy-three-yama-replicas).
 
 Before starting Asura and Oni, pctl registers their roles and listen addresses
-with Yama. Both types of server send heartbeats directly to Yama.
-Deployment finishes after their first heartbeats and cluster initialization.
+with Yama and passes the cluster ID and assigned node ID at startup.
+The Yama leader probes each registered endpoint every second by default. A member goes
+offline after five seconds without a valid response. Deployment finishes
+after all members respond and the cluster is initialized. Yama uses a separate
+`AssignReplicas` RPC to start missing replicas on Asura.
 The cluster starts with zero pools. Choose **Create pool** to create a path
 namespace. The default is 12 independent Raft groups with three replicas each.
 The console shows each member's heartbeat, replica count and leader count.
@@ -314,6 +317,8 @@ Oni instance loses its in-memory data.
 
 **Yama recovers the same cluster and pools on restart.** Keep each Yama
 replica’s `data/` directory, Asura data, the management database and `catalog-id.json`.
+Keep each member's `node-id.json` so pctl can start it while Yama is down.
+A restarted Asura waits for Yama to resend its assignments.
 Wait for heartbeats and leaders before opening streams. Each pctl home allocates
 its own cluster numbers. Deployments that exchange object IDs must coordinate
 their numbers. See the [deployment guide](docs/en/deployment.md) and the

@@ -41,7 +41,7 @@ async function port(host = '127.0.0.1') {
 function coreArchive() {
   if (process.env.PCTL_BROWSER_PACKAGE) return resolve(process.env.PCTL_BROWSER_PACKAGE);
   const path = join(home,'pain-browser.tar.gz');
-  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:8}));
+  writeFileSync(join(home,'pain-core.json'), JSON.stringify({version:'0.2.0-browser',management_api:9}));
   execFileSync('tar',['-I','gzip -1','-cf',path,'-C',home,'pain-core.json',
     '-C',env.PCTL_CORE_DIR,'yama','asura','oni','sad']);
   return path;
@@ -492,7 +492,7 @@ async function verify(page) {
     // to stderr. Only use it on our disposable loopback worker.
     const dir = join(home,'broken');
     mkdirSync(dir);
-    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:8}));
+    writeFileSync(join(dir,'pain-core.json'), JSON.stringify({version:'test-failure',management_api:9}));
     for (const name of ['yama','asura','oni','sad']) copyFileSync('/bin/ls',join(dir,name));
     const input = execFileSync('tar',['-czf','-','-C',dir,'pain-core.json','yama','asura','oni','sad']);
     const pkg = JSON.parse(execFileSync(binary,['--json','package','import','--name','pain-test.tar.gz'],{env,input})).data;
@@ -947,13 +947,15 @@ async function verify(page) {
     await roleTab('asura').click();
     assert.equal(await search.inputValue(),'snapshot');
     await search.clear();
-    const heartbeat = roleField('asura','pain_common_cluster_heartbeat_interval_ms');
+    await roleTab('yama').click();
+    const heartbeat = roleField('yama','pain_yama_heartbeat_interval_ms');
     await heartbeat.fill('5000');
     await roleTab('oni').click();
     await button('保存配置',modal).click();
     assert(await heartbeat.isVisible());
     await modal.getByText(/心跳间隔必须小于/).waitFor();
     await heartbeat.fill('1000');
+    await roleTab('asura').click();
     await choose(roleField('asura','pain_asura_log_level'),'warn');
     await button('上一步',modal).click();
     assert.equal(await preview.locator('.machine[data-state=ready]:visible').count(),2);
@@ -1096,7 +1098,7 @@ async function verify(page) {
     assert.equal(await row('asura-2').locator('td').count(),3);
     assert.equal(await height('.process-table tbody tr'),40);
     await button('启动参数', row('asura-2')).click();
-    await modal.getByText('--pain_common_cluster_yama_address=' + draft.endpoint).waitFor();
+    await modal.getByText('--pain_asura_cluster_id=' + draft.config.cluster_id).waitFor();
     await button('知道了', modal).click();
     await page.locator('.page-title .menu button').click();
     await option('编辑配置').click();

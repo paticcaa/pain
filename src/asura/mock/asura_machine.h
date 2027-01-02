@@ -10,17 +10,21 @@ namespace pain::asura::mock {
 
 class AsuraMachine {
 public:
-    AsuraMachine(const std::string& data_path,
+    AsuraMachine(uint32_t id,
+                 const std::string& data_path,
                  const std::string& group,
                  const std::string& address,
                  const std::vector<std::string>& peers) :
         _address(address),
-        _partitions(address, data_path, kElectionTimeoutMs) {
-        _partition.set_cluster_id(1);
-        _partition.set_pool_id(1);
-        _partition.set_id(1);
-        _partition.set_group(group);
-        _partition.mutable_peers()->Assign(peers.begin(), peers.end());
+        _partitions(1, id, common::parse_member_endpoint(address).value(), data_path, kElectionTimeoutMs) {
+        _request.set_cluster_id(1);
+        _request.set_asura_id(id);
+        auto* partition = _request.add_assignments();
+        partition->set_cluster_id(1);
+        partition->set_pool_id(1);
+        partition->set_id(1);
+        partition->set_group(group);
+        partition->mutable_peers()->Assign(peers.begin(), peers.end());
     }
 
     Status start(PlacementPolicy* placement) {
@@ -38,25 +42,24 @@ public:
             return status;
         }
 
-        _partitions.assign(_partition);
-        return Status::OK();
+        return _partitions.assign(_request);
     }
 
     bool reports_leader(const braft::PeerId& peer) const {
         if (braft::PeerId(_address) != peer) {
             return false;
         }
-        proto::yama::HeartbeatRequest heartbeat;
+        proto::asura::HeartbeatResponse heartbeat;
         _partitions.report(&heartbeat);
         return std::ranges::any_of(heartbeat.replicas(), [this](const auto& replica) {
-            return replica.partition_id() == _partition.id() && replica.leader();
+            return replica.partition_id() == _request.assignments(0).id() && replica.leader();
         });
     }
 
     void stop() {
         _server.Stop(0);
-        _partitions.stop();
         _server.Join();
+        _partitions.stop();
     }
 
 private:
@@ -64,7 +67,7 @@ private:
 
     std::string _address;
     PartitionManager _partitions;
-    proto::Partition _partition;
+    proto::asura::AssignReplicasRequest _request;
     brpc::Server _server;
 };
 

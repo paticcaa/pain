@@ -51,7 +51,8 @@ Status MockAsura::start() {
 
 Status MockAsura::start(int index) {
     PLOG_INFO(("desc", "start")("index", index));
-    _asura_machine[index] = std::make_unique<AsuraMachine>(_data_paths[index], _group, _node_addrs[index], _node_addrs);
+    _asura_machine[index] =
+        std::make_unique<AsuraMachine>(index + 1, _data_paths[index], _group, _node_addrs[index], _node_addrs);
     return _asura_machine[index]->start(_placement);
 }
 

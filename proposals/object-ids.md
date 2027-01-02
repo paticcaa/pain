@@ -6,7 +6,7 @@
 
 ## 当前实现范围
 
-- [pctl](../pctl/src/store.rs) 在同一管理目录下保存集群号分配进度。不同管理端需要自行协调互认集群的编号。[Yama](../src/yama/topology.cc) 持久化集群、成员、初始化状态、Pool 和分片放置方案。心跳会话随进程重启更新。
+- [pctl](../pctl/src/store.rs) 在同一管理目录下保存集群号分配进度。不同管理端需要自行协调互认集群的编号。[Yama](../src/yama/topology.cc) 持久化集群、成员、初始化状态、Pool 和分片放置方案。Yama 重启后重新探测已注册的节点。
 - [Asura](../src/asura/namespace.cc) 把分片内最后分配的 FileID 和文件记录放在同一次提交中。删除不回退进度。重放、快照恢复和跨 Pool 路由都校验所属编号。拆分、迁移和改名仍属后续设计。
 - [FileID](../src/base/file_id.cc) 和 [ChunkID](../src/base/chunk_id.cc) 使用下述布局编解码。[Oni](../src/oni/bank.cc) 的 `CreateChunk` 接收指定 ID 和目标 `OniID`，校验集群和 Oni 身份，保留已有负载。低层接口可通过 [sad](../src/sad/oni.cc) 验证。现有本地 Store 的记录格式见[集群与 Pool](../docs/cn/cluster-and-pools.md)。
 - [Asura Leader](../src/asura/chunk_allocation.cc) 处理 `NewChunk` 和 `SealAndNewChunk` 时，为三个副本生成各自的 `ChunkID`，连同 PG 版本和有序的副本位置一起写入 Raft。每个位置只记录 `oni_id` 和 `disk_index`。`CheckInChunk` 沿用这份布局。当前由测试注入模拟 PG。Yama 的 PG 管理、盘位授权、写租约及 SDK 数据流仍属目标行为。

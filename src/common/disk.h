@@ -7,13 +7,6 @@
 namespace pain::common {
 using DiskList = google::protobuf::RepeatedPtrField<proto::Disk>;
 
-class DiskHost {
-public:
-    virtual ~DiskHost() = default;
-    virtual Status add(uint32_t cluster_id, uint32_t oni_id, const DiskList& batch, DiskList* result) = 0;
-    virtual void report(DiskList* result) const = 0;
-};
-
 inline bool valid_disk(const proto::Disk& disk) {
     return disk.has_index() && disk.index() <= UINT16_MAX;
 }
