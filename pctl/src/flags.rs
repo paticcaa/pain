@@ -71,15 +71,6 @@ pub fn specs(role: Role) -> Vec<Spec> {
         Spec::choice(level, "info", LEVELS, true),
         Spec::integer(idle, "-1", -1),
     ];
-    if role == Role::Yama {
-        specs.push(Spec::integer("pain_yama_heartbeat_timeout_ms", "5000", 1));
-    } else {
-        specs.push(Spec::integer(
-            "pain_common_cluster_heartbeat_interval_ms",
-            "1000",
-            1,
-        ));
-    }
     match role {
         Role::Asura => specs.extend([
             Spec::integer("pain_asura_raft_election_timeout_ms", "5000", 1),
@@ -92,7 +83,10 @@ pub fn specs(role: Role) -> Vec<Spec> {
             &["memory://", "local://data"],
             false,
         )),
-        Role::Yama => {}
+        Role::Yama => specs.extend([
+            Spec::integer("pain_yama_heartbeat_interval_ms", "1000", 1),
+            Spec::integer("pain_yama_heartbeat_timeout_ms", "5000", 1),
+        ]),
     }
     specs.extend([
         Spec::choice(
@@ -147,20 +141,18 @@ pub fn validate(template: &RoleFlags, overrides: &RoleFlags) -> Result<()> {
     for (&role, values) in template.iter().chain(overrides) {
         validate_values(role, values, false)?;
     }
-    let timeout = resolve(Role::Yama, template, overrides)["pain_yama_heartbeat_timeout_ms"]
+    let yama = resolve(Role::Yama, template, overrides);
+    let timeout = yama["pain_yama_heartbeat_timeout_ms"]
         .parse::<i32>()
         .unwrap();
-    for role in [Role::Asura, Role::Oni] {
-        let interval =
-            resolve(role, template, overrides)["pain_common_cluster_heartbeat_interval_ms"]
-                .parse::<i32>()
-                .unwrap();
-        if interval >= timeout {
-            return Err(Error::Invalid(format!(
-                "{}: pain_common_cluster_heartbeat_interval_ms must be less than pain_yama_heartbeat_timeout_ms",
-                role.binary()
-            )));
-        }
+    let interval = yama["pain_yama_heartbeat_interval_ms"]
+        .parse::<i32>()
+        .unwrap();
+    if interval >= timeout {
+        return Err(Error::Invalid(
+            "pain_yama_heartbeat_interval_ms must be less than pain_yama_heartbeat_timeout_ms"
+                .into(),
+        ));
     }
     Ok(())
 }

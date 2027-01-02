@@ -18,6 +18,8 @@ public:
         _partitions(partitions),
         _placement(placement) {}
     ~AsuraServiceImpl() override = default;
+    ASURA_SERVICE_METHOD(Heartbeat);
+    ASURA_SERVICE_METHOD(AssignReplicas);
     ASURA_SERVICE_METHOD(OpenFile);
     ASURA_SERVICE_METHOD(Mkdir);
     ASURA_SERVICE_METHOD(ReadDir);

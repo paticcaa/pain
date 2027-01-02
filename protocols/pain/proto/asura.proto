@@ -6,6 +6,9 @@ import "pain/proto/common.proto";
 option cc_generic_services = true;
 
 service AsuraService {
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+    rpc AssignReplicas(AssignReplicasRequest) returns (AssignReplicasResponse);
+
     rpc OpenFile(OpenFileRequest) returns (OpenFileResponse);
     rpc Mkdir(MkdirRequest) returns (MkdirResponse);
     rpc ReadDir(ReadDirRequest) returns (ReadDirResponse);
@@ -22,6 +25,29 @@ service AsuraService {
     rpc SealAndNewChunk(SealAndNewChunkRequest)
         returns (SealAndNewChunkResponse);
 }
+
+message HeartbeatRequest {}
+
+message ReplicaReport {
+    uint32 pool_id = 1;
+    uint32 partition_id = 2;
+    bool leader = 3;
+}
+
+message HeartbeatResponse {
+    uint32 cluster_id = 1;
+    uint32 asura_id = 2;
+    repeated ReplicaReport replicas = 3;  // Only running replicas.
+}
+
+message AssignReplicasRequest {
+    uint32 cluster_id = 1;
+    uint32 asura_id = 2;
+    repeated Partition assignments = 3;
+}
+
+// Acceptance queues recovery. Heartbeat reports when a replica is running.
+message AssignReplicasResponse {}
 
 enum OpenMode {
     OPEN_MODE_READ = 0;

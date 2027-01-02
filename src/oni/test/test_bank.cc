@@ -294,6 +294,32 @@ TEST_F(TestBank, RepeatedCreationPreservesDataAndRejectsWrongTarget) {
     EXPECT_EQ(read.to_string(), "payload");
 }
 
+TEST_F(TestBank, HeartbeatReportsIdentityAndLocalInventory) {
+    MemoryDisks disks(1, 1);
+    OniServiceImpl service(*_bank, disks);
+    proto::oni::HeartbeatRequest request;
+    proto::oni::HeartbeatResponse response;
+    brpc::Controller controller;
+    service.Heartbeat(&controller, &request, &response, nullptr);
+    ASSERT_FALSE(controller.Failed());
+    EXPECT_EQ(response.cluster_id(), 1);
+    EXPECT_EQ(response.oni_id(), 1);
+    EXPECT_TRUE(response.disks().empty());
+    proto::oni::AddDiskRequest add;
+    add.set_cluster_id(1);
+    add.set_oni_id(1);
+    add.add_disks()->set_index(2);
+    add.add_disks()->set_index(0);
+    proto::oni::AddDiskResponse added;
+    service.AddDisk(&controller, &add, &added, nullptr);
+    ASSERT_FALSE(controller.Failed());
+    service.Heartbeat(&controller, &request, &response, nullptr);
+    ASSERT_FALSE(controller.Failed());
+    ASSERT_EQ(response.disks_size(), 2);
+    EXPECT_EQ(response.disks(0).index(), 0);
+    EXPECT_EQ(response.disks(1).index(), 2);
+}
+
 TEST_F(TestBank, RejectUnknownWireFormatsBeforeCreatingOrRemovingAReplica) {
     MemoryDisks disks(1, 1);
     OniServiceImpl service(*_bank, disks);

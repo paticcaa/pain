@@ -53,7 +53,7 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 | 20005 | `PAIN_ERR_UNIMPLEMENTED` | 当前版本尚未实现所请求的能力 |
 | 20006 | `PAIN_ERR_UNKNOWN` | 操作失败，现有信息不足以判断错误类别 |
 | 20007 | `PAIN_ERR_ALREADY_EXISTS` | 创建时已有同名对象，如路径已存在、同名 Pool 配置冲突 |
-| 20008 | `PAIN_ERR_PERMISSION_DENIED` | 调用方无权执行操作，如未获准入的节点上报心跳 |
+| 20008 | `PAIN_ERR_PERMISSION_DENIED` | 调用方无权执行操作 |
 | 20009 | `PAIN_ERR_RESOURCE_EXHAUSTED` | 可分配资源耗尽，如磁盘已满、分片 ID 耗尽 |
 | 20010 | `PAIN_ERR_FAILED_PRECONDITION` | 请求合法，但当前条件不允许执行，如故障域不足、向已封存的 Chunk 追加 |
 | 20011 | `PAIN_ERR_STALE` | 请求依赖的身份、版本或路由过期，如 Leader 已切换、PG 成员版本失效 |
@@ -82,6 +82,6 @@ C++ 调用方包含 `<pain/status.h>` 即可使用 `pain::ErrorCode` 和枚举�
 
 新客户端会忽略旧服务端写在响应体里的错误，可能误判为成功。因此服务端和客户端需同步切换。引入[对象 ID](object-ids.md) 后，RPC 消息按新布局重新编号，移除旧 `header` 的字段占位。`errno.proto` 中的业务错误码保持不变。
 
-Yama 客户端通过服务发现访问多个地址时，收到 `PAIN_ERR_NOT_LEADER` 可换副本重试，最终仍未找到 Leader 时将该错误转成 `PAIN_ERR_UNAVAILABLE`。执行期间发生切主可能已提交写入，服务端直接返回 `PAIN_ERR_UNAVAILABLE`。Asura 因 Leader 变更在执行前拒绝请求时，SDK 会刷新路由并重试。心跳收到 `PAIN_ERR_STALE` 时，节点重新核实成员身份。其他上下文的 `PAIN_ERR_STALE` 不能直接作为重试依据。
+Yama 客户端通过服务发现访问多个地址时，收到 `PAIN_ERR_NOT_LEADER` 可换副本重试，最终仍未找到 Leader 时将该错误转成 `PAIN_ERR_UNAVAILABLE`。执行期间发生切主可能已提交写入，服务端直接返回 `PAIN_ERR_UNAVAILABLE`。Asura 因 Leader 变更在执行前拒绝请求时，SDK 会刷新路由并重试。Yama 忽略身份不匹配的心跳响应。`PAIN_ERR_STALE` 不能直接作为重试依据。
 
-`pctl` 与核心包使用管理 API 8。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。
+`pctl` 与核心包使用管理 API 9。`sad` 的 JSON 从 `Status` 生成 `header.status` 和 `header.message`。`pctl` 在构建时从同一份 [`errno.proto`](../protocols/pain/proto/errno.proto) 生成 Rust 枚举，按 `header.status` 判断管理端错误类别，在 `error.status` 保留原始编号，包括未知的 Pain 编号和 RPC 错误。

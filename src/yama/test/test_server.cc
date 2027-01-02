@@ -1,10 +1,14 @@
 #include <braft/util.h>
+#include <brpc/closure_guard.h>
 #include <butil/fd_guard.h>
 #include <butil/files/scoped_temp_dir.h>
 #include <gflags/gflags.h>
 #include <gtest/gtest.h>
 #include <array>
+#include <atomic>
 #include <filesystem>
+#include "pain/proto/asura.pb.h"
+#include "common/cluster/server.h"
 #include "yama/sdk/rpc_client.h"
 #include "yama/server.h"
 
@@ -107,10 +111,37 @@ TEST_F(YamaServerTest, RegistrationSurvivesLeaderLossAndRestart) {
     ASSERT_NE(first, nullptr);
     EXPECT_EQ(first->health(), brpc::HTTP_STATUS_OK);
     ASSERT_EQ(cluster.cluster_id(), 1);
-    ASSERT_FALSE(cluster.session_id().empty());
+    struct Asura : proto::asura::AsuraService {
+        void Heartbeat(google::protobuf::RpcController* controller,
+                       const proto::asura::HeartbeatRequest*,
+                       proto::asura::HeartbeatResponse* response,
+                       google::protobuf::Closure* done) override {
+            brpc::ClosureGuard guard(done);
+            if (!available) {
+                controller->SetFailed("Asura unavailable");
+                return;
+            }
+            response->set_cluster_id(1);
+            response->set_asura_id(1);
+        }
+        std::atomic<bool> available = true;
+    } asura;
+    brpc::Server server;
+    ASSERT_EQ(server.AddService(&asura, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+    ASSERT_TRUE(common::start_server(server, "127.0.0.1:0", -1).ok());
+    auto wait_for_online = [&](Peer* peer) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (peer->describe(&cluster).ok() && cluster.nodes_size() == 1 && cluster.nodes(0).online()) {
+                return true;
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+        return false;
+    };
     RegisterNodeRequest request;
     request.mutable_node()->set_role(ROLE_ASURA);
-    request.mutable_node()->set_endpoint("127.0.0.1:8001");
+    request.mutable_node()->set_endpoint(butil::endpoint2str(server.listen_address()).c_str());
     RegisterNodeResponse registration;
     for (auto& peer : _peers) {
         EXPECT_EQ(peer.health("/health?replica=1"), brpc::HTTP_STATUS_OK);
@@ -134,30 +165,22 @@ TEST_F(YamaServerTest, RegistrationSurvivesLeaderLossAndRestart) {
     EXPECT_LT(controller.retried_count(), static_cast<int>(_peers.size()));
     ASSERT_TRUE(client.rpc(&YamaService::RegisterNode, request, &registration).ok());
     ASSERT_EQ(registration.node().id(), 1);
-    HeartbeatRequest heartbeat;
-    heartbeat.set_cluster_id(cluster.cluster_id());
-    heartbeat.set_session_id(cluster.session_id());
-    *heartbeat.mutable_node() = registration.node();
-    HeartbeatResponse response;
-    ASSERT_TRUE(first->rpc(&YamaService::Heartbeat, heartbeat, &response).ok());
-    ASSERT_TRUE(first->describe(&cluster).ok());
-    ASSERT_EQ(cluster.nodes_size(), 1);
-    EXPECT_TRUE(cluster.nodes(0).online());
+    ASSERT_TRUE(wait_for_online(first));
 
+    // The new leader must establish liveness independently of the old one.
+    asura.available = false;
     first->server.reset();
     auto* second = wait_for_leader(&cluster);
     ASSERT_NE(second, nullptr);
     EXPECT_EQ(second->health(), brpc::HTTP_STATUS_OK);
-    ASSERT_NE(cluster.session_id(), heartbeat.session_id());
     ASSERT_EQ(cluster.nodes_size(), 1);
-    EXPECT_EQ(cluster.nodes(0).node().SerializeAsString(), heartbeat.node().SerializeAsString());
+    EXPECT_EQ(cluster.nodes(0).node().SerializeAsString(), registration.node().SerializeAsString());
     EXPECT_FALSE(cluster.nodes(0).online());
-    EXPECT_EQ(second->rpc(&YamaService::Heartbeat, heartbeat, &response).error_code(), PAIN_ERR_STALE);
-    heartbeat.set_session_id(cluster.session_id());
-    ASSERT_TRUE(second->rpc(&YamaService::Heartbeat, heartbeat, &response).ok());
-    ASSERT_TRUE(second->describe(&cluster).ok());
-    ASSERT_EQ(cluster.nodes_size(), 1);
-    EXPECT_TRUE(cluster.nodes(0).online());
+    EXPECT_EQ(cluster.nodes(0).last_heartbeat_ms(), 0);
+    asura.available = true;
+    ASSERT_TRUE(wait_for_online(second));
+    server.Stop(0);
+    server.Join();
     ASSERT_TRUE(client.rpc(&YamaService::RegisterNode, request, &registration).ok());
     EXPECT_EQ(registration.node().id(), 1);
     request.mutable_node()->set_endpoint("127.0.0.1:8002");

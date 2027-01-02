@@ -1,7 +1,7 @@
 #pragma once
 
 #include "pain/proto/oni.pb.h"
-#include "common/disk.h"
+#include "oni/disks.h"
 
 #define ONI_SERVICE_METHOD(name)                                                                                       \
     void name(::google::protobuf::RpcController* controller,                                                           \
@@ -14,8 +14,9 @@ class Bank;
 
 class OniServiceImpl : public pain::proto::oni::OniService {
 public:
-    OniServiceImpl(Bank& bank, common::DiskHost& disks) : _bank(bank), _disks(disks) {}
+    OniServiceImpl(Bank& bank, MemoryDisks& disks) : _bank(bank), _disks(disks) {}
     ~OniServiceImpl() override = default;
+    ONI_SERVICE_METHOD(Heartbeat);
     ONI_SERVICE_METHOD(AddDisk);
     ONI_SERVICE_METHOD(CreateChunk);
     ONI_SERVICE_METHOD(AppendChunk);
@@ -27,7 +28,7 @@ public:
 
 private:
     Bank& _bank;
-    common::DiskHost& _disks;
+    MemoryDisks& _disks;
 };
 
 } // namespace pain::oni

@@ -84,6 +84,18 @@ Status allocate(PartitionManager& partitions,
 }
 } // namespace
 
+ASURA_SERVICE_METHOD(Heartbeat) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    _partitions.report(response);
+}
+
+ASURA_SERVICE_METHOD(AssignReplicas) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    common::set_rpc_status(cntl, _partitions.assign(*request));
+}
+
 ASURA_SERVICE_METHOD(OpenFile) {
     brpc::ClosureGuard done_guard(done);
     DEFINE_SPAN("asura", span, controller);

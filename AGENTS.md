@@ -9,7 +9,7 @@
 - C++ 和 Protobuf 遵循[代码与命名规范](docs/cn/contributing.md#代码与命名规范)，修改规范时同步[英文版本](docs/en/contributing.md#coding-and-naming-conventions)。
 - 服务名统一使用 Yama、Asura 和 Oni。命令和 JSON 角色值使用小写，protobuf 枚举值使用大写。
 - `pctl` 和 `sad` 的命令名、子命令名和长选项使用小写 kebab-case，缩写视为一个单词，例如 `add-oni`、`add-disk` 和 `--cluster-id`。命令分组用空格分隔，例如 `pctl cluster create`、`sad yama register-node`。
-- 项目定义的 gflags 统一使用 `pain_<模块名>_<参数名>` 格式，例如 `pain_yama_heartbeat_timeout_ms`、`pain_asura_listen_address` 和 `pain_common_cluster_yama_address`。第三方依赖的参数保留原名。修改名称时同步更新启动参数、测试、脚本和文档。
+- 项目定义的 gflags 统一使用 `pain_<模块名>_<参数名>` 格式，例如 `pain_yama_heartbeat_timeout_ms`、`pain_asura_listen_address` 和 `pain_oni_cluster_id`。第三方依赖的参数保留原名。修改名称时同步更新启动参数、测试、脚本和文档。
 
 ## 项目技能
 

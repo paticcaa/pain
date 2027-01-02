@@ -17,7 +17,7 @@ pctl add-disk --cluster dev --oni "$oni_id" --index 0,2,5
 
 `OniID` 在集群内从 1 开始递增分配。`DiskIndex` 是 Oni 内的 16 位固定盘号，0 合法，允许跳号。Yama 持久化节点和登记的盘号。重试同一批次保留原编号。
 
-Yama 与 Oni 分别提供 `AddDisk`。Oni 独立记录本机盘号，无需核对 Yama 授权。每次心跳汇报当前盘号，Yama 核对已登记的集合。例如 Oni 汇报 0、2、5，Yama 只登记了 0 和 2，则返回 `PAIN_ERR_NOT_FOUND` 并指出 5，照常更新 0 和 2。补登记后下一次心跳生效。
+Yama 与 Oni 分别提供 `AddDisk`。Oni 独立记录本机盘号，无需核对 Yama 授权。Yama 主动探测 Oni，核对心跳响应中的盘号。例如 Oni 返回 0、2、5，Yama 只登记了 0 和 2，则在日志中指出 5 未登记，照常更新 0 和 2。补登记后下一次心跳生效。
 
 ## 后续设计（未实现）
 

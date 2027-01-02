@@ -8,6 +8,8 @@
 #include <map>
 #include <mutex>
 #include <vector>
+#include "pain/proto/asura.pb.h"
+#include "pain/proto/oni.pb.h"
 #include "common/cluster/range.h"
 #include "common/disk.h"
 #include "yama/catalog_store.h"
@@ -29,7 +31,11 @@ public:
 
     Status register_node(const proto::yama::Node& node, proto::yama::Node* result = nullptr);
     Status add_disk(const proto::yama::AddDiskRequest& request, proto::yama::Node* result);
-    Status heartbeat(const proto::yama::HeartbeatRequest& request, proto::yama::HeartbeatResponse* response);
+    std::map<std::string, proto::yama::Role> targets();
+    Status observe(const std::string& endpoint,
+                   const proto::asura::HeartbeatResponse& report,
+                   proto::asura::AssignReplicasRequest* missing);
+    Status observe(const std::string& endpoint, const proto::oni::HeartbeatResponse& report);
     void check_heartbeats();
     Status initialize();
     void describe(proto::yama::GetClusterResponse* response);
@@ -55,13 +61,14 @@ private:
         Observation last;
     };
 
+    Member* find_member(const std::string& endpoint, proto::yama::Role role, uint32_t cluster_id, uint32_t id);
+    void refresh(std::unique_lock<bthread::Mutex>& lock, Member& member, Observation current);
     void publish(std::unique_lock<bthread::Mutex>& lock, const std::vector<MemberEvent>& events);
     Status commit(const proto::yama::store::UpdateCatalogRequest& update);
     Status add_disks_locked(uint32_t oni_id, const common::DiskList& disks, proto::yama::Node* result);
     void install_pool(proto::yama::Pool pool);
     void describe_pool(const proto::yama::Pool& plan, Clock::time_point now, proto::yama::Pool* result) const;
 
-    const std::string _session_id;
     const std::chrono::milliseconds _timeout;
     MemberEventSink _emit;
     Now _now;

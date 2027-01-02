@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::BufReader;
 use std::net::SocketAddrV4;
+use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = "pain-core.json";
 pub const BINARIES: [&str; 4] = ["yama", "asura", "oni", "sad"];
-const MANAGEMENT_API: u32 = 8;
+const MANAGEMENT_API: u32 = 9;
 const DISCOVERY: &str = "yama.servers";
 
 pub fn release(dir: &Path) -> Result<Option<Release>> {
@@ -126,7 +127,7 @@ pub fn health_path(role: Role) -> &'static str {
     }
 }
 
-pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
+pub fn args(entry: &Entry, instance: &Instance, node_id: Option<NonZeroU32>) -> Vec<String> {
     let module = instance.role.binary();
     let mut args = vec![
         format!(
@@ -137,23 +138,16 @@ pub fn args(entry: &Entry, instance: &Instance) -> Vec<String> {
             "--pain_base_tracer_otlp_http_exporter_enable={}",
             entry.config.tracing
         ),
+        format!("--pain_{module}_cluster_id={}", entry.config.cluster_id),
     ];
-    if instance.role == Role::Yama {
+    if instance.role == Role::Yama && entry.config.yamas().len() > 1 {
         args.push(format!(
-            "--pain_yama_cluster_id={}",
-            entry.config.cluster_id
+            "--pain_yama_raft_peers={}",
+            entry.config.yama_peers()
         ));
-        if entry.config.yamas().len() > 1 {
-            args.push(format!(
-                "--pain_yama_raft_peers={}",
-                entry.config.yama_peers()
-            ));
-        }
-    } else {
-        args.push(format!(
-            "--pain_common_cluster_yama_address={}",
-            entry.config.yama_address()
-        ));
+    }
+    if let Some(id) = node_id {
+        args.push(format!("--pain_{module}_id={id}"));
     }
     let mut values = flags::resolve(
         instance.role,
@@ -317,22 +311,38 @@ impl Topology {
             .find(|m| m.node.endpoint == endpoint && m.node.role == instance.role)
     }
 
-    pub fn online(&self, entry: &Entry, instance: &Instance) -> bool {
-        instance.role == Role::Yama || self.member(entry, instance).is_some_and(|m| m.online)
-    }
-
-    pub fn joined(&self, entry: &Entry, instance: &Instance) -> bool {
-        let endpoint = entry.config.endpoint(instance);
-        self.online(entry, instance)
-            && (instance.role != Role::Asura
-                || self.pools.iter().flat_map(|p| &p.partitions).all(|part| {
-                    !part.peers.contains(&endpoint) || part.active_peers.contains(&endpoint)
-                }))
+    pub fn joined(
+        &self,
+        entry: &Entry,
+        instance: &Instance,
+        previous: Option<&Membership>,
+    ) -> bool {
+        if instance.role == Role::Yama {
+            return true;
+        }
+        let Some(member) = self.member(entry, instance) else {
+            return false;
+        };
+        // On a fast restart the previous process's heartbeat may still be valid.
+        if !member.online
+            || previous.is_some_and(|old| old.last_heartbeat_ms == member.last_heartbeat_ms)
+        {
+            return false;
+        }
+        let endpoint = member.node.endpoint;
+        instance.role != Role::Asura
+            || self.pools.iter().flat_map(|p| &p.partitions).all(|part| {
+                !part.peers.contains(&endpoint) || part.active_peers.contains(&endpoint)
+            })
     }
 
     pub fn ready(&self, entry: &Entry) -> bool {
         self.initialized
-            && entry.config.instances.iter().all(|i| self.joined(entry, i))
+            && entry
+                .config
+                .instances
+                .iter()
+                .all(|i| self.joined(entry, i, None))
             && self.pools.iter().all(|p| p.ready)
     }
 }
@@ -353,25 +363,26 @@ fn has_leader(entry: &Entry) -> bool {
         .any(|i| crate::process::healthy(entry.config.endpoint(i)))
 }
 
-pub fn publish(entry: &Entry) -> Result<()> {
+pub fn publish(entry: &Entry) -> Result<Topology> {
     wait("Yama leader", || Ok(has_leader(entry)), |ready| *ready)?;
-    topology(entry)?;
+    let snapshot = topology(entry)?;
     let servers: String = entry
         .config
         .yamas()
         .iter()
         .map(|i| format!("{}\n", entry.config.endpoint(i)))
         .collect();
-    crate::store::atomic_write(&entry.dir.join(DISCOVERY), servers.as_bytes(), 0o600)
+    crate::store::atomic_write(&entry.dir.join(DISCOVERY), servers.as_bytes(), 0o600)?;
+    Ok(snapshot)
 }
 
-pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
+pub fn register_member(entry: &Entry, instance: &Instance) -> Result<NonZeroU32> {
     if instance.role == Role::Yama {
         return Err(Error::Invalid(
             "Only Asura and Oni can be registered".into(),
         ));
     }
-    yama(
+    let mut registration = yama(
         entry,
         &[
             "register-node",
@@ -381,7 +392,14 @@ pub fn register_member(entry: &Entry, instance: &Instance) -> Result<()> {
             &entry.config.endpoint(instance).to_string(),
         ],
     )?;
-    Ok(())
+    let node: Node = serde_json::from_value(registration["node"].take())?;
+    if node.role != instance.role || node.endpoint != entry.config.endpoint(instance) {
+        return Err(Error::Conflict(format!(
+            "Unexpected registration for {}",
+            instance.id
+        )));
+    }
+    NonZeroU32::new(node.id).ok_or_else(|| Error::Failed("Yama returned a zero node ID".into()))
 }
 
 pub fn add_oni(

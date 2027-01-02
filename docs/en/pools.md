@@ -68,7 +68,7 @@ ID       RANGE                    LEADER                  ACTIVE   PEERS
 <summary>If creation times out or the pool stays pending</summary>
 
 1. Check `pctl pool list --cluster dev` first. Repeating creation with the same name and configuration reuses the pool. Changing the replica count or split keys for that name causes a conflict.
-2. Run `pctl cluster show dev` to check Asura processes and heartbeats. In `pctl --json pool show streams --cluster dev`, compare `peers` with `active_peers` in `data.partitions` and look for missing `leader` values.
+2. Run `pctl cluster show dev` to check Asura processes and heartbeats. The Yama leader must be able to probe each Asura and send it missing replicas. In `pctl --json pool show streams --cluster dev`, compare `peers` with `active_peers` in `data.partitions` and look for missing `leader` values.
 3. Inspect logs for the affected instance, for example with `pctl instance logs asura-1 --cluster dev --tail 80`. After recovery, check again for `data.ready` to become `true`.
 
 </details>

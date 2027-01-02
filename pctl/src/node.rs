@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Seek;
 use std::net::SocketAddrV4;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -29,6 +30,7 @@ pub enum Operation {
         id: String,
         revision: i64,
         bootstrap: bool,
+        node_id: Option<NonZeroU32>,
     },
     Stop {
         id: String,
@@ -431,6 +433,7 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
             id,
             revision,
             bootstrap,
+            node_id,
         } => {
             if entry.config.revision != revision {
                 return Err(Error::Conflict(
@@ -438,7 +441,7 @@ pub fn run(store: &Store, machine_id: &str, key: &str, op: Operation) -> Result<
                 ));
             }
             core::check_release(&entry.bin())?;
-            lifecycle::start_local(&entry, instance(&id)?, bootstrap)?;
+            lifecycle::start_local(&entry, instance(&id)?, bootstrap, node_id)?;
         }
         Operation::Stop { id } => lifecycle::stop_local(&entry, instance(&id)?)?,
         Operation::Flags { id, change } => {

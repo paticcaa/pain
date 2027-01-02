@@ -7,7 +7,7 @@ description: Deploy and scale with Rinne or pctl.
 
 Use Rinne, the standalone web console, to manage Linux clusters. The diagram shows the default single-host setup. For a local CLI deployment, follow the [quickstart](quickstart.md).
 
-![One Yama, three Asura instances and one Oni on a single host. Asura and Oni send heartbeats to Yama.](../images/cluster-topology.svg)
+![One Yama, three Asura instances and one Oni on a single host. Yama probes each Asura and Oni instance.](../images/cluster-topology.svg)
 
 ## Start Rinne
 
@@ -71,9 +71,9 @@ Use `pctl web status` to find the console and `pctl web stop` to stop it. Stoppi
 
 ## Select a package
 
-Use matching pctl and core packages (management API 8). Upgrade Yama, Asura, Oni, sad and SDK clients together. Older servers report errors in the response body. A new client checks only the RPC controller and can mistake an old server's failure for success.
+Use matching pctl and core packages (management API 9). The member startup flags and heartbeat RPCs have changed. Upgrade pctl, Yama, Asura, Oni, sad and SDK clients together.
 
-Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values match the executable names and the `--role` choices for `sad yama register-node`. Pass the Yama endpoint to Asura and Oni with `--pain_common_cluster_yama_address`.
+Both `sad` and `pctl --json` use `asura` and `oni` in `node.role`. These values match the executable names and the `--role` choices for `sad yama register-node`. See [member startup and probing](#register-and-probe-members) for the required IDs.
 
 The JSON output from `sad` provides the numeric code in `header.status` and diagnostics in `header.message`. When pctl forwards a core failure, `pctl --json` retains the original number in `error.status` and maps it to a management error category in `error.code`. See [SDK error handling](sdk/index.md#error-handling) for retry rules.
 
@@ -209,6 +209,21 @@ dev                      running        7/7          127.0.0.1:8201
 
 Use `pctl --json cluster show dev` to check the new heartbeats and confirm the cluster ID is unchanged. Existing partitions stay where they are. New pools can use the added instances.
 
+## Register and probe members
+
+For an external member, run `sad yama register-node` with `--role asura` or `--role oni` and its listening address. Use the cluster ID and the returned `node.id` at startup. Both must be nonzero. The two roles have separate ID sequences.
+
+| Service | Required identity flags |
+| --- | --- |
+| Asura | `--pain_asura_cluster_id`, `--pain_asura_id` |
+| Oni | `--pain_oni_cluster_id`, `--pain_oni_id` |
+
+For managed members, pctl saves the assigned ID in `node-id.json` in each instance directory on its host. The suffix in a name such as `oni-2` can differ from that ID. Neither service needs the Yama address. SDK clients can still use the manager’s `yama.servers` file or a discovery URI.
+
+Each Yama replica must be able to reach every registered endpoint. By default the leader calls `Heartbeat` every 1000 ms and marks a member offline after 5000 ms without a valid response. Set `--pain_yama_heartbeat_interval_ms` and `--pain_yama_heartbeat_timeout_ms` on Yama. The interval must be positive and shorter than the timeout.
+
+A successful `/health` check means the local service is running. Check `membership.online` for Yama’s view. A managed member with a saved ID can start while Yama is down. A restarted Asura waits for Yama to call `AssignReplicas` before it can recover its groups. Yama counts only running replicas in subsequent heartbeat responses.
+
 ## Register an Oni instance and add disks
 
 Register an external Oni instance with optional initial disk numbers. Set `oni_id` to the returned `data.node.id` and start Oni before running `add-disk`. For an existing Oni instance, look up its ID with `cluster show` and skip the first command.
@@ -237,7 +252,7 @@ Pass the numeric ID from `node.id` to `pctl add-disk --oni` and to `sad` command
 
 Disk numbers range from 0 to 65535 within each Oni instance. Duplicates are harmless. An invalid number rejects the batch. pctl first registers the numbers on Yama and then calls Oni if online. The response contains Yama's `node.disks` and Oni's `local_disks` (null if offline).
 
-Oni currently tracks numbers in memory. Retry `add-disk` after restarting it. No device is opened or formatted. Yama keeps the registered numbers across restarts. It returns `PAIN_ERR_NOT_FOUND` for unregistered disks while accepting known disks in the same heartbeat. Check `registered` and `reported` with `cluster show`.
+Oni currently tracks numbers in memory. Retry `add-disk` after restarting it. No device is opened or formatted. Yama keeps the registered numbers across restarts. Yama logs unregistered disk numbers while accepting known disks in the same response. Check `registered` and `reported` with `cluster show`.
 
 ## Inspect a deployment
 

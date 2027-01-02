@@ -2,10 +2,11 @@
 #include <gflags/gflags.h>
 #include "asura/asura_service_impl.h"
 #include "asura/rsm.h"
-#include "common/cluster/heartbeat.h"
 #include "common/cluster/server.h"
 
 DEFINE_string(pain_asura_listen_address, "127.0.0.1:8001", "Asura listen address");
+DEFINE_uint32(pain_asura_cluster_id, 0, "Cluster ID");
+DEFINE_uint32(pain_asura_id, 0, "Registered Asura ID");
 DEFINE_string(pain_asura_data_path, "./data", "Partition data directory");
 DEFINE_int32(pain_asura_raft_election_timeout_ms, 5000, "Raft election timeout in milliseconds");
 DEFINE_int32(pain_asura_idle_timeout_s, -1, "Idle connection timeout in seconds (-1 disables it)");
@@ -17,14 +18,20 @@ int main(int argc, char* argv[]) {
 
     pain::common::ServerRuntime runtime("asura", FLAGS_pain_asura_log_level);
 
-    pain::asura::PartitionManager partitions(
-        FLAGS_pain_asura_listen_address, FLAGS_pain_asura_data_path, FLAGS_pain_asura_raft_election_timeout_ms);
-    pain::common::Heartbeat heartbeat;
-    auto status = heartbeat.configure(pain::proto::yama::ROLE_ASURA, FLAGS_pain_asura_listen_address, &partitions);
-    if (!status.ok()) {
-        LOG(ERROR) << status;
+    if (FLAGS_pain_asura_cluster_id == 0 || FLAGS_pain_asura_id == 0) {
+        LOG(ERROR) << "Nonzero cluster and Asura IDs are required";
         return 1;
     }
+    const auto endpoint = pain::common::parse_member_endpoint(FLAGS_pain_asura_listen_address);
+    if (!endpoint) {
+        LOG(ERROR) << "Invalid Asura address: " << FLAGS_pain_asura_listen_address;
+        return 1;
+    }
+    pain::asura::PartitionManager partitions(FLAGS_pain_asura_cluster_id,
+                                             FLAGS_pain_asura_id,
+                                             *endpoint,
+                                             FLAGS_pain_asura_data_path,
+                                             FLAGS_pain_asura_raft_election_timeout_ms);
     pain::asura::AsuraServiceImpl asura_service_impl(partitions);
     brpc::Server server;
 
@@ -38,10 +45,11 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    status = heartbeat.run(server, FLAGS_pain_asura_idle_timeout_s);
+    auto status = pain::common::start_server(server, FLAGS_pain_asura_listen_address, FLAGS_pain_asura_idle_timeout_s);
     if (!status.ok()) {
-        LOG(ERROR) << "Cannot join cluster: " << status;
+        LOG(ERROR) << status;
         return 1;
     }
+    server.RunUntilAskedToQuit();
     return 0;
 }

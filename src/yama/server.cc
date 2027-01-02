@@ -1,13 +1,12 @@
 #include "yama/server.h"
 
 #include <gflags/gflags.h>
-#include <algorithm>
-#include <condition_variable>
 #include <filesystem>
 #include <ranges>
 #include "common/cluster/server.h"
 #include "common/rocksdb_store.h"
 #include "common/rsm/bridge.h"
+#include "yama/heartbeat.h"
 #include "yama/yama.h"
 #include "yama/yama_service_impl.h"
 
@@ -21,24 +20,22 @@ using namespace std::chrono_literals;
 using namespace proto::yama::store;
 namespace fs = std::filesystem;
 
-bool parse_peer(const std::string& text, butil::EndPoint* address) {
-    return butil::str2endpoint(text.c_str(), address) == 0 && address->port > 0 && address->ip != butil::IP_ANY &&
-           text == butil::endpoint2str(*address).c_str();
-}
-
 Status configure(const YamaServer::Options& options, butil::EndPoint* address, braft::NodeOptions* raft) {
     if (!braft::FLAGS_raft_enable_leader_lease) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Yama requires Raft leader leases on every peer");
     }
-    if (options.cluster_id == 0 || options.data_path.empty() || options.heartbeat_timeout <= 0ms ||
-        !parse_peer(options.listen_address, address)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid cluster ID, directory, heartbeat timeout or Yama address");
+    if (options.heartbeat_interval <= 0ms || options.heartbeat_interval >= options.heartbeat_timeout) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Heartbeat interval must be positive and less than the timeout");
     }
+    const auto local = common::parse_member_endpoint(options.listen_address);
+    if (options.cluster_id == 0 || options.data_path.empty() || !local) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid cluster ID, directory or Yama address");
+    }
+    *address = *local;
     const auto& peers = options.peers.empty() ? options.listen_address : options.peers;
     for (auto part : std::views::split(peers, ',')) {
-        butil::EndPoint peer;
-        if (!parse_peer(std::string(part.begin(), part.end()), &peer) ||
-            !raft->initial_conf.add_peer(braft::PeerId(peer))) {
+        const auto peer = common::parse_member_endpoint(std::string(part.begin(), part.end()));
+        if (!peer || !raft->initial_conf.add_peer(braft::PeerId(*peer))) {
             return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid or duplicate Yama peer");
         }
     }
@@ -131,7 +128,7 @@ private:
 } // namespace
 
 YamaServer::~YamaServer() {
-    _monitor.request_stop();
+    _monitor = {};
     if (_server.IsRunning()) {
         _server.Stop(0);
     }
@@ -170,9 +167,10 @@ Status YamaServer::start(const Options& options, MemberEventSink emit) {
     raft.raft_meta_uri = "local://" + (base / "raft_meta").string();
     raft.snapshot_uri = "local://" + (base / "snapshot").string();
     boost::intrusive_ptr<Replica> replica = new Replica(address, group, raft, yama, options, std::move(emit));
-    auto service = std::make_unique<YamaServiceImpl>([replica] {
+    auto leader = [replica] {
         return replica->leader();
-    });
+    };
+    auto service = std::make_unique<YamaServiceImpl>(leader);
     if (braft::add_service(&_server, address) != 0 ||
         _server.AddService(service.get(), brpc::SERVER_OWNS_SERVICE) != 0) {
         return Status(PAIN_ERR_INTERNAL, "Cannot register Yama RPC services");
@@ -187,19 +185,7 @@ Status YamaServer::start(const Options& options, MemberEventSink emit) {
         return status;
     }
 
-    _monitor = std::jthread([replica, interval = std::min(options.heartbeat_timeout, 250ms)](std::stop_token stop) {
-        std::mutex mutex;
-        std::unique_lock lock(mutex);
-        std::condition_variable_any cv;
-        while (!stop.stop_requested()) {
-            cv.wait_for(lock, stop, interval, [] {
-                return false;
-            });
-            if (auto topology = replica->leader(); topology && !stop.stop_requested()) {
-                topology->check_heartbeats();
-            }
-        }
-    });
+    _monitor = start_heartbeats(std::move(leader), options.heartbeat_interval);
     return Status::OK();
 }
 

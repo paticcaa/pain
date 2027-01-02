@@ -36,6 +36,12 @@ void with_chunk(Bank& bank, brpc::Controller* controller, const proto::ChunkID& 
 
 } // namespace
 
+ONI_SERVICE_METHOD(Heartbeat) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN(span, controller);
+    _disks.report(response);
+}
+
 ONI_SERVICE_METHOD(AddDisk) {
     DEFINE_SPAN(span, controller);
     brpc::ClosureGuard done_guard(done);

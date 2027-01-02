@@ -215,7 +215,11 @@ fn yama_replicas_share_one_peer_list_and_copy_with_fresh_ports() {
                 assert_eq!(row["id"], format!("yama-{}", index + 1));
                 format!("--pain_yama_raft_peers={peers}")
             } else {
-                format!("--pain_common_cluster_yama_address=list://{peers}")
+                let role = row["role"].as_str().unwrap();
+                format!(
+                    "--pain_{role}_cluster_id={}",
+                    config["config"]["cluster_id"]
+                )
             };
             assert!(row["args"].as_array().unwrap().contains(&json!(flag)));
         }
@@ -737,7 +741,7 @@ fn instance_logs_only_expose_permitted_files() {
 #[test]
 fn role_flags_resolve_once_and_survive_edit_and_copy_without_a_core() {
     let cat = Catalog::new();
-    let template = r#"{"asura":{"pain_asura_log_level":"warn","pain_asura_raft_snapshot_interval_s":"60"},"oni":{"pain_common_cluster_heartbeat_interval_ms":"700"}}"#;
+    let template = r#"{"asura":{"pain_asura_log_level":"warn","pain_asura_raft_snapshot_interval_s":"60"},"yama":{"pain_yama_heartbeat_interval_ms":"700"}}"#;
     let saved = cat.ok(&[
         "template",
         "create",
@@ -778,14 +782,27 @@ fn role_flags_resolve_once_and_survive_edit_and_copy_without_a_core() {
                 args.iter()
                     .all(|s| names.insert(s.split_once('=').unwrap().0))
             );
-            match row["role"].as_str().unwrap() {
+            let role = row["role"].as_str().unwrap();
+            let cluster_id = &cluster["config"]["cluster_id"];
+            assert!(args.contains(&format!("--pain_{role}_cluster_id={cluster_id}").as_str()));
+            if role != "yama" {
+                assert!(
+                    !args
+                        .iter()
+                        .any(|a| a.contains("heartbeat") || a.contains("yama_address"))
+                );
+            }
+            match role {
                 "asura" => {
                     assert!(args.contains(&"--pain_asura_log_level=debug"));
                     assert!(args.contains(&"--pain_asura_raft_snapshot_interval_s=60"));
-                    assert!(args.contains(&"--pain_common_cluster_heartbeat_interval_ms=1000"));
                 }
-                "oni" => assert!(args.contains(&"--pain_common_cluster_heartbeat_interval_ms=700")),
-                "yama" => assert!(args.contains(&"--pain_yama_log_level=error")),
+                "oni" => assert!(args.contains(&"--pain_oni_store=memory://")),
+                "yama" => {
+                    assert!(args.contains(&"--pain_yama_log_level=error"));
+                    assert!(args.contains(&"--pain_yama_heartbeat_interval_ms=700"));
+                    assert!(args.contains(&"--pain_yama_heartbeat_timeout_ms=5000"));
+                }
                 other => panic!("unknown role {other}"),
             }
         }
@@ -820,12 +837,14 @@ fn invalid_flags_never_replace_a_draft_or_create_a_template() {
         r#"{"asura":{"pain_oni_log_level":"info"}}"#,
         r#"{"asura":{"pain_asura_listen_address":"127.0.0.1:9999"}}"#,
         r#"{"asura":{"pain_asura_data_path":"/tmp/shared"}}"#,
-        r#"{"oni":{"pain_common_cluster_yama_address":"127.0.0.1:8201"}}"#,
+        r#"{"oni":{"pain_oni_id":"1"}}"#,
+        r#"{"asura":{"pain_asura_cluster_id":"2"}}"#,
         r#"{"oni":{"pain_oni_store":"local://../outside"}}"#,
         r#"{"yama":{"flagfile":"/tmp/flags"}}"#,
         r#"{"yama":{"pain_yama_log_level":"verbose"}}"#,
         r#"{"yama":{"pain_yama_heartbeat_timeout_ms":"1000"}}"#,
-        r#"{"asura":{"pain_common_cluster_heartbeat_interval_ms":"0"}}"#,
+        r#"{"yama":{"pain_yama_heartbeat_interval_ms":"0"}}"#,
+        r#"{"asura":{"pain_yama_heartbeat_interval_ms":"500"}}"#,
         r#"{"asura":{"pain_asura_raft_disable_cli":"yes"}}"#,
         r#"{"asura":{"pain_asura_raft_election_timeout_ms":"010"}}"#,
         r#"{"oni":{"pain_oni_idle_timeout_s":"-2"}}"#,

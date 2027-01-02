@@ -1,11 +1,12 @@
 use crate::core;
 use crate::error::{Error, Impact, Result, confirm};
 use crate::model::{Health, Instance, Layout, Role, Status};
-use crate::store::{Entry, Phase, Store, available, lock};
+use crate::store::{Entry, Phase, Store, available, ensure_directory, lock, read_json, write_json};
 use crate::{events, machine, node, process};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;
+use std::num::NonZeroU32;
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,14 +39,36 @@ fn inactive(entry: &Entry, instance: &Instance) -> Status {
         uptime_seconds: None,
         error: None,
         directory: Default::default(),
-        args: core::args(entry, instance),
+        args: core::args(entry, instance, None),
     }
+}
+
+// A managed name such as oni-2 is not a node ID. External registrations
+// share the same sequence. Keep the assigned ID with the instance on its host.
+fn node_id(entry: &Entry, instance: &Instance) -> Result<Option<NonZeroU32>> {
+    if instance.role == Role::Yama {
+        return Ok(None);
+    }
+    let path = entry.work(instance).join("node-id.json");
+    if path.is_symlink() {
+        return Err(Error::Invalid("Unexpected node ID file link".into()));
+    }
+    read_json(&path)
 }
 
 pub(crate) fn local_status(entry: &Entry, instance: &Instance) -> Status {
     let dir = entry.work(instance);
     let mut result = inactive(entry, instance);
     result.directory = dir.clone();
+    match node_id(entry, instance) {
+        Ok(Some(id)) => result.args = core::args(entry, instance, Some(id)),
+        Ok(None) => {}
+        Err(error) => {
+            // A damaged startup file must not hide a running process or prevent a stop.
+            result.args.clear();
+            result.error = Some(error.to_string());
+        }
+    }
     match process::inspect(&dir, &entry.bin().join(instance.role.binary())) {
         Ok(Some(task)) => {
             result.pid = Some(task.pid);
@@ -234,9 +257,26 @@ pub fn view(store: &Store, entry: &Entry, details: bool) -> Result<Value> {
     Ok(data)
 }
 
-pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Result<()> {
+pub(crate) fn start_local(
+    entry: &Entry,
+    i: &Instance,
+    bootstrap: bool,
+    registered: Option<NonZeroU32>,
+) -> Result<()> {
     let dir = entry.work(i);
     let binary = entry.bin().join(i.role.binary());
+    let saved = node_id(entry, i)?;
+    if let Some(id) = registered {
+        if i.role == Role::Yama || saved.is_some_and(|old| old != id) {
+            return Err(Error::Conflict(format!("Unexpected node ID for {}", i.id)));
+        }
+        if saved.is_none() {
+            ensure_directory(&dir)?;
+            write_json(&dir.join("node-id.json"), &id)?;
+        }
+    } else if i.role != Role::Yama && saved.is_none() {
+        return Err(Error::Conflict(format!("Start Yama to register {}", i.id)));
+    }
     let wait = || {
         process::wait_healthy(
             &dir,
@@ -253,7 +293,7 @@ pub(crate) fn start_local(entry: &Entry, i: &Instance, bootstrap: bool) -> Resul
             )));
         }
         let mut command = Command::new(&binary);
-        command.args(core::args(entry, i));
+        command.args(core::args(entry, i, registered.or(saved)));
         if i.role == Role::Yama
             && let Some(endpoint) = events::otlp::endpoint(entry.home())
         {
@@ -418,19 +458,23 @@ impl Operation<'_> {
         result
     }
 
-    fn transition(&mut self, i: &Instance, starting: bool) -> Result<()> {
+    fn start(&mut self, i: &Instance, node_id: Option<NonZeroU32>) -> Result<()> {
         let entry = self.entry;
-        let id = i.id.clone();
-        let op = if starting {
-            node::Operation::Start {
-                id,
-                revision: entry.config.revision,
-                bootstrap: entry.phase != Phase::Installed && i.role == Role::Yama,
-            }
-        } else {
-            node::Operation::Stop { id }
+        let op = node::Operation::Start {
+            id: i.id.clone(),
+            revision: entry.config.revision,
+            bootstrap: entry.phase != Phase::Installed && i.role == Role::Yama,
+            node_id,
         };
-        self.step(if starting { "start" } else { "stop" }, Some(&i.id), || {
+        self.step("start", Some(&i.id), || {
+            node::call(entry, i.machine, op).map(|_| ())
+        })
+    }
+
+    fn stop(&mut self, i: &Instance) -> Result<()> {
+        let entry = self.entry;
+        let op = node::Operation::Stop { id: i.id.clone() };
+        self.step("stop", Some(&i.id), || {
             node::call(entry, i.machine, op).map(|_| ())
         })
     }
@@ -475,16 +519,16 @@ impl Operation<'_> {
         self.step("distribute", None, || node::distribute(entry, instances))
     }
 
-    fn start_members(&mut self, register: &[Instance], start: &[Instance]) -> Result<()> {
+    fn start_members(&mut self, members: &[Instance]) -> Result<()> {
         let entry = self.entry;
-        self.step("register", None, || {
-            for i in register {
-                core::register_member(entry, i)?;
-            }
-            Ok(())
+        let ids = self.step("register", None, || {
+            members
+                .iter()
+                .map(|i| core::register_member(entry, i))
+                .collect::<Result<Vec<_>>>()
         })?;
-        for i in start {
-            self.transition(i, true)?;
+        for (i, id) in members.iter().zip(ids) {
+            self.start(i, Some(id))?;
         }
         Ok(())
     }
@@ -492,29 +536,36 @@ impl Operation<'_> {
     fn start_instances(&mut self, target: Option<&Instance>) -> Result<()> {
         let entry = self.entry;
         let yamas = entry.config.yamas();
-        if let Some(i) = target.filter(|i| i.role != Role::Yama) {
-            let member = std::slice::from_ref(i);
-            self.start_members(member, member)?;
+        let previous = if let Some(i) = target.filter(|i| i.role != Role::Yama) {
+            if !statuses(entry, yamas).iter().any(serving_yama) {
+                // The daemon can restart a registered member using its saved ID.
+                return self.start(i, None);
+            }
+            let previous = core::topology(entry)?;
+            self.start_members(std::slice::from_ref(i))?;
+            previous
         } else {
             for yama in target.map_or(yamas, std::slice::from_ref) {
-                self.transition(yama, true)?;
+                self.start(yama, None)?;
             }
             // Allow a stopped group to recover one replica at a time.
             if target.is_some() && !has_yama_quorum(entry, &statuses(entry, yamas), None) {
                 return Ok(());
             }
-            self.step("publish", None, || core::publish(entry))?;
+            let previous = self.step("publish", None, || core::publish(entry))?;
             if target.is_none() {
                 // Registration is idempotent, including recovery after partial deployment.
-                let members = &entry.config.instances[yamas.len()..];
-                self.start_members(members, members)?;
+                self.start_members(&entry.config.instances[yamas.len()..])?;
             }
-        }
+            previous
+        };
         let all_active = self.step("heartbeats", None, || {
             let states = statuses(entry, &entry.config.instances);
             let active: Vec<_> = states.iter().filter(|s| s.pid.is_some()).collect();
             core::wait_for(entry, "member heartbeats", |t| {
-                active.iter().all(|s| t.joined(entry, &s.instance))
+                active
+                    .iter()
+                    .all(|s| t.joined(entry, &s.instance, previous.member(entry, &s.instance)))
             })?;
             Ok(active.len() == states.len())
         })?;
@@ -582,11 +633,8 @@ pub fn run(
     if previous.is_some_and(|op| op.status == "interrupted") {
         recheck(&entry)?;
     }
-    if let Some(i) = target.filter(|_| matches!(action, Action::Start | Action::Restart)) {
+    if target.is_some() && matches!(action, Action::Start | Action::Restart) {
         core::check_release(&entry.bin())?;
-        if i.role != Role::Yama {
-            require_yama(&entry)?;
-        }
     }
     if matches!(action, Action::Stop | Action::Restart) {
         let states = statuses(&entry, &entry.config.instances);
@@ -625,14 +673,14 @@ pub fn run(
                 op.distribute(std::slice::from_ref(i))?;
             }
             if matches!(action, Action::Stop | Action::Restart) {
-                op.transition(i, false)?;
+                op.stop(i)?;
             }
             if action != Action::Stop {
                 op.start_instances(Some(i))?;
             }
         } else {
             for i in entry.config.instances.iter().rev() {
-                op.transition(i, false)?;
+                op.stop(i)?;
             }
         }
         Ok(())
@@ -668,10 +716,10 @@ pub fn scale(
     perform(store, &entry, Action::Scale, None, |op| {
         op.step("targets", None, || store.refresh_targets())?;
         op.distribute(&added)?;
-        op.start_members(&added, &added)?;
+        op.start_members(&added)?;
         op.step("heartbeats", None, || {
             core::wait_for(&entry, "new member heartbeats", |t| {
-                t.cluster_id == topology.cluster_id && added.iter().all(|i| t.joined(&entry, i))
+                added.iter().all(|i| t.joined(&entry, i, None))
             })
         })
     })?;

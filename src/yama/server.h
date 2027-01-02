@@ -11,6 +11,7 @@ namespace pain::yama {
 // One process hosts one catalog group on the same port as the business RPCs.
 class YamaServer {
 public:
+    static constexpr int kDefaultHeartbeatIntervalMs = 1000;
     static constexpr int kDefaultHeartbeatTimeoutMs = 5000;
 
     struct Options {
@@ -20,6 +21,7 @@ public:
         std::string data_path;
         bool create_if_missing = false;
         int idle_timeout_s = -1;
+        std::chrono::milliseconds heartbeat_interval{kDefaultHeartbeatIntervalMs};
         std::chrono::milliseconds heartbeat_timeout{kDefaultHeartbeatTimeoutMs};
     };
 

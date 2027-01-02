@@ -1,9 +1,7 @@
 add_target(pain_cluster
     ALIAS pain::cluster
     FILES cluster/*.cc
-    LINKS
-        PUBLIC pain::base pain::proto
-        PRIVATE pain::yama_sdk
+    LINKS PUBLIC pain::base pain::proto
 )
 
 add_target(pain_store
