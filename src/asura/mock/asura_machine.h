@@ -23,8 +23,8 @@ public:
         _partition.mutable_peers()->Assign(peers.begin(), peers.end());
     }
 
-    Status start() {
-        auto asura_service_impl = new pain::asura::AsuraServiceImpl(_partitions);
+    Status start(PlacementPolicy* placement) {
+        auto asura_service_impl = new pain::asura::AsuraServiceImpl(_partitions, placement);
         if (_server.AddService(asura_service_impl, brpc::SERVER_OWNS_SERVICE) != 0) {
             return Status(EINVAL, "Fail to add service");
         }

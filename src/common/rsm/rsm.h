@@ -20,6 +20,9 @@ public:
     int start();
 
     bool is_leader() const;
+    int64_t leader_term() const {
+        return _leader_term.load(butil::memory_order_acquire);
+    }
     bool has_leader_lease() const;
 
     void shutdown();

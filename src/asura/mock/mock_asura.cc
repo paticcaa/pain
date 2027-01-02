@@ -10,7 +10,8 @@
 
 namespace pain::asura::mock {
 
-MockAsura::MockAsura() :
+MockAsura::MockAsura(PlacementPolicy* placement) :
+    _placement(placement),
     _group("1-1-1"),
     _data_path("/tmp/asura_mock_data_XXXXXX"),
     _node_addrs({"127.0.0.1:8200", "127.0.0.1:8201", "127.0.0.1:8202"}),
@@ -51,7 +52,7 @@ Status MockAsura::start() {
 Status MockAsura::start(int index) {
     PLOG_INFO(("desc", "start")("index", index));
     _asura_machine[index] = std::make_unique<AsuraMachine>(_data_paths[index], _group, _node_addrs[index], _node_addrs);
-    return _asura_machine[index]->start();
+    return _asura_machine[index]->start(_placement);
 }
 
 void MockAsura::stop(int index) {

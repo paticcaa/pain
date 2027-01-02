@@ -24,13 +24,14 @@ message Disk {
 }
 
 message Location {
-    string uri = 1;
+    uint32 oni_id = 1;
+    uint32 disk_index = 2;  // Disk number within this Oni, starting at 0.
 }
 
 enum ChunkState {
     CHUNK_STATE_NONE = 0;
-    CHUNK_STATE_INIT = 1;
-    CHUNK_STATE_CHECKIN = 2;
+    CHUNK_STATE_INIT = 1;  // Allocated, awaiting replica confirmation.
+    CHUNK_STATE_OPEN = 2;  // CheckInChunk committed. The writer may append.
     CHUNK_STATE_SEALED = 3;
 };
 
@@ -53,9 +54,10 @@ message ChunkConfig {
 
 message ChunkInfo {
     uint32 pg_id = 1;
+    uint64 pg_epoch = 9;
     uint64 index = 2;   // chunk index
     uint64 offset = 3;  // offset in file
-    uint64 length = 4;  // length of chunk
+    uint64 length = 4;  // Final byte length once sealed.
     ChunkState state = 5;
     ChunkType type = 6;
     ChunkConfig config = 7;
@@ -72,7 +74,7 @@ enum FileType {
 message FileInfo {
     FileID file_id = 1;
     FileType type = 2;
-    uint64 size = 3;
+    uint64 size = 3;  // Bytes in sealed chunks. The writer tracks live size.
     uint64 atime = 4;
     uint64 mtime = 5;
     uint64 ctime = 6;

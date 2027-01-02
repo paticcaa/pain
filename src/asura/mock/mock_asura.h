@@ -6,7 +6,7 @@ namespace pain::asura::mock {
 
 class MockAsura {
 public:
-    MockAsura();
+    explicit MockAsura(PlacementPolicy* placement = nullptr);
     ~MockAsura();
     Status start();
     Status start(int index);
@@ -37,6 +37,7 @@ public:
     }
 
 private:
+    PlacementPolicy* _placement;
     std::string _group;
     std::string _node_conf;
     std::string _data_path;

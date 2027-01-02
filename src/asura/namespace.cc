@@ -96,7 +96,7 @@ common::ApplyResult Namespace::create(std::string_view path, proto::FileInfo* in
         status = _store.hset(kPathIndex, path, entry.SerializeAsString());
     }
     if (status.ok()) {
-        status = _store.hset(kFileInfo, id.as_bytes(), info->SerializeAsString());
+        return save_file(*info);
     }
     return common::ApplyResult::storage(status);
 }
@@ -107,19 +107,33 @@ Status Namespace::lookup(std::string_view path, proto::FileInfo* info) const {
     if (!status.ok()) {
         return status;
     }
-    std::string bytes;
-    status = _store.hget(kFileInfo, entry.file_id().value(), &bytes);
+    status = read_file(_store, entry.file_id(), info);
     if (status.error_code() == PAIN_ERR_NOT_FOUND) {
         return Status(PAIN_ERR_INTERNAL, fmt::format("Missing file metadata for path '{}'", path));
     }
+    return status;
+}
+
+Status Namespace::read_file(const common::Store& store, const proto::FileID& id, proto::FileInfo* info) {
+    std::string bytes;
+    auto status = store.hget(kFileInfo, id.value(), &bytes);
     if (!status.ok()) {
         return status;
     }
-    if (!info->ParseFromString(bytes) || info->file_id().value() != entry.file_id().value() ||
-        info->file_id().version() != entry.file_id().version()) {
+    if (!info->ParseFromString(bytes) || info->file_id().value() != id.value() ||
+        info->file_id().version() != id.version()) {
         return Status(PAIN_ERR_INTERNAL, "Invalid file metadata");
     }
     return Status::OK();
+}
+
+common::ApplyResult Namespace::load_file(const proto::FileID& id, proto::FileInfo* info) const {
+    auto status = read_file(_store, id, info);
+    return {status, !status.ok() && status.error_code() != PAIN_ERR_NOT_FOUND};
+}
+
+common::ApplyResult Namespace::save_file(const proto::FileInfo& info) {
+    return common::ApplyResult::storage(_store.hset(kFileInfo, info.file_id().value(), info.SerializeAsString()));
 }
 
 common::ApplyResult Namespace::remove(std::string_view path) {

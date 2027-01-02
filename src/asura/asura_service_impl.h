@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pain/proto/asura.pb.h"
+#include "asura/placement.h"
 #include "asura/rsm.h"
 
 #define ASURA_SERVICE_METHOD(name)                                                                                     \
@@ -13,7 +14,9 @@ namespace pain::asura {
 
 class AsuraServiceImpl : public pain::proto::asura::AsuraService {
 public:
-    explicit AsuraServiceImpl(PartitionManager& partitions) : _partitions(partitions) {}
+    explicit AsuraServiceImpl(PartitionManager& partitions, PlacementPolicy* placement = nullptr) :
+        _partitions(partitions),
+        _placement(placement) {}
     ~AsuraServiceImpl() override = default;
     ASURA_SERVICE_METHOD(OpenFile);
     ASURA_SERVICE_METHOD(Mkdir);
@@ -28,6 +31,7 @@ public:
 
 private:
     PartitionManager& _partitions;
+    PlacementPolicy* _placement;
 };
 
 } // namespace pain::asura

@@ -26,7 +26,7 @@ enum class OpType : uint32_t {
     DEFINE_RSM_OP(2, CreateDir, true),
     DEFINE_RSM_OP(3, RemoveFile, true),
     DEFINE_RSM_OP(4, SealFile, true),
-    DEFINE_RSM_OP(5, CreateChunk, true),
+    DEFINE_RSM_OP(5, NewChunk, true),
     DEFINE_RSM_OP(6, CheckInChunk, true),
     DEFINE_RSM_OP(7, SealChunk, true),
     DEFINE_RSM_OP(8, SealAndNewChunk, true),
@@ -55,7 +55,7 @@ public:
             BRANCH(ReadDir)
             BRANCH(RemoveFile)
             BRANCH(SealFile)
-            BRANCH(CreateChunk)
+            BRANCH(NewChunk)
             BRANCH(CheckInChunk)
             BRANCH(SealChunk)
             BRANCH(SealAndNewChunk)

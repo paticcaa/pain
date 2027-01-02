@@ -343,17 +343,23 @@ TEST_F(TestAsura, RefreshesOnlyAfterLeaderRejection) {
 
     pain::proto::asura::OpenFileResponse file;
     ASSERT_TRUE(open("/wal", pain::proto::asura::OPEN_MODE_CREATE, &file).ok());
-    EXPECT_TRUE(file.has_file_info());
+    ASSERT_TRUE(file.has_file_info());
+    pain::proto::asura::NewChunkRequest request;
+    *request.mutable_file_id() = file.file_info().file_id();
+    request.set_last_chunk_index(-1);
     auto missing = open("/100%missing", pain::proto::asura::OPEN_MODE_READ, &file);
     EXPECT_EQ(missing.error_code(), pain::PAIN_ERR_NOT_FOUND);
     EXPECT_NE(missing.error_str().find("/100%missing"), std::string::npos);
     EXPECT_FALSE(file.has_file_info());
 
-    pain::proto::asura::NewChunkRequest request;
+    // A server without a placement provider cannot invent replica locations.
     pain::proto::asura::NewChunkResponse response;
+    response.mutable_chunk_info()->set_state(pain::proto::CHUNK_STATE_OPEN);
     auto status =
         pain::asura::call_rpc(group.c_str(), &pain::proto::asura::AsuraService::NewChunk, &request, &response);
-    EXPECT_EQ(status.error_code(), pain::PAIN_ERR_UNIMPLEMENTED);
+    EXPECT_EQ(status.error_code(), pain::PAIN_ERR_UNAVAILABLE);
+    EXPECT_FALSE(response.has_chunk_info());
+
     braft::PeerId cached;
     ASSERT_EQ(braft::rtb::select_leader(group, &cached), 0);
     EXPECT_EQ(cached, braft::PeerId(leader));

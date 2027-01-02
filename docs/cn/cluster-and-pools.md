@@ -54,7 +54,7 @@ Yama 返回放置方案后，`create_pool` 最多等待 60 秒让分片就绪。
 
 24 字节的 `ChunkID` 在完整 `FileID` 后追加 32 位 Chunk 序号、24 位 PG 号和 8 位副本位置。RPC 和本地记录在 ID 外标注版本 1。`sad` 用固定长度十六进制展示 ID。Oni 校验集群号和目标 Oni 编号，按指定 ID 创建副本。相同请求可重试，已写数据和封存状态保持不变。追加写仍要求正确的偏移量。
 
-`local://data` 中的文件名为小写十六进制 ChunkID。文件头依次为 4 字节版本、4 字节 Oni 编号和 24 字节原始 ChunkID。对外的偏移量和长度仅计算负载。Oni 重启逐条校验文件头，以已封存状态恢复。此格式供现有 Store 使用。PG 选择、盘位绑定、分配请求去重、`NewChunk` 和 `CheckInChunk` 随放置及磁盘设计继续实现。
+`local://data` 中的文件名为小写十六进制 ChunkID。文件头依次为 4 字节版本、4 字节 Oni 编号和 24 字节原始 ChunkID。对外的偏移量和长度仅计算负载。Oni 重启逐条校验文件头，以已封存状态恢复。此格式供现有 Store 使用。
 
 ## 路径与事务边界
 
@@ -62,7 +62,23 @@ Yama 返回放置方案后，`create_pool` 最多等待 60 秒让分片就绪。
 
 同一个分片维护路径到 Stream ID 的映射，以及该 Stream 的属性、版本和 Chunk 引用列表。创建时，名称查重、写入映射和初始化元数据可以在同一个 Raft 组中原子完成。删除时，分片可以在移除名称的同时记录待回收的 Chunk。回收 Oni 上的数据前，仍需确认没有其他有效引用。
 
-SDK 在打开路径后可缓存内部标识和 Chunk 位置，正常读写直接访问 Oni。切换尾部 Chunk 时，Asura 仍需与 Oni 协调封存和副本准备。旧尾部的最终长度和新尾部的引用由所属分片一起提交。
+## Asura 的 Chunk 分配
+
+[三个 RPC](../../protocols/pain/proto/asura.proto) 已接入 Asura 分片的 Raft 和 RocksDB。当前按 `FileID` 中的创建分片号路由。[三节点测试](../../src/asura/test/test_chunk_allocation.cc) 注入模拟的三副本 PG。服务进程尚未接入 Yama 的 PG 选择，新分配返回 `PAIN_ERR_UNAVAILABLE`。写租约、SDK 写入流程和盘位绑定仍待实现。
+
+| RPC | 请求 | 成功结果 |
+| --- | --- | --- |
+| `NewChunk` | `file_id`、`last_chunk_index`。没有旧尾部时传 `-1`，否则传已封存的尾部序号 | 新尾部为 `INIT`，首个 Chunk 的序号为 0 |
+| `CheckInChunk` | `file_id`、`chunk_index` | 当前尾部从 `INIT` 转为 `OPEN`，再次确认仍返回该尾部 |
+| `SealAndNewChunk` | `file_id`、`last_chunk_index`、`last_chunk_size` | 原子封存旧尾部并分配新的 `INIT` 尾部。只有已封存的长度计入 `FileInfo.size` |
+
+Asura Leader 先[按旧尾部识别重试](../../proposals/file-storage-and-placement.md#按旧尾部识别重试)，仅在新分配时调用 [PG 选择策略](../../src/asura/placement.h)。策略可以为相邻 Chunk 选择同一 PG。选不到可写 PG 时，旧尾部保持不变。
+
+副本位置 [`Location`](../../protocols/pain/proto/common.proto) 只记录 `oni_id` 和该 Oni 内的盘号 `disk_index`。盘号范围为 0 到 65535，默认值 0 是合法盘号。三个副本必须位于不同的 Oni，盘号可以相同。
+
+Asura 各副本按同一条 Raft 日志封存旧尾部并写入新尾部，无需联系 Oni。放弃 `INIT` 尾部时，长度只能为 0。
+
+按[写者故障切换提案](../../proposals/file-storage-and-placement.md#写者故障切换)，新写者 SDK 获准接管后，才对 `OPEN` 尾部的各副本调用 `QueryAndSealChunk`，用成功返回的最短长度请求换尾。正常换尾由当前写者直接上报已知长度。
 
 ## 创建 Pool 时的初始分片
 

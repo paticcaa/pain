@@ -6,6 +6,7 @@
 #include "pain/proto/asura_store.pb.h"
 #include "asura/asura.h"
 #include "asura/bridge.h"
+#include "common/object_id_util.h"
 #include "common/open_options.h"
 #include "common/rpc_status.h"
 
@@ -39,6 +40,47 @@ void init_entry(Request* entry, const std::string& path, uint32_t mode) {
     entry->set_atime(now);
     entry->set_mtime(now);
     entry->set_ctime(now);
+}
+
+Status locate_file(PartitionManager& partitions, const proto::FileID& file, FileID* id, common::RsmPtr* rsm) {
+    if (auto status = common::from_proto(file, id); !status.ok()) {
+        return status;
+    }
+    return partitions.lookup(*id, rsm);
+}
+
+template <OpType Type, typename Response, typename Request>
+Status submit_chunk(const common::RsmPtr& rsm, const Request& request, proto::ChunkInfo* result, int64_t term = -1) {
+    Response response;
+    auto status = bridge<Asura, Type>(Asura::kOpVersion, rsm, request, &response, term).get();
+    if (status.ok()) {
+        result->Swap(response.mutable_chunk_info());
+    }
+    return status;
+}
+
+template <OpType Type, typename Response, typename Request>
+Status allocate(PartitionManager& partitions,
+                PlacementPolicy* placement,
+                const proto::FileID& file,
+                Request* op,
+                proto::ChunkInfo* result) {
+    FileID id;
+    common::RsmPtr rsm;
+    auto status = locate_file(partitions, file, &id, &rsm);
+    if (!status.ok()) {
+        return status;
+    }
+    const auto term = rsm->leader_term();
+    auto* asura = static_cast<Asura*>(rsm->container().get());
+    status = asura->prepare_allocation(id, placement, op, result);
+    if (!rsm->is_leader() || rsm->leader_term() != term) {
+        return Status(PAIN_ERR_STALE, "Partition leader changed");
+    }
+    if (!status.ok() || !op->has_next()) {
+        return status;
+    }
+    return submit_chunk<Type, Response>(rsm, *op, result, term);
 }
 } // namespace
 
@@ -115,6 +157,43 @@ ASURA_SERVICE_METHOD(RemoveFile) {
     });
 }
 
+ASURA_SERVICE_METHOD(NewChunk) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    store::NewChunkRequest op;
+    op.set_last_chunk_index(request->last_chunk_index());
+    auto status = allocate<OpType::kNewChunk, store::NewChunkResponse>(
+        _partitions, _placement, request->file_id(), &op, response->mutable_chunk_info());
+    common::set_rpc_status(cntl, status);
+}
+
+ASURA_SERVICE_METHOD(CheckInChunk) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    FileID id;
+    common::RsmPtr rsm;
+    auto status = locate_file(_partitions, request->file_id(), &id, &rsm);
+    if (status.ok()) {
+        store::CheckInChunkRequest op;
+        common::to_proto(id, op.mutable_file_id());
+        op.set_chunk_index(request->chunk_index());
+        status =
+            submit_chunk<OpType::kCheckInChunk, store::CheckInChunkResponse>(rsm, op, response->mutable_chunk_info());
+    }
+    common::set_rpc_status(cntl, status);
+}
+
+ASURA_SERVICE_METHOD(SealAndNewChunk) {
+    brpc::ClosureGuard done_guard(done);
+    DEFINE_SPAN("asura", span, controller);
+    store::SealAndNewChunkRequest op;
+    op.set_last_chunk_index(request->last_chunk_index());
+    op.set_last_chunk_size(request->last_chunk_size());
+    auto status = allocate<OpType::kSealAndNewChunk, store::SealAndNewChunkResponse>(
+        _partitions, _placement, request->file_id(), &op, response->mutable_chunk_info());
+    common::set_rpc_status(cntl, status);
+}
+
 // The protobuf default implementation loses the application error code.
 #define UNIMPLEMENTED_METHOD(name)                                                                                     \
     ASURA_SERVICE_METHOD(name) {                                                                                       \
@@ -124,10 +203,7 @@ ASURA_SERVICE_METHOD(RemoveFile) {
 
 UNIMPLEMENTED_METHOD(CloseFile)
 UNIMPLEMENTED_METHOD(SealFile)
-UNIMPLEMENTED_METHOD(NewChunk)
-UNIMPLEMENTED_METHOD(CheckInChunk)
 UNIMPLEMENTED_METHOD(SealChunk)
-UNIMPLEMENTED_METHOD(SealAndNewChunk)
 
 #undef UNIMPLEMENTED_METHOD
 
