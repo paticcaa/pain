@@ -2,6 +2,7 @@
 #include <pain/base/path.h>
 #include <filesystem>
 #include "asura/asura.h"
+#include "asura/mock/mock_placement_policy.h"
 #include "asura/namespace.h"
 #include "common/cluster/range.h"
 #include "common/object_id_util.h"
@@ -194,6 +195,50 @@ TEST_F(TestNamespace, SequenceExhaustionAndWrongPartitionFailClosed) {
     EXPECT_TRUE(Namespace(*txn, {1, 2, 4}).lookup("/last", &file).ok());
     EXPECT_EQ(file.file_id().value(), id.as_bytes());
     EXPECT_EQ(Namespace(*txn, {1, 3, 3}).lookup("/last", &file).error_code(), PAIN_ERR_INTERNAL);
+}
+
+TEST_F(TestNamespace, AllocatesAfterASealedTailAndNeverWrapsTheChunkIndex) {
+    Asura asura(_store, kKey);
+    ASSERT_TRUE(asura.load().ok());
+    auto file = info();
+    auto* sealed = file.add_chunk_infos();
+    sealed->set_index(UINT32_MAX - 1);
+    sealed->set_pg_id(1);
+    sealed->set_pg_epoch(1);
+    sealed->set_state(proto::CHUNK_STATE_SEALED);
+    constexpr uint64_t kSize = 100;
+    sealed->set_length(kSize);
+    file.set_size(kSize);
+    ASSERT_TRUE(Namespace(*_store, kKey).create("/wal", &file).status.ok());
+    FileID id;
+    ASSERT_TRUE(common::from_proto(file.file_id(), &id).ok());
+    PlacementGroup pg{.id = sealed->pg_id(), .epoch = sealed->pg_epoch() + 1, .members = {}};
+    for (size_t i = 0; i < pg.members.size(); ++i) {
+        pg.members[i].set_oni_id(i + 1);
+        pg.members[i].set_disk_index(UINT16_MAX);
+    }
+    mock::MockPlacementPolicy placement;
+    EXPECT_CALL(placement, select_pg(id, ::testing::_))
+        .WillOnce(::testing::DoAll(::testing::SetArgPointee<1>(pg), ::testing::Return(Status::OK())));
+
+    proto::asura::store::NewChunkRequest op;
+    op.set_last_chunk_index(sealed->index());
+    proto::asura::store::NewChunkResponse response;
+    proto::ChunkInfo result;
+    EXPECT_EQ(asura.prepare_allocation(id, nullptr, &op, &result).error_code(), PAIN_ERR_UNAVAILABLE);
+    ASSERT_TRUE(asura.prepare_allocation(id, &placement, &op, &result).ok());
+    ASSERT_TRUE(asura.process(Asura::kOpVersion, &op, &response, 1).status.ok());
+    EXPECT_EQ(response.chunk_info().index(), UINT32_MAX);
+    EXPECT_EQ(response.chunk_info().pg_id(), pg.id);
+    EXPECT_EQ(response.chunk_info().pg_epoch(), pg.epoch);
+    EXPECT_EQ(response.chunk_info().offset(), kSize);
+    ASSERT_TRUE(asura.prepare_allocation(id, nullptr, &op, &result).ok());
+    EXPECT_FALSE(op.has_next());
+    EXPECT_EQ(result.SerializeAsString(), response.chunk_info().SerializeAsString());
+    proto::asura::store::SealAndNewChunkRequest seal;
+    seal.set_last_chunk_index(UINT32_MAX);
+    seal.set_last_chunk_size(0);
+    EXPECT_EQ(asura.prepare_allocation(id, nullptr, &seal, &result).error_code(), PAIN_ERR_RESOURCE_EXHAUSTED);
 }
 
 TEST(Path, NormalizeBeforeRouting) {

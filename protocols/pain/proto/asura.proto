@@ -14,8 +14,11 @@ service AsuraService {
     rpc SealFile(SealFileRequest) returns (SealFileResponse);
 
     rpc NewChunk(NewChunkRequest) returns (NewChunkResponse);
+    // Confirm the assigned tail (INIT to OPEN) before the first append.
     rpc CheckInChunk(CheckInChunkRequest) returns (CheckInChunkResponse);
     rpc SealChunk(SealChunkRequest) returns (SealChunkResponse);
+    // Seal the old tail and allocate its successor in one metadata operation.
+    // During takeover the SDK first calls QueryAndSealChunk for an OPEN tail.
     rpc SealAndNewChunk(SealAndNewChunkRequest)
         returns (SealAndNewChunkResponse);
 }
@@ -105,7 +108,10 @@ message SealFileRequest {
 
 message SealFileResponse {}
 
-message NewChunkRequest {}
+message NewChunkRequest {
+    FileID file_id = 1;
+    sint64 last_chunk_index = 2;  // Sealed tail index, or -1 if no chunks.
+}
 
 message NewChunkResponse {
     ChunkInfo chunk_info = 1;
@@ -114,7 +120,6 @@ message NewChunkResponse {
 message CheckInChunkRequest {
     FileID file_id = 1;
     uint32 chunk_index = 2;
-    repeated ReplicaInfo replicas = 3;
 }
 
 message CheckInChunkResponse {
@@ -129,8 +134,9 @@ message SealChunkRequest {
 message SealChunkResponse {}
 
 message SealAndNewChunkRequest {
-    ChunkID chunk_id = 1;
-    uint64 length = 2;
+    FileID file_id = 1;
+    uint32 last_chunk_index = 2;
+    uint64 last_chunk_size = 3;  // Must be zero for INIT.
 }
 
 message SealAndNewChunkResponse {

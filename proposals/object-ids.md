@@ -1,6 +1,6 @@
 # Pain 对象 ID 提案
 
-> **已实现首版编号与编解码。** `FileID` 固定为 16 字节，`ChunkID` 固定为 24 字节。当前实现覆盖部署编号、成员与 Pool 目录、分片内文件分配和 Oni 按指定 ID 幂等创建。完整分配、PG 选择与盘位授权随放置和磁盘提案继续实现。
+> **已实现首版编号与编解码。** `FileID` 固定为 16 字节，`ChunkID` 固定为 24 字节。当前实现覆盖部署编号、成员与 Pool 目录、分片内文件和 Chunk 分配，以及 Oni 按指定 ID 幂等创建。PG 选择与盘位授权随放置和磁盘提案继续实现。
 
 **设计目标是由 Asura 统一分配 FileID 和 ChunkID。** 创建文件时，Asura 把集群号、Pool 号、创建分片号和分片内序号编码进 `FileID`。分配 Chunk 时，Asura 先选 PG，再为每个副本或 EC 分片分配一个完整的 `ChunkID`。胖 SDK 按分配结果并行访问 Oni，Oni 直接用收到的 ID 创建和查找数据。
 
@@ -9,7 +9,7 @@
 - [pctl](../pctl/src/store.rs) 在同一管理目录下保存集群号分配进度。不同管理端需要自行协调互认集群的编号。[Yama](../src/yama/topology.cc) 持久化集群、成员、初始化状态、Pool 和分片放置方案。心跳会话随进程重启更新。
 - [Asura](../src/asura/namespace.cc) 把分片内最后分配的 FileID 和文件记录放在同一次提交中。删除不回退进度。重放、快照恢复和跨 Pool 路由都校验所属编号。拆分、迁移和改名仍属后续设计。
 - [FileID](../src/base/file_id.cc) 和 [ChunkID](../src/base/chunk_id.cc) 使用下述布局编解码。[Oni](../src/oni/bank.cc) 的 `CreateChunk` 接收指定 ID 和目标 `OniID`，校验集群和 Oni 身份，保留已有负载。低层接口可通过 [sad](../src/sad/oni.cc) 验证。现有本地 Store 的记录格式见[集群与 Pool](../docs/cn/cluster-and-pools.md)。
-- `NewChunk`、`CheckInChunk`、PG 成员版本、盘位授权和 SDK 数据流尚未实现。下文涉及这些步骤的内容描述目标行为。
+- [Asura Leader](../src/asura/chunk_allocation.cc) 处理 `NewChunk` 和 `SealAndNewChunk` 时，为三个副本生成各自的 `ChunkID`，连同 PG 版本和有序的副本位置一起写入 Raft。每个位置只记录 `oni_id` 和 `disk_index`。`CheckInChunk` 沿用这份布局。当前由测试注入模拟 PG。Yama 的 PG 管理、盘位授权、写租约及 SDK 数据流仍属目标行为。
 
 ## FileID 和 ChunkID
 
@@ -102,23 +102,28 @@ SDK 按路径和最新分片表定位当前 Asura。仅凭 `FileSeq` 中的创�
 
 由文件所属 Partition 的 Asura Leader 负责分配。不同分片可独立分配，无需逐次向 Yama 申请编号。以下沿用 Pain `cef62a9` 的 [Asura](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/protocols/pain/proto/asura.proto) 和 [Oni](https://github.com/paticcaa/pain/blob/cef62a9eaceadc041f8d2f8e72aa2f7913e04cec/protocols/pain/proto/oni.proto) RPC 名称，参数和行为按本提案调整。
 
-1. **请求分配。** SDK 向 Asura 请求 `NewChunk`，携带 `FileID`、预期尾部和本次分配的请求标识。Asura 先查重。已提交的请求即使换主后重试，也沿用原 ID 和分配状态。
-2. **提交分配。** 对新请求，Asura 校验文件和尾部，选择 PG，分配 `ChunkIndex` 和所有副本的 `ChunkID`。Asura 在同一次 Raft 提交中记录请求标识、分配结果及已分配的最大序号，提交成功后才返回 `epoch` 和每个副本的 `(ChunkID, OniID, DiskIndex, 绑定版本)`。
-3. **创建副本。** SDK 把 Asura 返回的 `ChunkID` 原样送给对应 Oni。Oni 校验集群、PG 成员版本、目标盘位、绑定版本和创建权限，按该 ID 执行 `CreateChunk`。Oni 不生成 ID，也无需在响应里回传新 ID。
-4. **确认就绪。** SDK 通过 `CheckInChunk` 回报创建结果。Asura 按已提交的分配记录核对副本，确认就绪后才发布可写尾部。换尾时仍需把旧尾部的最终长度和新尾部引用一起提交。
+1. **请求分配。** 写者 SDK 通过 `NewChunk` 或 `SealAndNewChunk` 向 Asura 提交 `FileID` 和预期旧尾部的序号 `last_chunk_index`。首次分配时传 `-1`，序号 0 指向第一个 Chunk。Asura 按[旧尾部识别重试](file-storage-and-placement.md#按旧尾部识别重试)，无需独立的请求编号。
+2. **准备分配。** Asura Leader 在提交 Raft 日志前[选择 PG](file-storage-and-placement.md#chunk-的-pg-选择)，确定 `ChunkIndex` 和副本布局。各副本的 `ChunkID` 由 `FileID`、`ChunkIndex`、`PGID` 和 `ReplicaIndex` 唯一确定。找不到可用 PG 时直接返回失败。
+3. **应用一个 OP。** Leader 将预期旧尾部和分配结果写入同一个 OP。各副本在 `apply` 时复核文件和尾部。对于 `SealAndNewChunk`，先按 SDK 提供的 `last_chunk_size` 封存旧尾部并更新 `FileInfo.size`。两种操作都将新尾部标记为 `INIT`，与已分配的最大序号一起持久化。成功后，Asura 返回 `epoch` 和每个副本的 `(ChunkID, OniID, DiskIndex, 绑定版本)`。
+4. **创建副本。** SDK 把 Asura 返回的 `ChunkID` 原样送给对应 Oni。Oni 校验集群、PG 成员版本、目标盘位、绑定版本和创建权限，按该 ID 执行 `CreateChunk`。
+5. **确认创建。** 三个副本均已创建且可写后，SDK 发起 `CheckInChunk`，只提交 `FileID` 和 `ChunkIndex`。Asura 校验写租约及当前尾部，沿用已分配的 ID 和布局，提交 `INIT → OPEN`。SDK 收到成功响应后才能发起第一次追加。
 
 [分配响应](../protocols/pain/proto/asura.proto)中的 `chunk_info` 描述一个逻辑 Chunk。`chunk_info.replicas` 的[每一项](../protocols/pain/proto/common.proto)把一个 `chunk_id` 和它对应的 `location` 放在一起。三副本对应三个不同的 ID，SDK 按每一项指定的目标发起创建。
 
-**创建重试沿用原 ID。** 若只创建了部分副本，SDK 可以单独重试失败或结果未知的请求。相同的有效请求重复到达时，Oni 返回已有结果并保留已写数据。相同 ID 携带冲突参数时拒绝创建。若 Asura 放弃本次分配，需撤销创建权限、保留已用序号并清理残留副本，防止迟到的创建请求恢复旧副本。创建幂等不保证追加写幂等。
+**创建重试沿用原 ID。** 若只创建了部分副本，SDK 可以单独重试失败或结果未知的请求。相同的有效请求重复到达时，Oni 保留已有数据和封存状态。相同 ID 携带冲突参数时拒绝创建。Oni 重启后会以封存状态恢复已有副本，SDK 不能仅凭重试创建成功就认定副本仍可写。创建幂等不保证追加写幂等。
 
-文件元数据只需保存一次 `FileID`，每个逻辑 Chunk 记录 `ChunkIndex`、`PGID`、布局及版本等信息。Asura 可以据此还原整组 ID，无需为每个副本重复持久化相同的前缀。
+副本创建失败不会回退已提交的尾部。如果无法完成创建，写者可对 `INIT` 尾部调用 `SealAndNewChunk`，长度只能为 0。新尾部使用新序号，即使策略再次选中同一 PG，各副本的 `ChunkID` 也会变化。清理废弃副本时，需撤销创建权限并保留已用序号，防止迟到的创建请求恢复旧副本。
+
+[写者故障切换](file-storage-and-placement.md#写者故障切换)时，Asura 确认接管后，新写者 SDK 用各副本的 `ChunkID` 调用 `QueryAndSealChunk`，以返回的已知最短长度封存 `OPEN` 尾部。SDK 通过 `SealAndNewChunk` 上报长度，在写打开时就申请新尾部。
+
+当前 `FileInfo` 持久化完整的副本 ID 和布局。后续如需压缩元数据，可以只保存一次 `FileID`，每个逻辑 Chunk 记录 `ChunkIndex`、`PGID`、布局及版本等信息。Asura 可以据此还原整组 ID，无需为每个副本重复持久化相同的前缀。
 
 ## 修复与迁移
 
 | 操作 | ID 的变化 |
 | --- | --- |
 | 已封存 Chunk 在同一个 PG 内替换故障成员 | 替换成员接手原 `ReplicaIndex`，沿用该位置的 `ChunkID`。新副本就绪后切换读路由 |
-| 活跃 Chunk 所在 PG 发生故障 | 按放置提案安全封存，Asura 为新尾部分配新的 `ChunkIndex`、不同的 `PGID` 和一组新 ID |
+| 活跃 Chunk 所在 PG 发生故障 | 按放置提案安全封存，策略选择可写 PG，Asura 为新尾部分配新的 `ChunkIndex` 和一组新 ID |
 | 将已封存 Chunk 迁往另一个 PG | 保留 `(FileID, ChunkIndex)`。Asura 按目标 `PGID` 分配新的一组 `ChunkID`，校验完成并切换引用后再回收旧副本 |
 
 同一 PG 内修复时，新旧节点可能短暂持有相同的 `ChunkID`。写入和清理都要校验目标成员及 PG 成员版本 `epoch`。若同一逻辑 Chunk 从 PG 7 迁出后又迁回 PG 7，原 ID 会再次出现，PG 成员可能也没变。建议 Asura 每次迁移都递增该 Chunk 的放置版本，Oni 将它随副本保存，拒绝上一次迁移遗留的删除请求。两种版本都随请求单独传递，不占用 ID 位宽。

@@ -15,9 +15,12 @@ public:
 
     static Status last_sequence(const common::Store& store, common::PartitionKey partition, uint64_t* sequence);
     static bool empty(const common::Store& store);
+    static Status read_file(const common::Store& store, const proto::FileID& id, proto::FileInfo* info);
 
     common::ApplyResult create(std::string_view path, proto::FileInfo* info);
     Status lookup(std::string_view path, proto::FileInfo* info) const;
+    common::ApplyResult load_file(const proto::FileID& id, proto::FileInfo* info) const;
+    common::ApplyResult save_file(const proto::FileInfo& info);
     common::ApplyResult remove(std::string_view path);
     Status list(std::string_view path, google::protobuf::RepeatedPtrField<proto::DirEntry>* entries) const;
 

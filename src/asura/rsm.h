@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bthread/mutex.h>
+#include <pain/base/file_id.h>
 #include <condition_variable>
 #include <map>
 #include <thread>
@@ -20,6 +21,7 @@ public:
     void assign(const proto::Partition& partition) override;
     void report(proto::yama::HeartbeatRequest* request) const override;
     Status lookup(common::PartitionKey key, std::string_view path, common::RsmPtr* rsm) const;
+    Status lookup(const FileID& file, common::RsmPtr* rsm) const;
     void stop() override;
 
 private:
@@ -28,6 +30,7 @@ private:
         common::RsmPtr rsm;
     };
 
+    Status find_leader_locked(common::PartitionKey key, const Replica** replica) const;
     void run(std::stop_token stop);
     Status start_replica(const proto::Partition& partition);
 

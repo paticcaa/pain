@@ -57,18 +57,37 @@ message SealFileRequest {}
 
 message SealFileResponse {}
 
-message CheckInChunkRequest {}
+// The leader fixes the complete allocation before proposing the operation.
+message NewChunkRequest {
+    FileID file_id = 1;
+    sint64 last_chunk_index = 2;  // -1 when allocating the first chunk.
+    ChunkInfo next = 3;
+}
 
-message CheckInChunkResponse {}
+message NewChunkResponse {
+    ChunkInfo chunk_info = 1;
+}
 
-message CreateChunkRequest {}
+message CheckInChunkRequest {
+    FileID file_id = 1;
+    uint32 chunk_index = 2;
+}
 
-message CreateChunkResponse {}
+message CheckInChunkResponse {
+    ChunkInfo chunk_info = 1;
+}
 
 message SealChunkRequest {}
 
 message SealChunkResponse {}
 
-message SealAndNewChunkRequest {}
+message SealAndNewChunkRequest {
+    FileID file_id = 1;
+    uint32 last_chunk_index = 2;
+    uint64 last_chunk_size = 3;
+    ChunkInfo next = 4;
+}
 
-message SealAndNewChunkResponse {}
+message SealAndNewChunkResponse {
+    ChunkInfo chunk_info = 1;
+}

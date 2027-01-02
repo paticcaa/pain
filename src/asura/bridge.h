@@ -16,8 +16,9 @@ void bridge(int32_t version,
 
 // Future style
 template <typename ContainerType, OpType OpType, typename Request, typename Response>
-Future<Status> bridge(int32_t version, common::RsmPtr rsm, const Request& request, Response* response) {
-    return common::bridge<ContainerType>(static_cast<uint32_t>(OpType), version, rsm, request, response);
+Future<Status>
+bridge(int32_t version, common::RsmPtr rsm, const Request& request, Response* response, int64_t expected_term = -1) {
+    return common::bridge<ContainerType>(static_cast<uint32_t>(OpType), version, rsm, request, response, expected_term);
 }
 
 } // namespace pain::asura

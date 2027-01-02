@@ -4,6 +4,7 @@
 
 #include "asura/asura_op_factory.h"
 #include "asura/namespace.h"
+#include "asura/placement.h"
 #include "common/rsm/txn_container.h"
 
 namespace pain::asura {
@@ -19,6 +20,16 @@ public:
         static AsuraOpFactory s_op_factory;
         return &s_op_factory;
     }
+
+    // A retry returns the committed successor in result and leaves next unset.
+    Status prepare_allocation(const FileID& id,
+                              PlacementPolicy* placement,
+                              proto::asura::store::NewChunkRequest* op,
+                              proto::ChunkInfo* result) const;
+    Status prepare_allocation(const FileID& id,
+                              PlacementPolicy* placement,
+                              proto::asura::store::SealAndNewChunkRequest* op,
+                              proto::ChunkInfo* result) const;
 
     template <typename Request, typename Response>
     common::ApplyResult process(int32_t version, const Request* request, Response* response, int64_t index) {
@@ -45,6 +56,15 @@ private:
     static common::ApplyResult execute(Namespace ns,
                                        const proto::asura::store::RemoveFileRequest& request,
                                        proto::asura::store::RemoveFileResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::NewChunkRequest& request,
+                                       proto::asura::store::NewChunkResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::CheckInChunkRequest& request,
+                                       proto::asura::store::CheckInChunkResponse* response);
+    static common::ApplyResult execute(Namespace ns,
+                                       const proto::asura::store::SealAndNewChunkRequest& request,
+                                       proto::asura::store::SealAndNewChunkResponse* response);
 
     template <typename Request, typename Response>
     static common::ApplyResult execute(Namespace, const Request&, Response*) {

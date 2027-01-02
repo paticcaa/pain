@@ -103,13 +103,7 @@ void PartitionManager::report(proto::yama::HeartbeatRequest* request) const {
     }
 }
 
-Status PartitionManager::lookup(common::PartitionKey key, std::string_view path, common::RsmPtr* rsm) const {
-    std::string normalized;
-    auto status = common::normalize_path(path, &normalized);
-    if (!status.ok() || normalized != path) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected a canonical absolute path");
-    }
-    std::lock_guard lock(_mutex);
+Status PartitionManager::find_leader_locked(common::PartitionKey key, const Replica** replica) const {
     if (!key.valid()) {
         return Status(PAIN_ERR_INVALID_ARGUMENT, "Invalid cluster, pool or partition ID");
     }
@@ -117,16 +111,40 @@ Status PartitionManager::lookup(common::PartitionKey key, std::string_view path,
     if (it == _replicas.end()) {
         return Status(PAIN_ERR_NOT_FOUND, "Partition %s is not hosted on this Asura instance", key.group().c_str());
     }
-    const auto& replica = it->second;
-    const auto& part = replica.partition;
-    if (!common::partition_contains(part, path)) {
-        return Status(PAIN_ERR_INVALID_ARGUMENT, "Path outside partition %s", key.group().c_str());
-    }
-    if (!replica.rsm->is_leader()) {
+    if (!it->second.rsm->is_leader()) {
         return Status(PAIN_ERR_STALE, "Partition leader changed");
     }
-    *rsm = replica.rsm;
+    *replica = &it->second;
     return Status::OK();
+}
+
+Status PartitionManager::lookup(common::PartitionKey key, std::string_view path, common::RsmPtr* rsm) const {
+    std::string normalized;
+    auto status = common::normalize_path(path, &normalized);
+    if (!status.ok() || normalized != path) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Expected a canonical absolute path");
+    }
+    std::lock_guard lock(_mutex);
+    const Replica* replica = nullptr;
+    status = find_leader_locked(key, &replica);
+    if (!status.ok()) {
+        return status;
+    }
+    if (!common::partition_contains(replica->partition, path)) {
+        return Status(PAIN_ERR_INVALID_ARGUMENT, "Path outside partition %s", key.group().c_str());
+    }
+    *rsm = replica->rsm;
+    return Status::OK();
+}
+
+Status PartitionManager::lookup(const FileID& file, common::RsmPtr* rsm) const {
+    std::lock_guard lock(_mutex);
+    const Replica* replica = nullptr;
+    auto status = find_leader_locked({file.cluster_id(), file.pool_id(), file.partition_id()}, &replica);
+    if (status.ok()) {
+        *rsm = replica->rsm;
+    }
+    return status;
 }
 
 void PartitionManager::stop() {
